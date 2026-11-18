@@ -3,6 +3,7 @@ import { createProductionApp, processDeletionJobs } from './app.js';
 import { createFirebaseIdentityProvider } from './auth.js';
 import { loadProductionEnvironment, loadStoreConfiguration, productionConfig, ProductionConfigurationError } from './config.js';
 import { PostgresDatabase } from './database.js';
+import { startListeningWithMaintenance, type MaintenanceWorker } from './maintenanceWorker.js';
 
 async function main(): Promise<void> {
   loadProductionEnvironment();
@@ -15,7 +16,7 @@ async function main(): Promise<void> {
   });
   const db = new PostgresDatabase(pool);
   let app: Awaited<ReturnType<typeof createProductionApp>> | undefined;
-  let worker: ReturnType<typeof setInterval> | undefined;
+  let worker: MaintenanceWorker | undefined;
   try {
     await db.upsertStore(store, config.projectId);
     const verifier = createFirebaseIdentityProvider({ projectId: config.projectId, mode: config.authMode, emulatorHost: config.emulatorHost });
@@ -49,10 +50,12 @@ async function main(): Promise<void> {
       }
       finally { processing = false; }
     };
-    await runMaintenance();
-    worker = setInterval(() => { void runMaintenance(); }, 30_000);
-    worker.unref();
-    const address = await app.listen({ host: config.host, port: config.port });
+    const listening = await startListeningWithMaintenance(
+      () => app!.listen({ host: config.host, port: config.port }), runMaintenance,
+      { onError: () => app!.log.warn({ event: 'maintenance_worker_failed' }, '定期処理を次回再試行します。') },
+    );
+    worker = listening.worker;
+    const address = listening.address;
     console.log(`玉屋 会員サービスAPI: ${address}`);
     console.log(config.authMode === 'emulator' ? 'ローカル検証用です。認証・会員データは本番に引き継ぎません。' : 'Firebase認証・共有PostgreSQLを使用しています。');
     if (!store.reward.operationsEnabled) console.log('正式な特典内容が未確定のため、スタンプ・特典の運用は停止しています。');
@@ -61,16 +64,28 @@ async function main(): Promise<void> {
     const shutdown = async () => {
       if (closing) return;
       closing = true;
-      if (worker) clearInterval(worker);
-      await app!.close();
-      await db.close();
+      const maintenanceStopped = worker?.stop();
+      try { await app!.close(); }
+      finally {
+        await maintenanceStopped;
+        await db.close();
+      }
     };
-    process.once('SIGINT', () => { void shutdown(); });
-    process.once('SIGTERM', () => { void shutdown(); });
+    const onShutdown = () => {
+      void shutdown().catch(() => {
+        console.error('管理サーバーの終了処理に失敗しました。秘密値はログへ出力していません。');
+        process.exitCode = 1;
+      });
+    };
+    process.once('SIGINT', onShutdown);
+    process.once('SIGTERM', onShutdown);
   } catch (error) {
-    if (worker) clearInterval(worker);
-    if (app) await app.close();
-    await db.close();
+    const maintenanceStopped = worker?.stop();
+    try { if (app) await app.close(); }
+    finally {
+      await maintenanceStopped;
+      await db.close();
+    }
     throw error;
   }
 }

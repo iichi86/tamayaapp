@@ -3,7 +3,7 @@ import Fastify, { LogController, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import { DomainError } from '../types.js';
-import { createMemberQr, readMemberQr } from '../qr.js';
+import { createMemberQr, createStableMemberQr, readMemberQr } from '../qr.js';
 import type { StaffRole } from '../../../shared/contracts.js';
 import type {
   ProductionDatabasePort, ProductionIdentity, ProductionMutation, ProductionVerifier,
@@ -174,10 +174,13 @@ export async function createProductionApp(options: ProductionAppOptions) {
     const status = await db.deletionStatus(actor.projectId, actor.uid);
     return reply.code(status === 'pending' ? 202 : 200).send({ status });
   });
-  app.get(`${base}/me/qr`, { schema: { params: paramsSchema() } }, async (request) => {
+  app.get(`${base}/me/qr`, { schema: { params: paramsSchema(), querystring: object({ format: { type: 'string', enum: ['stable-v2'] } }, []) } }, async (request) => {
     const own = await db.getMe(params(request).storeId, await identity(request));
     if (!own.member) throw new DomainError('MEMBER_NOT_FOUND', 404, '先に会員登録を完了してください。');
-    return createMemberQr({ storeId: params(request).storeId, memberId: own.member.id }, options.qrSecret, now());
+    const memberIdentity = { storeId: params(request).storeId, memberId: own.member.id };
+    return (request.query as { format?: string }).format === 'stable-v2'
+      ? createStableMemberQr(memberIdentity, options.qrSecret)
+      : createMemberQr(memberIdentity, options.qrSecret, now());
   });
   app.post(`${base}/staff/resolve-qr`, { schema: { params: paramsSchema(), body: object({ qr: text(2048) }) } }, async (request) => {
     const actor = await staff(request);

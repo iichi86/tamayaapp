@@ -1,8 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
-import { createProductionApi, type RequestJournal } from '../src/production/apiClient';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createProductionApi, type ApiClientOptions, type RequestJournal } from '../src/production/apiClient';
 import type { AuthPort, AuthSnapshot } from '../src/production/ports';
 
-function setup(fetchImpl: typeof fetch, storage = new Map<string, string>()) {
+function setup(fetchImpl: typeof fetch, storage = new Map<string, string>(), overrides: Partial<ApiClientOptions> = {}) {
   let snapshot: AuthSnapshot = { loading: false, user: { uid: 'customer-a', email: 'fake@example.test', emailVerified: true } };
   const auth: AuthPort = {
     getSnapshot: () => snapshot, subscribe: () => () => {}, getIdToken: async () => 'private-id-token',
@@ -11,11 +11,12 @@ function setup(fetchImpl: typeof fetch, storage = new Map<string, string>()) {
   };
   let next = 0;
   const journal: RequestJournal = { get: async (key) => storage.get(key) ?? null, set: async (key, value) => { storage.set(key, value); }, remove: async (key) => { storage.delete(key); } };
-  const options = { baseUrl: 'https://api.example.test', storeId: 'tamaya', auth, journal,
-    randomId: () => `operation-${++next}`, fingerprint: async (value: string) => value, fetchImpl };
+  const options: ApiClientOptions = { baseUrl: 'https://api.example.test', storeId: 'tamaya', auth, journal,
+    randomId: () => `operation-${++next}`, fingerprint: async (value: string) => value, fetchImpl, ...overrides };
   return { api: createProductionApi(options), options, storage, changeUser: (uid: string) => { snapshot = { ...snapshot, user: { ...snapshot.user!, uid } }; } };
 }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+afterEach(() => { vi.useRealTimers(); });
 
 describe('production transport and durable operation IDs', () => {
   it('reuses an uncertain operation after a restart and clears it only after success', async () => {
@@ -89,5 +90,243 @@ describe('production transport and durable operation IDs', () => {
     s.options.auth.getIdToken = async () => null;
     await expect(s.api.grantStamp('member-a', 500)).rejects.toMatchObject({ status: 401 });
     expect(fetcher).not.toHaveBeenCalled(); expect(s.storage.size).toBe(0);
+  });
+
+  it('coalesces simultaneous authenticated GETs, then releases the response instead of caching it', async () => {
+    let finish!: (response: Response) => void;
+    const fetcher = vi.fn(() => new Promise<Response>((done) => { finish = done; })) as unknown as typeof fetch;
+    const s = setup(fetcher);
+    const token = vi.spyOn(s.options.auth, 'getIdToken');
+    const one = s.api.me(); const two = s.api.me();
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+    expect(token).toHaveBeenCalledOnce();
+    finish(json({ member: { id: 'member-a' } }));
+    await expect(Promise.all([one, two])).resolves.toHaveLength(2);
+    const next = s.api.me();
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    finish(json({ member: { id: 'member-a' } }));
+    await next;
+  });
+
+  it('never joins another identity, and rejects both late callers joined by the previous identity', async () => {
+    const finishes: Array<(response: Response) => void> = [];
+    const fetcher = vi.fn(() => new Promise<Response>((done) => { finishes.push(done); })) as unknown as typeof fetch;
+    const s = setup(fetcher);
+    const one = s.api.me(); const two = s.api.me();
+    const previous = Promise.allSettled([one, two]);
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+    s.changeUser('customer-b');
+    const current = s.api.me();
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    finishes[0](json({ member: { id: 'private-member-a' } }));
+    finishes[1](json({ member: { id: 'private-member-b' } }));
+    expect(await previous).toEqual([
+      { status: 'rejected', reason: expect.objectContaining({ code: 'ACCOUNT_CHANGED' }) },
+      { status: 'rejected', reason: expect.objectContaining({ code: 'ACCOUNT_CHANGED' }) },
+    ]);
+    await expect(current).resolves.toMatchObject({ member: { id: 'private-member-b' } });
+  });
+
+  it('shares public reads independently of account changes and keeps different paths separate', async () => {
+    const finishes: Array<(response: Response) => void> = [];
+    const fetcher = vi.fn(() => new Promise<Response>((done) => { finishes.push(done); })) as unknown as typeof fetch;
+    const s = setup(fetcher);
+    const first = s.api.store();
+    s.changeUser('customer-b');
+    const second = s.api.store(); const notices = s.api.notices();
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    finishes[0](json({ name: 'public-store' })); finishes[1](json({ notices: [] }));
+    await expect(Promise.all([first, second, notices])).resolves.toHaveLength(3);
+  });
+
+  it('does not join a pre-write GET when refreshing after a successful mutation', async () => {
+    const finishes: Array<(response: Response) => void> = [];
+    const fetcher = vi.fn((_url, init) => init?.method === 'PATCH' ? Promise.resolve(json({ member: { nickname: 'new' } }))
+      : new Promise<Response>((done) => { finishes.push(done); })) as unknown as typeof fetch;
+    const s = setup(fetcher);
+    const previous = s.api.me();
+    await vi.waitFor(() => expect(finishes).toHaveLength(1));
+    await s.api.updateNickname('new');
+    const current = s.api.me();
+    await vi.waitFor(() => expect(finishes).toHaveLength(2));
+    finishes[1](json({ member: { nickname: 'new' } })); finishes[0](json({ member: { nickname: 'old' } }));
+    await expect(current).resolves.toMatchObject({ member: { nickname: 'new' } });
+    await previous;
+  });
+
+  it('retries a non-JSON 503 once after a delay, allowing a waking server to recover', async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response('<html>Starting</html>', { status: 503 }))
+      .mockResolvedValueOnce(json({ name: 'ready' })) as unknown as typeof fetch;
+    const s = setup(fetcher, new Map(), { readRetryDelayMs: 60 });
+    const result = s.api.store();
+    await vi.advanceTimersByTimeAsync(59);
+    expect(fetcher).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toMatchObject({ name: 'ready' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([502, 503, 504])('bounds retries of unavailable status %s and keeps the HTTP cause', async (status) => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(async () => new Response('Unavailable', { status })) as unknown as typeof fetch;
+    const s = setup(fetcher, new Map(), { readRetryDelayMs: 20 });
+    const check = expect(s.api.store()).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', status });
+    await vi.runAllTimersAsync();
+    await check;
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([401, 403, 404, 409, 429, 500, 501])('does not automatically retry HTTP status %s', async (status) => {
+    const fetcher = vi.fn(async () => json({ error: { code: 'SERVER_ERROR', message: '処理できません' } }, status)) as unknown as typeof fetch;
+    const s = setup(fetcher);
+    await expect(s.api.store()).rejects.toMatchObject({ code: 'SERVER_ERROR', status });
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it('preserves a malformed non-transient HTTP status instead of blaming the device connection', async () => {
+    const fetcher = vi.fn(async () => new Response('Not implemented', { status: 501 })) as unknown as typeof fetch;
+    await expect(setup(fetcher).api.store()).rejects.toMatchObject({ code: 'INVALID_RESPONSE', status: 501 });
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it('rejects invalid successful JSON without retry and preserves an uncertain mutation operation ID', async () => {
+    const fetcher = vi.fn(async () => new Response('invalid JSON', { status: 200 })) as unknown as typeof fetch;
+    const s = setup(fetcher);
+    await expect(s.api.store()).rejects.toMatchObject({ code: 'INVALID_RESPONSE', status: 200 });
+    await expect(s.api.grantStamp('member-a', 500)).rejects.toMatchObject({ code: 'INVALID_RESPONSE', status: 200 });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(s.storage.size).toBe(1);
+  });
+
+  it('bounds a stalled fetch and body parser by the total read budget, including retry delay', async () => {
+    vi.useFakeTimers();
+    const signals: AbortSignal[] = [];
+    const fetcher = vi.fn((_url, init) => {
+      signals.push(init!.signal as AbortSignal);
+      return signals.length === 1 ? new Promise<Response>(() => {}) : Promise.resolve({ ok: true, status: 200, json: () => new Promise(() => {}) } as unknown as Response);
+    }) as unknown as typeof fetch;
+    const s = setup(fetcher, new Map(), { timeoutMs: 100, readBudgetMs: 150, readRetryDelayMs: 20 });
+    const check = expect(s.api.store()).rejects.toMatchObject({ code: 'READ_TIMEOUT', status: 0 });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(fetcher).toHaveBeenCalledOnce(); expect(signals[0].aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(29);
+    expect(signals[1].aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await check;
+    expect(signals[1].aborted).toBe(true); expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('retries a transient connection failure only once and uses a neutral connection error', async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(async () => { throw new TypeError('private network diagnostics'); }) as unknown as typeof fetch;
+    const s = setup(fetcher, new Map(), { readRetryDelayMs: 10 });
+    const check = expect(s.api.store()).rejects.toMatchObject({ code: 'NETWORK_ERROR', message: expect.stringContaining('サーバーに接続できませんでした') });
+    await vi.runAllTimersAsync();
+    await check;
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops retrying a private read when the signed-in identity changes during backoff', async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(async () => new Response('Starting', { status: 503 })) as unknown as typeof fetch;
+    const s = setup(fetcher, new Map(), { readRetryDelayMs: 50 });
+    const check = expect(s.api.me()).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
+    await vi.advanceTimersByTimeAsync(49);
+    s.changeUser('customer-b');
+    await vi.advanceTimersByTimeAsync(1);
+    await check;
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it('does not retry a timed-out mutation and retains its operation ID even if fetch ignores abort', async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(() => new Promise<Response>(() => {})) as unknown as typeof fetch;
+    const s = setup(fetcher, new Map(), { timeoutMs: 50 });
+    const check = expect(s.api.grantStamp('member-a', 500)).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    await vi.runAllTimersAsync();
+    await check;
+    expect(fetcher).toHaveBeenCalledOnce(); expect(s.storage.size).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ignores a late successful native fetch after timeout and retries with the same operation ID', async () => {
+    vi.useFakeTimers();
+    let finish!: (response: Response) => void;
+    const keys: string[] = [];
+    const fetcher = vi.fn((_url, init) => {
+      keys.push((init?.headers as Record<string, string>)['Idempotency-Key']);
+      return keys.length === 1 ? new Promise<Response>((done) => { finish = done; }) : Promise.resolve(json({ member: { stamps: 1 } }));
+    }) as unknown as typeof fetch;
+    const s = setup(fetcher, new Map(), { timeoutMs: 50 });
+    const check = expect(s.api.grantStamp('member-a', 500)).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    await vi.advanceTimersByTimeAsync(50);
+    await check;
+    expect(s.storage.size).toBe(1);
+    finish(json({ member: { stamps: 1 } }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.storage.size).toBe(1);
+    await s.api.grantStamp('member-a', 500);
+    expect(keys).toEqual(['operation-1', 'operation-1']);
+    expect(s.storage.size).toBe(0);
+  });
+
+  it('ignores successful body parsing that completes after a mutation timeout', async () => {
+    vi.useFakeTimers();
+    let finishBody!: (payload: unknown) => void;
+    const fetcher = vi.fn(async () => ({ ok: true, status: 200,
+      json: () => new Promise((done) => { finishBody = done; }) } as unknown as Response)) as unknown as typeof fetch;
+    const s = setup(fetcher, new Map(), { timeoutMs: 50 });
+    const check = expect(s.api.grantStamp('member-a', 500)).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    await vi.advanceTimersByTimeAsync(50);
+    await check;
+    finishBody({ member: { stamps: 1 } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.storage.size).toBe(1);
+  });
+
+  it('stops a retry if the account changes during its delay', async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(async () => new Response('Starting', { status: 503 })) as unknown as typeof fetch;
+    const s = setup(fetcher, new Map(), { readRetryDelayMs: 20 });
+    const check = expect(s.api.me()).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
+    await vi.advanceTimersByTimeAsync(1);
+    s.changeUser('customer-b');
+    await vi.advanceTimersByTimeAsync(20);
+    await check;
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it('does not retry a timed-out mutation and retains its operation ID', async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(() => new Promise<Response>(() => {})) as unknown as typeof fetch;
+    const s = setup(fetcher, new Map(), { timeoutMs: 50 });
+    const check = expect(s.api.grantStamp('member-a', 500)).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    await vi.advanceTimersByTimeAsync(50);
+    await check;
+    expect(fetcher).toHaveBeenCalledOnce(); expect(s.storage.size).toBe(1); expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds a stalled authentication SDK and does not create a mutation journal or expose SDK errors', async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(async () => json({})) as unknown as typeof fetch;
+    const s = setup(fetcher, new Map(), { timeoutMs: 50 });
+    s.options.auth.getIdToken = () => new Promise(() => {});
+    const check = expect(s.api.grantStamp('member-a', 500)).rejects.toMatchObject({ code: 'AUTH_UNAVAILABLE' });
+    await vi.advanceTimersByTimeAsync(50);
+    await check;
+    expect(fetcher).not.toHaveBeenCalled(); expect(s.storage.size).toBe(0);
+    s.options.auth.getIdToken = async () => { throw new Error('sensitive SDK diagnostic'); };
+    await expect(s.api.me()).rejects.toMatchObject({ code: 'AUTH_UNAVAILABLE', message: 'ログイン状態を確認できませんでした。少し待ってから更新してください。' });
+  });
+
+  it('opts into stable QR while accepting an old server temporary QR response', async () => {
+    const fetcher = vi.fn(async () => json({ token: 'temporary-presentation', expiresAt: '2026-11-18T00:01:00.000Z' })) as unknown as typeof fetch;
+    const result = await setup(fetcher).api.qr();
+    expect(String(vi.mocked(fetcher).mock.calls[0][0])).toMatch(/\/me\/qr\?format=stable-v2$/);
+    expect(result.expiresAt).toBe('2026-11-18T00:01:00.000Z');
   });
 });

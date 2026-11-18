@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createProductionApp, processDeletionJobs } from '../src/production/app.js';
+import { DomainError } from '../src/types.js';
 import type { ProductionDatabasePort, ProductionIdentity, ProductionVerifier } from '../src/production/types.js';
 import type { StoreInfo, ServerMember } from '../../shared/contracts.js';
 const actor: ProductionIdentity = { uid: 'customer', projectId: 'test-project', emailVerified: true, authTime: 1_800_000_000 };
@@ -68,6 +69,48 @@ describe('production API boundary', () => {
     expect((await app.inject({ method: 'POST', url: `${path}/staff/resolve-qr`, headers, payload: { qr } })).statusCode).toBe(200);
     expect((await app.inject({ method: 'POST', url: `${path}/staff/resolve-qr`, headers, payload: { qr: `${qr}x` } })).statusCode).toBe(400);
     expect(db.getMember).toHaveBeenCalledWith('tamaya', 'member1', actor); await app.close();
+  });
+  it('opts into fixed cards without changing the legacy response or allowing QR-only staff access', async () => {
+    const { options, db } = setup();
+    let clock = now();
+    const app = await createProductionApp({ ...options, now: () => clock });
+    const fixedPath = `${path}/me/qr?format=stable-v2`;
+    expect((await app.inject({ url: fixedPath })).statusCode).toBe(401);
+    const issued = await app.inject({ url: fixedPath, headers });
+    expect(issued.statusCode).toBe(200);
+    const card = issued.json();
+    expect(card).toMatchObject({ expiresAt: null, kind: 'member', qr: expect.stringMatching(/^tamaya-member:v2\./) });
+    expect(issued.headers['cache-control']).toBe('no-store');
+    const qrOnly = await app.inject({ method: 'POST', url: `${path}/staff/resolve-qr`, payload: { qr: card.qr } });
+    expect(qrOnly.statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: `${path}/staff/resolve-qr`, headers, payload: { qr: card.qr } })).statusCode).toBe(403);
+    expect(db.getMember).not.toHaveBeenCalled();
+    vi.mocked(db.getStaff).mockResolvedValue({ uid: actor.uid, role: 'staff', active: true });
+    clock = new Date(clock.getTime() + 365 * 86400_000);
+    expect((await app.inject({ url: fixedPath, headers })).json()).toEqual(card);
+    expect((await app.inject({ method: 'POST', url: `${path}/staff/resolve-qr`, headers, payload: { qr: card.qr } })).json()).toEqual(member);
+    const temporary = (await app.inject({ url: `${path}/me/qr`, headers })).json();
+    expect(temporary).toMatchObject({ qr: expect.stringMatching(/^tamaya-member:v1\./), expiresAt: expect.any(String) });
+    expect(temporary).not.toHaveProperty('kind');
+    expect((await app.inject({ method: 'POST', url: `${path}/staff/resolve-qr`, headers, payload: { qr: temporary.qr } })).statusCode).toBe(200);
+    expect((await app.inject({ url: `${path}/me/qr?format=unknown`, headers })).statusCode).toBe(400);
+    await app.close();
+  });
+  it('rechecks the live member when resolving a card and refuses missing or deleting accounts', async () => {
+    const { options, db } = setup();
+    const app = await createProductionApp(options);
+    const card = (await app.inject({ url: `${path}/me/qr?format=stable-v2`, headers })).json();
+    vi.mocked(db.getStaff).mockResolvedValue({ uid: actor.uid, role: 'staff', active: true });
+    expect((await app.inject({ method: 'POST', url: `${path}/staff/resolve-qr`, headers, payload: { qr: card.qr } })).statusCode).toBe(200);
+    // ProductionDatabase excludes deletion_pending/removed members from its live lookup.
+    vi.mocked(db.getMember).mockRejectedValue(new DomainError('MEMBER_NOT_FOUND', 404, '会員が見つかりません。'));
+    expect((await app.inject({ method: 'POST', url: `${path}/staff/resolve-qr`, headers, payload: { qr: card.qr } })).statusCode).toBe(404);
+    expect(db.getMember).toHaveBeenCalledTimes(2);
+    vi.mocked(db.getMe).mockResolvedValue({ member: null, staff: null });
+    expect((await app.inject({ url: `${path}/me/qr?format=stable-v2`, headers })).statusCode).toBe(404);
+    vi.mocked(db.getMe).mockRejectedValue(new DomainError('ACCOUNT_DELETING', 410, '退会処理中です。'));
+    expect((await app.inject({ url: `${path}/me/qr?format=stable-v2`, headers })).statusCode).toBe(410);
+    await app.close();
   });
   it('requires fresh reauthentication before requesting resumable account deletion', async () => {
     const { options, db, verifier } = setup(); const app = await createProductionApp(options);

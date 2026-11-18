@@ -39,7 +39,11 @@ export interface MemberSummary { id: string; number: string; nickname: string; s
 export interface AccountSnapshot { member: ServerMember | null; staff: StaffAccount | null }
 export interface StoreStats { members: number; stampsToday: number; redemptionsToday: number }
 export interface AuditRecord { id: string; actorUid: string; action: string; targetId: string; createdAt: string; purchaseAmountYen?: number | null }
-export interface MemberPresentation { qr: string; expiresAt: string }
+export interface MemberPresentation {
+  qr: string;
+  expiresAt: string | null;
+  kind?: 'member' | 'temporary';
+}
 export interface StampResult { member: ServerMember; coupon: ServerCoupon | null }
 export interface CouponResult { member: ServerMember; coupon: ServerCoupon }
 export interface AccountDeletion { status: 'pending' | 'completed' }

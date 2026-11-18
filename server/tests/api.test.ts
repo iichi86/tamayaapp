@@ -137,6 +137,26 @@ describe('server-confirmed rewards and staff changes', () => {
 });
 
 describe('member presentation QR and local demo boundary', () => {
+  it('opts into a fixed member card while keeping old clients on two-minute QR codes', async () => {
+    const f = await fixture();
+    expect((await f.call(null, 'GET', `${prefix}/me/qr?format=stable-v2`)).statusCode).toBe(401);
+    const fixed = await f.call('demo-customer', 'GET', `${prefix}/me/qr?format=stable-v2`);
+    expect(fixed.statusCode).toBe(200);
+    const card = fixed.json();
+    expect(card).toMatchObject({ expiresAt: null, kind: 'member', qr: expect.stringMatching(/^tamaya-member:v2\./) });
+    expect(fixed.headers['cache-control']).toBe('no-store');
+    expect((await f.call(null, 'POST', `${prefix}/staff/resolve-qr`, { qr: card.qr })).statusCode).toBe(401);
+    expect((await f.call('demo-customer', 'POST', `${prefix}/staff/resolve-qr`, { qr: card.qr })).statusCode).toBe(403);
+    f.advance(365 * 86400_000);
+    expect((await f.call('demo-customer', 'GET', `${prefix}/me/qr?format=stable-v2`)).json()).toEqual(card);
+    expect((await f.call('demo-staff', 'POST', `${prefix}/staff/resolve-qr`, { qr: card.qr })).json().id).toBe(f.memberId);
+    const oldClient = (await f.call('demo-customer', 'GET', `${prefix}/me/qr`)).json();
+    expect(oldClient).toMatchObject({ qr: expect.stringMatching(/^tamaya-member:v1\./), expiresAt: expect.any(String) });
+    expect(oldClient).not.toHaveProperty('kind');
+    expect((await f.call('demo-staff', 'POST', `${prefix}/staff/resolve-qr`, { qr: oldClient.qr })).statusCode).toBe(200);
+    expect((await f.call('demo-customer', 'GET', `${prefix}/me/qr?format=unknown`)).statusCode).toBe(400);
+  });
+
   it('requires staff authentication, verifies its signature, and expires at two minutes', async () => {
     const f = await fixture();
     const issued = await f.call('demo-customer', 'GET', `${prefix}/me/qr`);

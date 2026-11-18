@@ -12,6 +12,7 @@ import type {
 import { Button, Card, Heading, Muted, Tag, styles, theme } from '../ui';
 import type { AuthPort, ProductionApi } from './ports';
 import { ProductionStaffScreen } from './ProductionStaffScreen';
+import { isCurrentMemberPresentation, memberPresentationRefreshDelay } from './memberPresentation';
 
 const tabs = ['ホーム', '会員証', '特典', 'お店'] as const;
 type Tab = typeof tabs[number];
@@ -21,7 +22,7 @@ const date = (value: string) => new Date(value).toLocaleString('ja-JP', {
   timeZone: 'Asia/Tokyo', year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
 });
 function errorText(error: unknown) {
-  return error instanceof Error ? error.message : '通信できませんでした。インターネットへの接続を確認し、もう一度お試しください。';
+  return error instanceof Error ? error.message : '情報を取得できませんでした。少し待ってから、もう一度お試しください。';
 }
 function isUnauthorized(error: unknown) {
   const status = typeof error === 'object' && error !== null && 'status' in error ? Number(error.status) : 0;
@@ -132,7 +133,11 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
   const [staffMode, setStaffMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [storeFailure, setStoreFailure] = useState<string | null>(null);
+  const [noticesFailure, setNoticesFailure] = useState<string | null>(null);
+  const [accountFailure, setAccountFailure] = useState<string | null>(null);
+  const failure = accountFailure ?? storeFailure ?? noticesFailure;
+  const [accountStatus, setAccountStatus] = useState<{ uid: string; state: 'loading' | 'ready' | 'failed' } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -143,98 +148,139 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
   const [deleting, setDeleting] = useState(false);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteConfirmation, setDeleteConfirmation] = useState('');
-  const [qr, setQr] = useState<MemberPresentation | null>(null);
+  const [qrRecord, setQrRecord] = useState<{ uid: string; memberId: string; data: MemberPresentation } | null>(null);
   const [qrFailure, setQrFailure] = useState<string | null>(null);
+  const [qrRetry, setQrRetry] = useState(0);
   const [now, setNow] = useState(Date.now());
   const [appActive, setAppActive] = useState(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
   const requestVersion = useRef(0);
+  const publicReadVersion = useRef(0);
+  const refreshCount = useRef(0);
   const actionLock = useRef(false);
   const qrVersion = useRef(0);
   const user = session.user;
   // A changed Firebase session must never render another account's cached data, even for one frame.
-  const account = user?.uid === accountRecord?.uid ? accountRecord?.data ?? null : null;
+  const account = user?.emailVerified && user.uid === accountRecord?.uid ? accountRecord?.data ?? null : null;
   const member = account?.member ?? null;
+  const qr = user?.emailVerified && qrRecord?.uid === user.uid && qrRecord.memberId === member?.id ? qrRecord.data : null;
   const coupon = member?.coupons.find((item) => item.id === couponId) ?? null;
   const { width } = useWindowDimensions();
 
   useEffect(() => { setAgreed(false); }, [store?.legal.termsVersion, store?.legal.privacyVersion]);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (options?: { memberOnly?: boolean; quiet?: boolean }) => {
     const version = ++requestVersion.current;
     const identityKey = user?.uid ?? null;
     const isCurrent = () => version === requestVersion.current && (auth.getSnapshot().user?.uid ?? null) === identityKey;
-    setRefreshing(true);
-    try {
-      const [nextStore, nextNotices] = await Promise.all([api.store(), api.notices()]);
-      if (!isCurrent()) return;
-      setStore(nextStore); setNotices(nextNotices);
-      const nextAccount = user?.emailVerified ? await api.me() : null;
-      if (!isCurrent()) return;
-      setAccountRecord(nextAccount && identityKey ? { uid: identityKey, data: nextAccount } : null); setFailure(null);
-      if (!nextAccount?.staff?.active) setStaffMode(false);
-    } catch (error) {
-      if (isCurrent()) {
-        setFailure(errorText(error)); setQr(null);
-        if (isUnauthorized(error)) { setAccountRecord(null); setStaffMode(false); setCouponId(null); }
-      }
-    } finally {
-      if (isCurrent()) { setRefreshing(false); setLoading(false); }
+    const publicVersion = options?.memberOnly ? publicReadVersion.current : ++publicReadVersion.current;
+    const isPublicCurrent = () => publicVersion === publicReadVersion.current;
+    if (!options?.quiet) { refreshCount.current++; setRefreshing(true); }
+    if (identityKey && user?.emailVerified) setAccountStatus({ uid: identityKey, state: 'loading' });
+    // Start all reads together and publish each result immediately. A slow notice
+    // response must never hold up an already authenticated member's card.
+    const reads: Promise<void>[] = [];
+    if (!options?.memberOnly) {
+      reads.push(api.store().then((value) => { if (isPublicCurrent()) { setStore(value); setStoreFailure(null); setLoading(false); } })
+        .catch((error: unknown) => { if (isPublicCurrent()) setStoreFailure(errorText(error)); })
+        .finally(() => { if (isPublicCurrent()) setLoading(false); }));
+      reads.push(api.notices().then((value) => { if (isPublicCurrent()) { setNotices(value); setNoticesFailure(null); } })
+        .catch((error: unknown) => { if (isPublicCurrent()) setNoticesFailure(errorText(error)); }));
     }
+    if (identityKey && user?.emailVerified) {
+      reads.push(api.me().then((value) => {
+        if (!isCurrent()) return;
+        setAccountRecord({ uid: identityKey, data: value });
+        setAccountStatus({ uid: identityKey, state: 'ready' });
+        setAccountFailure(null);
+        if (!value.staff?.active) setStaffMode(false);
+        if (!value.member) { qrVersion.current++; setQrRecord(null); }
+      }).catch((error: unknown) => {
+        if (!isCurrent()) return;
+        setAccountStatus({ uid: identityKey, state: 'failed' });
+        if (!options?.quiet || isUnauthorized(error)) setAccountFailure(errorText(error));
+        if (isUnauthorized(error)) {
+          qrVersion.current++; setQrRecord(null); setAccountRecord(null); setStaffMode(false); setCouponId(null);
+        }
+      }));
+    }
+    await Promise.all(reads);
+    // Quiet background polling keeps the last successful snapshot on transient
+    // failure; explicit refresh still reports the failure once in the banner.
+    if (!options?.quiet) { refreshCount.current = Math.max(0, refreshCount.current - 1); setRefreshing(refreshCount.current > 0); }
   }, [api, auth, user?.uid, user?.emailVerified]);
   useEffect(() => {
-    setAccountRecord(null); setQr(null); setCouponId(null); setStaffMode(false); setMenu(false);
+    setAccountRecord(null); setAccountStatus(null); setQrRecord(null); setQrFailure(null); setCouponId(null); setStaffMode(false); setMenu(false);
+    setAccountFailure(null);
     setDeleting(false); setDeletePassword(''); setDeleteConfirmation('');
     setNickname(''); setAgreed(false); setLoading(true);
     void refresh();
-    return () => { requestVersion.current++; qrVersion.current++; };
+    return () => { requestVersion.current++; publicReadVersion.current++; qrVersion.current++; };
   }, [refresh]);
   useEffect(() => {
     if (couponId && !coupon) setCouponId(null);
   }, [couponId, coupon]);
   useEffect(() => {
     const listener = AppState.addEventListener('change', (state) => {
-      if (state === 'active') { void auth.reloadUser().catch(() => {}); void refresh(); }
-      else { qrVersion.current++; setQr(null); }
+      if (state === 'active') {
+        // Normal getIdToken refreshes expired Firebase tokens; force-reloading
+        // Firebase on every focus used to duplicate the startup requests.
+        void refresh({ quiet: true });
+      } else { qrVersion.current++; setQrRecord(null); }
       setAppActive(state === 'active');
     });
     return () => listener.remove();
   }, [auth, refresh]);
   useEffect(() => {
-    if (!appActive || !user?.emailVerified) return;
+    if (!appActive || !user?.emailVerified || staffMode || !['会員証', '特典'].includes(tab)) return;
     // Another device may have awarded a stamp while this screen remains open.
-    const timer = setInterval(() => { void refresh(); }, 30_000);
+    const timer = setInterval(() => { void refresh({ memberOnly: true, quiet: true }); }, 30_000);
     return () => clearInterval(timer);
-  }, [appActive, user?.emailVerified, refresh]);
+  }, [appActive, user?.emailVerified, refresh, tab, staffMode]);
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
   useEffect(() => {
-    setQr(null); setQrFailure(null);
-    if (tab !== '会員証' || !member || staffMode || failure || !user?.emailVerified || !appActive) return;
+    setQrFailure(null);
+    if (tab !== '会員証' || !member || staffMode || !user?.emailVerified || !appActive) return;
+    // Navigating between customer tabs must not refetch an unchanged fixed card.
+    // Foregrounding and changing account already clear its in-memory record.
+    if (qr?.expiresAt === null && isCurrentMemberPresentation(qr, Date.now())) return;
+    const uid = user.uid;
+    const memberId = member.id;
     let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     async function updateQr() {
       const version = ++qrVersion.current;
       try {
         const presentation = await api.qr();
-        if (active && version === qrVersion.current && auth.getSnapshot().user?.uid === user?.uid) { setQr(presentation); setQrFailure(null); }
+        if (!isCurrentMemberPresentation(presentation, Date.now())) throw new Error('会員証を取得できませんでした。もう一度更新してください。');
+        if (active && version === qrVersion.current && auth.getSnapshot().user?.uid === uid) {
+          setQrRecord({ uid, memberId, data: presentation }); setQrFailure(null);
+          const delay = memberPresentationRefreshDelay(presentation, Date.now());
+          if (delay !== null) timer = setTimeout(() => { void updateQr(); }, delay);
+        }
       } catch (error) {
-        if (active && version === qrVersion.current && auth.getSnapshot().user?.uid === user?.uid) {
-          setQr(null); setQrFailure(errorText(error));
-          if (isUnauthorized(error)) { setAccountRecord(null); setStaffMode(false); setCouponId(null); setFailure(errorText(error)); }
+        if (active && version === qrVersion.current && auth.getSnapshot().user?.uid === uid) {
+          setQrFailure(errorText(error));
+          if (isUnauthorized(error)) { setQrRecord(null); setAccountRecord(null); setAccountStatus({ uid, state: 'failed' }); setStaffMode(false); setCouponId(null); setAccountFailure(errorText(error)); }
+          else timer = setTimeout(() => { void updateQr(); }, 30_000);
         }
       }
     }
     void updateQr();
-    const timer = setInterval(() => { void updateQr(); }, 60_000);
-    return () => { active = false; qrVersion.current++; clearInterval(timer); };
-  }, [api, auth, tab, member?.id, staffMode, failure, user?.uid, user?.emailVerified, refreshing, appActive]);
+    return () => { active = false; qrVersion.current++; clearTimeout(timer); };
+  }, [api, auth, tab, member?.id, staffMode, user?.uid, user?.emailVerified, appActive, qrRetry]);
   async function run(operation: () => Promise<unknown>, success?: string) {
     if (actionLock.current) return;
+    const actionIdentity = auth.getSnapshot().user?.uid ?? null;
     actionLock.current = true; setBusy(true);
     try { await operation(); if (success) setMessage(success); }
     catch (error) {
-      if (isUnauthorized(error)) { setAccountRecord(null); setStaffMode(false); setCouponId(null); setQr(null); }
+      if (isUnauthorized(error) && (auth.getSnapshot().user?.uid ?? null) === actionIdentity) {
+        qrVersion.current++; setAccountRecord(null); setStaffMode(false); setCouponId(null); setQrRecord(null);
+        setAccountStatus(actionIdentity ? { uid: actionIdentity, state: 'failed' } : null); setAccountFailure(errorText(error));
+      }
       setMessage(errorText(error));
     }
     finally { actionLock.current = false; setBusy(false); }
@@ -254,6 +300,8 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
       <Button label="確認メールを再送する" disabled={busy} variant="secondary" onPress={() => { void run(() => auth.sendVerification(), '確認メールを再送しました。受信箱と迷惑メールをご確認ください。'); }} />
       <Button label="別のアカウントでログインする" disabled={busy} variant="ghost" onPress={() => { void run(() => auth.signOut()); }} />
     </Card>;
+    if (accountStatus?.uid !== user.uid || accountStatus.state === 'loading') return <Card><ActivityIndicator color={theme.green} /><Muted>会員情報を読み込んでいます</Muted></Card>;
+    if (accountStatus.state === 'failed') return <Card><Heading>会員情報を確認できませんでした</Heading><Muted>時間をおいて、もう一度読み込んでください。</Muted><Button label="会員情報を再読み込み" onPress={() => { void refresh(); }} /></Card>;
     return <Card>
       <Heading>ニックネームを登録</Heading><Muted>お名前の代わりに、店頭でお呼びできるニックネームを登録してください。0スタンプから始まります。</Muted>
       <Field label="ニックネーム" value={nickname} onChange={setNickname} editable={!busy} maxLength={20} />
@@ -268,25 +316,25 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
     </Card>;
   }
   function membership() {
-    if (!member || !store) return registration();
-    const qrIsCurrent = qr && Date.parse(qr.expiresAt) > now && !failure;
+    if (!member) return registration();
+    const qrIsCurrent = qr && isCurrentMemberPresentation(qr, now);
     return <>
       <Card>
         <Tag>店頭でご提示ください</Tag><Text style={s.memberName}>{member.nickname} さん</Text>
         <Text selectable style={styles.body}>会員番号 {member.number}</Text>
         <View style={s.qrBox}>
           {qrIsCurrent ? <QRCode value={qr.qr} size={Math.max(140, Math.min(width - 112, 240))} backgroundColor="#FFFFFF" color="#172A20" quietZone={8} />
-            : <><Muted>{qrFailure ?? '会員QRを更新しています。通信状態をご確認ください。'}</Muted><Button label="会員証を更新" variant="secondary" onPress={() => { void refresh(); }} /></>}
+            : <><Muted>{qrFailure ?? '会員QRを取得しています。しばらくお待ちください。'}</Muted><Button label="会員証を更新" variant="secondary" onPress={() => { setQrRetry((value) => value + 1); void refresh(); }} /></>}
         </View>
-        <Muted>QRは短時間で更新されます。店頭スタッフが読み取り、来店を確認してからスタンプをお付けします。</Muted>
+        <Muted>このQRはお客様専用の会員証です。店頭スタッフが読み取り、来店を確認してからスタンプをお付けします。</Muted>
         <Muted>付与結果は自動更新します。すぐに確認する場合は、この画面を下に引いて更新してください。</Muted>
-        <Progress member={member} store={store} />
+        {store && <Progress member={member} store={store} />}
       </Card>
       <Card><Heading>スタンプ履歴</Heading>{member.stampHistory.length ? member.stampHistory.map((stamp) => <View key={stamp.id} style={s.listItem}>
         <Text style={styles.body}>ご来店　＋1スタンプ</Text><Muted>{date(stamp.createdAt)}</Muted>
         {stamp.purchaseAmountYen > 0 && <Muted>確認したお会計 {stamp.purchaseAmountYen.toLocaleString('ja-JP')}円</Muted>}
       </View>) : <Muted>まだ付与履歴はありません。ご来店時に会員証をご提示ください。</Muted>}</Card>
-      <RuleNote store={store} />
+      {store && <RuleNote store={store} />}
     </>;
   }
   function couponList() {
@@ -336,13 +384,13 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
         <Pressable accessibilityRole="button" accessibilityLabel="アカウントと設定を開く" onPress={() => { setMenu(true); setNickname(member?.nickname ?? ''); }} style={s.menuButton}><Text style={s.link}>設定</Text></Pressable>
       </View>
       {failure && <View style={s.failure} accessibilityRole="alert"><Text style={s.warning}>{failure}</Text><Button label="再読み込み" variant="secondary" onPress={() => { void refresh(); }} /></View>}
-      {loading && !store ? <View style={s.loading}><ActivityIndicator color={theme.green} /><Muted>お店の情報を読み込んでいます</Muted>{failure && <Button label="もう一度読み込む" onPress={() => { void refresh(); }} />}</View>
+      {loading && !store && !member ? <View style={s.loading}><ActivityIndicator color={theme.green} /><Muted>お店の情報を読み込んでいます</Muted>{failure && <Button label="もう一度読み込む" onPress={() => { void refresh(); }} />}</View>
         : staffMode && account?.staff?.active && store ? <ProductionStaffScreen api={api} store={store} staff={account.staff} onChanged={refresh} onBack={() => setStaffMode(false)} />
           : <ScrollView key={tab} style={{ flex: 1 }} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { void refresh(); }} tintColor={theme.green} />}>
             {tab === 'ホーム' && <>
               <View style={s.welcome}><Text style={s.welcomeText}>いつものお菓子に、{`\n`}小さなお楽しみを。</Text><Muted>{member ? `${member.nickname}さん、こんにちは。` : 'むさしの玉屋の会員サービスへようこそ。'}</Muted></View>
-              {member && store ? <Card><Progress member={member} store={store} /><Button label="会員証をひらく" onPress={requireLogin} /></Card>
+              {member ? <Card>{store && <Progress member={member} store={store} />}<Button label="会員証をひらく" onPress={requireLogin} /></Card>
                 : <Card><Heading>ご来店のたびに、ひとつ。</Heading><Muted>無料の会員登録で、来店スタンプと特典をご利用いただけます。</Muted><Button label="会員登録・ログイン" onPress={requireLogin} /></Card>}
               <Card><Heading>利用できる特典</Heading><Text style={s.remaining}>{available.length} 件</Text><Button label="特典を見る" variant="secondary" onPress={() => setTab('特典')} /></Card>
               <Notices notices={notices} />{store && <RuleNote store={store} />}

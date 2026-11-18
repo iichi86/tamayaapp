@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import Fastify, { LogController, type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
-import { createMemberQr, readMemberQr } from './qr.js';
+import { createMemberQr, createStableMemberQr, readMemberQr } from './qr.js';
 import { DomainError, type DatabasePort, type Identity, type Mutation, type StaffRole, type TokenVerifier } from './types.js';
 
 export interface AppOptions {
@@ -144,9 +144,12 @@ export async function createApp(options: AppOptions) {
   });
   app.get(`${base}/me`, { schema: { params: paramsSchema() } }, async (request) => db.getOwnMember(params(request).storeId, await identity(request)));
   app.get(`${base}/me/role`, { schema: { params: paramsSchema() } }, async (request) => db.getStaff(params(request).storeId, await identity(request)));
-  app.get(`${base}/me/qr`, { schema: { params: paramsSchema() } }, async (request) => {
+  app.get(`${base}/me/qr`, { schema: { params: paramsSchema(), querystring: object({ format: { type: 'string', enum: ['stable-v2'] } }, []) } }, async (request) => {
     const member = db.getOwnMember(params(request).storeId, await identity(request));
-    return createMemberQr({ storeId: member.storeId, memberId: member.id }, options.qrSecret, now());
+    const memberIdentity = { storeId: member.storeId, memberId: member.id };
+    return (request.query as { format?: string }).format === 'stable-v2'
+      ? createStableMemberQr(memberIdentity, options.qrSecret)
+      : createMemberQr(memberIdentity, options.qrSecret, now());
   });
   app.post(`${base}/staff/resolve-qr`, { schema: { params: paramsSchema(), body: object({ qr: text(2048) }) } }, async (request) => {
     await staff(request);
