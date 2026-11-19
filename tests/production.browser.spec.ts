@@ -69,10 +69,11 @@ async function refreshMembership(page: Page) {
   await settings(page);
   await page.getByRole('button', { name: '最新の情報に更新', exact: true }).click();
 }
+const membershipQrSelector = 'svg[viewBox^="-8 -8 "]';
 async function membershipQr(page: Page) {
   // Loading indicators also use SVG on React Native Web. The QR renderer's
   // explicit quiet zone identifies the actual card during concurrent refreshes.
-  const qr = page.locator('svg[viewBox^="-8 -8 "]');
+  const qr = page.locator(membershipQrSelector);
   await expect(qr).toBeVisible();
   const image = PNG.sync.read(await qr.screenshot({ animations: 'disabled' }));
   const decoded = jsQR(new Uint8ClampedArray(image.data), image.width, image.height);
@@ -287,12 +288,16 @@ test('separate customer/staff/owner sessions issue and redeem once, protect expi
 
 test('small screens and larger browser text retain four customer routes and usable controls', async ({ browser }) => {
   const customer = await newLoggedIn(browser, fixtures.four.email);
+  const browserErrors: string[] = [];
+  customer.page.on('pageerror', (error) => browserErrors.push(error.message));
+  customer.page.on('console', (message) => { if (message.type() === 'error') browserErrors.push(message.text()); });
   try {
     for (const width of [390, 320]) {
       await customer.page.setViewportSize({ width, height: 900 });
       for (const scale of [1, 1.35]) {
         for (const tab of ['ホーム', '会員証', '特典', 'お店']) {
           await customer.page.getByRole('tab', { name: tab, exact: true }).click();
+          expect(await customer.page.evaluate(() => document.activeElement?.tagName.toLowerCase()), 'Decorative wagashi must not take mouse focus from its parent tab').not.toBe('svg');
           await customer.page.evaluate((factor) => {
             // React Native Web emits static font sizes as CSS classes, not only inline styles.
             // Capture all computed originals before applying any changes to avoid scaling inherited text twice.
@@ -316,9 +321,19 @@ test('small screens and larger browser text retain four customer routes and usab
             expect(box?.height, `${tab}: ${await button.getAttribute('aria-label')}`).toBeGreaterThanOrEqual(48);
             expect(box!.x).toBeGreaterThanOrEqual(-1); expect(box!.x + box!.width).toBeLessThanOrEqual(width + 1);
           }
+          if (scale === 1) {
+            const screen = { ホーム: 'home', 会員証: 'member', 特典: 'rewards', お店: 'shop' }[tab];
+            await capture(customer.page, `design-${screen}-${width}`);
+          }
         }
       }
     }
+    const illustrations = customer.page.locator('svg[viewBox="0 0 48 48"]');
+    await expect(illustrations).toHaveCount(4);
+    for (const illustration of await illustrations.all()) await expect(illustration).toHaveAttribute('aria-hidden', 'true');
+    const shopTab = customer.page.getByRole('tab', { name: 'お店', exact: true });
+    await shopTab.focus();
+    await expect(shopTab, 'Keyboard users retain focus on the actual tab control').toBeFocused();
     await customer.page.getByRole('tab', { name: 'お店', exact: true }).click();
     await expect(customer.page.getByText('東京都中野区本町4-30-14', { exact: true })).toBeVisible();
     await expect(customer.page.getByText('03-3381-7012', { exact: true })).toBeVisible();
@@ -345,6 +360,7 @@ test('small screens and larger browser text retain four customer routes and usab
       await customer.page.evaluate(() => { window.open = (window as unknown as { storeOriginalOpen: typeof window.open }).storeOriginalOpen; });
     }
     await capture(customer.page, 'shop-small');
+    expect(browserErrors, 'Screen navigation must not emit invalid SVG DOM properties or runtime errors').toEqual([]);
   } finally { await customer.context.close(); }
 });
 
@@ -367,7 +383,7 @@ test('a transient connection failure preserves the current card but a disabled a
     await auth.updateUser(fixtures.four.uid, { disabled: true });
     await refreshMembership(customer.page);
     await expect(customer.page.getByText(`会員番号 ${four.number}`, { exact: true })).toHaveCount(0);
-    await expect(customer.page.locator('svg')).toHaveCount(0);
+    await expect(customer.page.locator(membershipQrSelector)).toHaveCount(0);
     await expect(customer.page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true })).toHaveCount(0);
   } finally { await auth.updateUser(fixtures.four.uid, { disabled: false }); await customer.context.close(); }
 });
@@ -502,7 +518,7 @@ test('signout and another login cannot restore the previous member QR from an ou
     await customer.page.getByRole('button', { name: 'ログアウトする', exact: true }).click();
     await expect(customer.page.getByRole('button', { name: 'ログインする', exact: true })).toBeVisible();
     await expect(customer.page.getByText(`会員番号 ${four.number}`, { exact: true })).toHaveCount(0);
-    await expect(customer.page.locator('svg')).toHaveCount(0);
+    await expect(customer.page.locator(membershipQrSelector)).toHaveCount(0);
     await customer.page.getByRole('textbox', { name: 'メールアドレス', exact: true }).fill(fixtures.futureStaff.email);
     await customer.page.getByLabel('パスワード', { exact: true }).fill(password);
     await customer.page.getByRole('button', { name: 'ログインする', exact: true }).click();
@@ -536,7 +552,7 @@ test('a legacy server presentation is displayed only until its declared expiry',
     await login(page, fixtures.four.email);
     expect(await membershipQr(page)).toBe(legacy.qr);
     await page.clock.fastForward(31_000);
-    await expect(page.locator('svg'), 'An expired temporary presentation must never be treated as a permanent member code').toHaveCount(0);
+    await expect(page.locator(membershipQrSelector), 'An expired temporary presentation must never be treated as a permanent member code').toHaveCount(0);
     await expect(page.getByText(`会員番号 ${four.number}`, { exact: true })).toBeVisible();
   } finally { await context.close(); }
 });

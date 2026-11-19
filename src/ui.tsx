@@ -1,12 +1,13 @@
 import React, { type ReactNode } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { shop } from './config/shop';
 
 export const theme = {
   ...shop.colors,
   colors: shop.colors,
-  radius: 22,
-  danger: '#A14337',
+  radius: 18,
+  danger: '#A13C42',
+  headingFont: Platform.select({ ios: 'Hiragino Mincho ProN', android: 'serif', default: '"Yu Mincho", "Hiragino Mincho ProN", "Noto Serif CJK JP", serif' }),
 };
 
 type ButtonProps = {
@@ -63,25 +64,25 @@ export function Muted({ children, style }: { children: ReactNode; style?: StyleP
 
 export function Tag({ children, tone = 'green', style }: { children: ReactNode; tone?: 'green' | 'gold' | 'muted'; style?: StyleProp<ViewStyle> }) {
   const color = tone === 'gold' ? theme.gold : tone === 'muted' ? theme.muted : theme.green;
-  return <View style={[styles.tag, { backgroundColor: tone === 'gold' ? '#F2EADB' : tone === 'muted' ? '#EEF0ED' : theme.pale }, style]}><Text style={[styles.tagText, { color }]}>{children}</Text></View>;
+  return <View style={[styles.tag, { backgroundColor: tone === 'gold' ? '#F5EDDF' : tone === 'muted' ? '#F2EBEE' : theme.pale }, style]}><Text style={[styles.tagText, { color }]}>{children}</Text></View>;
 }
 
 export const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: theme.cream },
   content: { width: '100%', maxWidth: 1100, alignSelf: 'center', padding: 24, gap: 24, paddingBottom: 36 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, flexWrap: 'wrap' },
-  card: { backgroundColor: theme.white, borderRadius: theme.radius, padding: 24, borderWidth: 1, borderColor: '#E4E7DE', gap: 18 },
+  card: { backgroundColor: theme.white, borderRadius: theme.radius, padding: 24, borderWidth: 1, borderColor: theme.line, gap: 18 },
   title: { fontSize: 30, lineHeight: 42, fontWeight: '700', color: theme.ink, letterSpacing: 1.2 },
-  heading: { fontSize: 24, lineHeight: 34, fontWeight: '700', color: theme.ink, letterSpacing: 0.8 },
+  heading: { fontSize: 23, lineHeight: 35, fontWeight: '600', fontFamily: theme.headingFont, color: theme.ink, letterSpacing: 1 },
   body: { fontSize: 17, lineHeight: 28, color: theme.ink },
   muted: { fontSize: 15, lineHeight: 25, color: theme.muted },
   eyebrow: { fontSize: 12, lineHeight: 20, fontWeight: '700', color: theme.green, letterSpacing: 2 },
   label: { fontSize: 15, lineHeight: 25, fontWeight: '600', color: theme.ink },
   divider: { height: 1, backgroundColor: theme.line },
   input: { minHeight: 54, paddingHorizontal: 16, paddingVertical: 14, borderRadius: 12, borderWidth: 1, borderColor: theme.line, backgroundColor: theme.white, fontSize: 16, color: theme.ink },
-  button: { minHeight: 50, paddingHorizontal: 20, paddingVertical: 14, borderRadius: 14, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 10 },
+  button: { minHeight: 50, paddingHorizontal: 20, paddingVertical: 14, borderRadius: 12, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 10 },
   buttonPrimary: { backgroundColor: theme.green },
-  buttonSecondary: { backgroundColor: theme.pale, borderColor: '#D2DDCF', borderWidth: 1 },
+  buttonSecondary: { backgroundColor: theme.pale, borderColor: theme.line, borderWidth: 1 },
   buttonGhost: { backgroundColor: 'transparent', borderColor: theme.line, borderWidth: 1 },
   buttonText: { fontSize: 17, lineHeight: 26, fontWeight: '600', textAlign: 'center', flexShrink: 1 },
   tag: { alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },

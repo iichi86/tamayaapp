@@ -500,7 +500,7 @@ const s = StyleSheet.create({
   roleChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   errorBox: { padding: 16, borderRadius: 12, backgroundColor: '#FFF0EA' },
   messageBox: { padding: 16, borderRadius: 12, backgroundColor: theme.pale },
-  overlay: { flex: 1, backgroundColor: '#16251EBB', justifyContent: 'center', alignItems: 'center', padding: 16 },
+  overlay: { flex: 1, backgroundColor: '#3E2934BB', justifyContent: 'center', alignItems: 'center', padding: 16 },
   modal: { width: '100%', maxWidth: 500, maxHeight: '92%', backgroundColor: theme.cream, borderRadius: 18 },
   modalContent: { padding: 22, gap: 18 },
 });

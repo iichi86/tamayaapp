@@ -13,8 +13,10 @@ import { Button, Card, Heading, Muted, Tag, styles, theme } from '../ui';
 import type { AuthPort, ProductionApi } from './ports';
 import { ProductionStaffScreen } from './ProductionStaffScreen';
 import { isCurrentMemberPresentation, memberPresentationRefreshDelay } from './memberPresentation';
+import { WagashiTabIcon, type WagashiTabKind } from '../components/WagashiTabIcon';
 
 const tabs = ['ホーム', '会員証', '特典', 'お店'] as const;
+const tabIllustrations: WagashiTabKind[] = ['home', 'member', 'rewards', 'shop'];
 type Tab = typeof tabs[number];
 type LegalPage = 'terms' | 'privacy' | 'support';
 const labels = { available: '未使用', used: '使用済み', expired: '期限切れ' };
@@ -399,7 +401,7 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
           </ScrollView>}
       {!staffMode && <View style={s.tabs} accessibilityRole="tablist">{tabs.map((item, index) => <Pressable key={item} accessibilityRole="tab" accessibilityState={{ selected: item === tab }} accessibilityLabel={item}
         onPress={() => setTab(item)} style={[s.tab, item === tab && { backgroundColor: theme.pale }]}>
-        <Text accessible={false} style={[s.tabSymbol, item === tab && { color: theme.green }]}>{['⌂', '▣', '◇', '玉'][index]}</Text><Text style={[s.tabLabel, item === tab && { color: theme.green, fontWeight: '700' }]}>{item}</Text>
+        <WagashiTabIcon kind={tabIllustrations[index]} selected={item === tab} size={32} /><Text style={[s.tabLabel, item === tab && { color: theme.green, fontWeight: '700' }]}>{item}</Text>
       </Pressable>)}</View>}
     </View>
     <Sheet visible={activeSheet !== null} title={sheetTitle} onClose={closeSheet}>
@@ -447,22 +449,22 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
 }
 const s = StyleSheet.create({
   safe: { flex: 1, backgroundColor: theme.cream }, app: { flex: 1, width: '100%', maxWidth: 600, alignSelf: 'center' },
-  header: { flexDirection: 'row', gap: 12, paddingHorizontal: 22, paddingVertical: 13, borderBottomWidth: 1, borderColor: theme.line, alignItems: 'center' },
-  brand: { fontSize: 20, lineHeight: 29, color: theme.ink, fontWeight: '600', flexShrink: 1 }, subtitle: { fontSize: 13, lineHeight: 20, color: theme.muted },
+  header: { flexDirection: 'row', gap: 12, paddingHorizontal: 22, paddingVertical: 15, borderBottomWidth: 1, borderColor: '#E7B2C1', backgroundColor: theme.sakura, alignItems: 'center' },
+  brand: { fontSize: 21, lineHeight: 31, color: theme.ink, fontWeight: '600', fontFamily: theme.headingFont, letterSpacing: 1.2, flexShrink: 1 }, subtitle: { fontSize: 12, lineHeight: 20, color: '#6D4C57', letterSpacing: 1.2 },
   menuButton: { minHeight: 48, minWidth: 48, padding: 9, alignItems: 'center', justifyContent: 'center' }, link: { fontSize: 16, lineHeight: 25, fontWeight: '600', color: theme.green },
   content: { padding: 20, paddingBottom: 34, gap: 21 }, loading: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 18, padding: 24 },
-  welcome: { gap: 14, paddingVertical: 15 }, welcomeText: { fontSize: 27, lineHeight: 43, color: theme.ink, fontWeight: '600', letterSpacing: 1.4 },
+  welcome: { gap: 14, paddingVertical: 16 }, welcomeText: { fontSize: 27, lineHeight: 44, color: theme.ink, fontWeight: '500', fontFamily: theme.headingFont, letterSpacing: 1.6 },
   progressRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 16 }, count: { fontSize: 52, lineHeight: 68, color: theme.green, fontWeight: '600' },
   unit: { fontSize: 17, fontWeight: '400' }, remaining: { fontSize: 23, lineHeight: 35, color: theme.green, fontWeight: '600' },
   stamps: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 }, stamp: { minWidth: 42, minHeight: 42, padding: 7, borderRadius: 23, borderWidth: 1, borderColor: theme.line, alignItems: 'center', justifyContent: 'center' },
   stampText: { fontSize: 18, lineHeight: 27, color: theme.muted }, memberName: { fontSize: 25, lineHeight: 38, color: theme.ink, fontWeight: '600' },
-  qrBox: { alignItems: 'center', gap: 12, backgroundColor: '#FFFFFF', paddingVertical: 16 }, rule: { gap: 9, padding: 18, backgroundColor: theme.pale, borderRadius: 14 },
+  qrBox: { alignItems: 'center', gap: 12, backgroundColor: '#FFFFFF', paddingVertical: 16 }, rule: { gap: 9, padding: 18, backgroundColor: theme.sakuraSoft, borderColor: theme.line, borderWidth: 1, borderRadius: 14 },
   listItem: { gap: 7, borderTopWidth: 1, borderColor: theme.line, paddingTop: 15 }, couponCard: { minHeight: 130, borderRadius: 18, padding: 21, backgroundColor: theme.white, gap: 12, borderColor: theme.line, borderWidth: 1 },
   couponTitle: { fontSize: 25, lineHeight: 37, color: theme.green, fontWeight: '600' },
   field: { gap: 8 }, checkRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8 },
   check: { width: 28, height: 28, borderWidth: 1, borderColor: theme.green, borderRadius: 5, alignItems: 'center', justifyContent: 'center' }, checkText: { color: theme.white, fontWeight: '700', fontSize: 20 },
-  overlay: { flex: 1, backgroundColor: '#182C21BB', justifyContent: 'center', alignItems: 'center', padding: 14 }, sheet: { backgroundColor: theme.cream, maxHeight: '92%', maxWidth: 520, width: '100%', borderRadius: 19, overflow: 'hidden' },
-  tabs: { flexDirection: 'row', padding: 5, borderTopWidth: 1, borderColor: theme.line, backgroundColor: theme.white }, tab: { minHeight: 65, paddingVertical: 8, paddingHorizontal: 2, flex: 1, alignItems: 'center', justifyContent: 'center', gap: 5, borderRadius: 10 },
-  tabSymbol: { fontSize: 23, lineHeight: 28, color: theme.muted }, tabLabel: { fontSize: 14, lineHeight: 22, color: theme.muted, textAlign: 'center' },
+  overlay: { flex: 1, backgroundColor: '#3E2934BB', justifyContent: 'center', alignItems: 'center', padding: 14 }, sheet: { backgroundColor: theme.cream, maxHeight: '92%', maxWidth: 520, width: '100%', borderRadius: 19, overflow: 'hidden' },
+  tabs: { flexDirection: 'row', padding: 6, paddingTop: 8, borderTopWidth: 1, borderColor: theme.line, backgroundColor: theme.white }, tab: { minHeight: 72, paddingVertical: 7, paddingHorizontal: 2, flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3, borderRadius: 12 },
+  tabLabel: { fontSize: 14, lineHeight: 22, color: theme.muted, textAlign: 'center' },
   failure: { padding: 15, gap: 10, backgroundColor: '#FFF4E6' }, warning: { fontSize: 15, lineHeight: 25, color: '#815120' },
 });

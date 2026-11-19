@@ -6,8 +6,11 @@ export const shop = {
   hours: '10:00〜19:00（基本定休日：月曜日）' as string | null,
   informationSource: '店舗関係者からの提供情報（2026年10月31日）',
   colors: {
-    cream: '#F5F2E9', white: '#FFFFFF', ink: '#292F2B', green: '#234C3A',
-    muted: '#697268', line: '#DADFD5', pale: '#E8EEE6', gold: '#92753E',
+    // Warm sakura paper, with a deeper azuki accent for readable controls.
+    // Keep the existing token names so the visual update cannot alter shop rules.
+    cream: '#FFF6F8', white: '#FFFDFC', ink: '#443238', green: '#873F54',
+    muted: '#79636B', line: '#E8D5DC', pale: '#F9E3EA', gold: '#836637',
+    sakura: '#F6C4D1', sakuraSoft: '#FBEAF0',
   },
   products: [] as { id: string; name: string; motif: string; description: string | null; price: number | null }[],
   reward: { stampsRequired: 10, discountYen: 100, validityDays: 30, dailyLimit: 1 },
