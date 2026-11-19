@@ -1,0 +1,228 @@
+import { spawn } from 'node:child_process';
+import { lstat, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
+
+export const UPDATE_VERSION = '1.0.1';
+export const PROJECT_ID = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
+export const BUNDLE_ID = 'jp.oneeight.tamaya.members';
+export const API_URL = 'https://tamayaapp.onrender.com';
+export const APP_ID = '6830628549';
+export const JOURNAL_FILE = `.env.tamaya-update-${UPDATE_VERSION}.json`;
+const EAS = 'eas-cli@25.3.0';
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const PUBLIC_NAMES = ['EXPO_PUBLIC_API_URL', 'EXPO_PUBLIC_FIREBASE_API_KEY', 'EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN',
+  'EXPO_PUBLIC_FIREBASE_PROJECT_ID', 'EXPO_PUBLIC_FIREBASE_APP_ID', 'EXPO_PUBLIC_APP_MODE', 'EXPO_PUBLIC_STORE_ID',
+  'EXPO_IOS_BUNDLE_IDENTIFIER', 'RELEASE_BUSINESS_APPROVED'];
+
+export class UpdatePreparationError extends Error {}
+const fail = message => new UpdatePreparationError(message);
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+async function regularFile(path, missing = false) {
+  try { const info = await lstat(path); if (!info.isFile() || info.isSymbolicLink()) throw fail('必要なファイルが通常のファイルではないため停止しました。'); }
+  catch (error) {
+    if (missing && error.code === 'ENOENT') return false;
+    if (error instanceof UpdatePreparationError) throw error;
+    throw fail('玉屋アプリのフォルダーと必要なファイルを確認してください。');
+  }
+  return true;
+}
+async function jsonFile(path) {
+  await regularFile(path);
+  try { return JSON.parse(await readFile(path, 'utf8')); }
+  catch { throw fail('設定ファイルを読み取れません。内容を変更せず停止しました。'); }
+}
+function projectMatches(app) {
+  return app?.expo?.owner === 'oneight' && app.expo.slug === 'tamaya-members-demo'
+    && app.expo.extra?.eas?.projectId === PROJECT_ID && app.expo.ios?.bundleIdentifier === BUNDLE_ID;
+}
+
+export function publicEnvironment(contents, inherited = {}) {
+  let values;
+  try { values = parseEnv(contents); } catch { throw fail('.envを読み取れません。内容は変更していません。'); }
+  if (values.EXPO_PUBLIC_API_URL?.replace(/\/$/, '') !== API_URL
+    || values.EXPO_PUBLIC_APP_MODE !== 'production'
+    || values.EXPO_PUBLIC_FIREBASE_PROJECT_ID !== 'tamayaapp'
+    || values.EXPO_IOS_BUNDLE_IDENTIFIER !== BUNDLE_ID
+    || values.RELEASE_BUSINESS_APPROVED !== '1'
+    || (values.EXPO_PUBLIC_STORE_ID && values.EXPO_PUBLIC_STORE_ID !== 'tamaya')
+    || values.EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_URL || inherited.EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_URL
+    || [values.EAS_PROJECT_ID, inherited.EAS_PROJECT_ID].some(value => value && value !== PROJECT_ID)
+    || ['EXPO_PUBLIC_FIREBASE_API_KEY', 'EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN', 'EXPO_PUBLIC_FIREBASE_APP_ID'].some(name => !values[name])) {
+    throw fail('既存の本番設定が玉屋アプリと一致しません。.envは変更していません。');
+  }
+  return { ...Object.fromEntries(PUBLIC_NAMES.filter(name => values[name] !== undefined).map(name => [name, values[name]])), EXPO_PUBLIC_STORE_ID: 'tamaya' };
+}
+
+export function compareVersions(left, right) {
+  if (![left, right].every(version => typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version))) throw fail('公開バージョンの形式を確認できませんでした。');
+  const a = left.split('.').map(Number), b = right.split('.').map(Number);
+  for (let index = 0; index < 3; index++) if (a[index] !== b[index]) return Math.sign(a[index] - b[index]);
+  return 0;
+}
+
+async function requestJson(url) {
+  try {
+    const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(65_000), headers: { accept: 'application/json' } });
+    return { status: response.status, data: await response.json() };
+  } catch { throw fail('外部サービスへの接続を確認できませんでした。通信が戻ってから再実行してください。'); }
+}
+
+export async function verifyBackend(expectedStore, request = requestJson) {
+  try {
+    const health = await request(`${API_URL}/health`);
+    const store = await request(`${API_URL}/v1/stores/tamaya`);
+    const invalid = await request(`${API_URL}/v1/stores/tamaya/me/qr?format=unknown`);
+    const stable = await request(`${API_URL}/v1/stores/tamaya/me/qr?format=stable-v2`);
+    if (health.status !== 200 || health.data?.status !== 'ok' || health.data.authMode !== 'firebase'
+      || store.status !== 200 || store.data?.id !== 'tamaya'
+      || ['termsVersion', 'privacyVersion', 'termsText', 'privacyText', 'supportText'].some(key =>
+        typeof expectedStore.legal?.[key] !== 'string' || store.data.legal?.[key] !== expectedStore.legal[key])
+      || invalid.status !== 400 || invalid.data?.error?.code !== 'INVALID_REQUEST'
+      || stable.status !== 401 || stable.data?.error?.code !== 'UNAUTHENTICATED') throw new Error();
+  } catch {
+    throw fail('先にRenderで既存の tamayaapp.onrender.com のサービスを開き、Manual Deploy → Deploy latest commit を実行してください。完了後にこのコマンドを再実行します。新しいサービスや署名キーの作成は不要です。');
+  }
+}
+
+export async function verifyPublishedVersion(request = requestJson) {
+  let response;
+  try { response = await request(`https://itunes.apple.com/lookup?id=${APP_ID}&country=jp`); }
+  catch { throw fail('App Storeの公開済みバージョンを確認できません。ビルドは開始していません。'); }
+  const result = response.data?.results?.find(item => String(item.trackId) === APP_ID && item.bundleId === BUNDLE_ID);
+  if (response.status !== 200 || response.data?.resultCount !== 1 || !result?.version) {
+    throw fail('App Storeで現在の一般公開を確認できません。App Store Connectの既存バージョンの状態を担当者へ伝えてください。ビルドは開始していません。');
+  }
+  if (compareVersions(result.version, UPDATE_VERSION) >= 0) throw fail('同じ、または新しいバージョンが公開済みです。二重ビルドを開始しません。');
+  return result.version;
+}
+
+function processResult(command, args, { cwd, env, inherit = false } = {}) {
+  return new Promise((accept, reject) => {
+    const child = spawn(command, args, { cwd, env, windowsHide: !inherit, stdio: inherit ? 'inherit' : ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    child.stdout?.on('data', chunk => { if (output.length < 2_000_000) output += chunk; });
+    // SDK/proxy errors can contain headers. Never replay their raw output.
+    child.stderr?.on('data', () => {});
+    child.once('error', () => reject(fail('必要なコマンドを起動できません。Node.jsとnpmを確認してください。')));
+    child.once('exit', code => code === 0 ? accept(output.trim()) : reject(fail('外部コマンドが停止しました。秘密情報は表示していません。')));
+  });
+}
+export const buildArguments = ['build', '--platform', 'ios', '--profile', 'production', '--auto-submit-with-profile', 'update',
+  '--freeze-credentials', '--non-interactive', '--no-wait', '--json'];
+
+async function execute(action, context) {
+  if (action === 'check') return processResult(process.execPath, ['scripts/release-check.mjs'], context);
+  const args = action === 'install' ? ['ci', '--no-audit', '--no-fund']
+    : ['--yes', EAS, ...(action === 'whoami' ? ['whoami'] : action === 'login' ? ['login', '--browser']
+      : action === 'project' ? ['project:info'] : buildArguments)];
+  const program = action === 'install' ? 'npm' : 'npx';
+  // Every command argument here is fixed by this script; paths and secrets are
+  // passed via cwd/env, never interpolated into Windows command text.
+  return process.platform === 'win32'
+    ? processResult('cmd.exe', ['/d', '/s', '/c', `${program} ${args.join(' ')}`], { ...context, inherit: action === 'login' })
+    : processResult(program, args, { ...context, inherit: action === 'login' });
+}
+
+async function stageRelease(ref) {
+  const temporary = await mkdtemp(join(tmpdir(), 'tamaya-update-'));
+  const archive = join(temporary, 'source.zip');
+  try {
+    const response = await fetch(`https://codeload.github.com/iichi86/tamayaapp/zip/${ref}`, { signal: AbortSignal.timeout(180_000), redirect: 'error' });
+    if (!response.ok || Number(response.headers.get('content-length')) > 100_000_000) throw new Error();
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > 100_000_000) throw new Error();
+    await writeFile(archive, bytes, { flag: 'wx', mode: 0o600 });
+    if (process.platform === 'win32') await processResult('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      "$ProgressPreference='SilentlyContinue'; Expand-Archive -LiteralPath $env:TAMAYA_UPDATE_ARCHIVE -DestinationPath $env:TAMAYA_UPDATE_DIRECTORY -ErrorAction Stop"],
+    { env: { ...process.env, TAMAYA_UPDATE_ARCHIVE: archive, TAMAYA_UPDATE_DIRECTORY: temporary } });
+    else await processResult('unzip', ['-q', archive, '-d', temporary]);
+    return { root: join(temporary, `tamayaapp-${ref}`), cleanup: () => rm(temporary, { recursive: true, force: true }) };
+  } catch {
+    await rm(temporary, { recursive: true, force: true });
+    throw fail('更新ソースを取得・展開できませんでした。元のフォルダーは変更していません。');
+  }
+}
+
+async function journal(root) {
+  const path = join(root, JOURNAL_FILE);
+  if (!await regularFile(path, true)) return null;
+  const value = await jsonFile(path);
+  if (!object(value) || !['requesting', 'queued'].includes(value.state) || !/^[a-f0-9]{40}$/.test(value.ref)
+    || (value.state === 'queued' && !uuid.test(value.buildId ?? ''))) throw fail('ビルド要求履歴を確認できません。新しいビルドは開始しません。');
+  return value;
+}
+
+/** No source-file writes. Only a private, exclusive build-request journal is stored. */
+export async function publishUpdate({ root = process.cwd(), ref, inherited = process.env, log = console.log, ports = {} } = {}) {
+  if (compareVersions(process.versions.node, '24.3.0') < 0) throw fail('この更新にはNode.js 24.3.0以上が必要です。ビルドは開始していません。');
+  if (!/^[a-f0-9]{40}$/.test(ref ?? '')) throw fail('今回案内された40桁の更新コミットを指定してください。');
+  root = await realpath(root);
+  const previous = await journal(root);
+  if (previous) {
+    log(previous.state === 'queued' ? `既にビルドを予約しています：https://expo.dev/accounts/oneight/projects/tamaya-members-demo/builds/${previous.buildId}`
+      : 'ビルド要求の履歴が残っています。EASのビルド履歴を担当者と確認してください。二重作成を避けるため停止します。');
+    return { state: previous.state, buildId: previous.buildId, reused: true };
+  }
+  const source = await jsonFile(join(root, 'app.json'));
+  if (!projectMatches(source)) throw fail('玉屋アプリの元のフォルダーで実行してください。');
+  await regularFile(join(root, '.env'));
+  const originalEnv = await readFile(join(root, '.env'), 'utf8');
+  const publicValues = publicEnvironment(originalEnv, inherited);
+  const request = ports.request ?? requestJson;
+  const run = ports.execute ?? execute;
+  log('1/4 更新ソースを別フォルダーへ準備します。元のアプリと.envは変更しません。');
+  const stage = await (ports.stage ?? stageRelease)(ref);
+  try {
+    const app = await jsonFile(join(stage.root, 'app.json'));
+    const pkg = await jsonFile(join(stage.root, 'package.json'));
+    if (!projectMatches(app) || app.expo.version !== UPDATE_VERSION || pkg.name !== 'tamaya-members-demo') throw fail('取得した更新ソースが今回の玉屋アプリと一致しません。');
+    const expected = await jsonFile(join(stage.root, 'server/config/tamaya.json'));
+    log('2/4 公開サーバーの固定QR対応と、App Storeの現在のバージョンを確認します。');
+    await verifyBackend(expected, request);
+    await verifyPublishedVersion(request);
+    const childEnv = { ...inherited, ...publicValues, EAS_NO_VCS: '1', EAS_PROJECT_ROOT: stage.root };
+    const context = { cwd: stage.root, env: childEnv };
+    log('3/4 必要なライブラリーと既存のExpoログイン・プロジェクトを確認します。');
+    await run('install', context);
+    await run('check', context);
+    try { await run('whoami', context); }
+    catch { await run('login', context); await run('whoami', context); }
+    const project = await run('project', context);
+    if (typeof project !== 'string' || !project.includes(PROJECT_ID) || !project.includes('oneight/tamaya-members-demo')) throw fail('ログイン先のExpoプロジェクトを確認できません。ビルドは開始していません。');
+    if (await readFile(join(root, '.env'), 'utf8') !== originalEnv) throw fail('実行中に元の.envが変わったため、ビルドを開始せず停止しました。');
+    const history = { state: 'requesting', ref, version: UPDATE_VERSION };
+    try { await writeFile(join(root, JOURNAL_FILE), `${JSON.stringify(history)}\n`, { flag: 'wx', mode: 0o600 }); }
+    catch { throw fail('要求履歴を安全に保存できません。二重作成を避けるためビルドを開始しません。'); }
+    log('4/4 既存の署名情報を使って、ビルドとAppleへのアップロードを予約します。');
+    let record;
+    try {
+      const parsed = JSON.parse(await run('build', context));
+      const records = Array.isArray(parsed) ? parsed : [parsed];
+      if (records.length !== 1) throw new Error();
+      record = records[0];
+      if (!uuid.test(record?.id ?? '') || (record.project?.id && record.project.id !== PROJECT_ID)
+        || (record.appVersion && record.appVersion !== UPDATE_VERSION)) throw new Error();
+    } catch {
+      throw fail('ビルド要求の結果を確認できませんでした。要求履歴を残しており、再実行しても新規作成しません。EASの履歴を担当者へ伝えてください。');
+    }
+    const temporary = join(root, `${JOURNAL_FILE}.tmp`);
+    await writeFile(temporary, `${JSON.stringify({ ...history, state: 'queued', buildId: record.id })}\n`, { flag: 'wx', mode: 0o600 });
+    await rename(temporary, join(root, JOURNAL_FILE));
+    log(`ビルド状況：https://expo.dev/accounts/oneight/projects/tamaya-members-demo/builds/${record.id}`);
+    log('ビルド・アップロードを予約しました。App Reviewへの審査提出と一般公開は、まだ完了していません。');
+    return { state: 'queued', buildId: record.id, reused: false };
+  } finally { await stage.cleanup?.(); }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const ref = args.length === 2 && args[0] === '--ref' ? args[1] : undefined;
+  publishUpdate({ ref }).catch(error => {
+    console.error(error instanceof UpdatePreparationError ? error.message : '更新準備で停止しました。秘密情報は表示していません。担当者へこの状態をお知らせください。');
+    process.exitCode = 1;
+  });
+}

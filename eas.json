@@ -23,6 +23,12 @@
         "sku": "tamaya-members-ios",
         "bundleIdentifier": "jp.oneeight.tamaya.members"
       }
+    },
+    "update": {
+      "extends": "production",
+      "ios": {
+        "metadataPath": "deployment/store.update-1.0.1.json"
+      }
     }
   }
 }

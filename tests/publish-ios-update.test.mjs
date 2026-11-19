@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { test } from 'node:test';
+import { buildArguments, compareVersions, publicEnvironment, publishUpdate, verifyBackend, verifyPublishedVersion } from '../scripts/publish-ios-update.mjs';
+
+const ref = 'a'.repeat(40);
+const project = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
+const bundle = 'jp.oneeight.tamaya.members';
+const buildId = '11111111-2222-4333-8444-555555555555';
+const api = 'https://tamayaapp.onrender.com';
+const app = { expo: { owner: 'oneight', slug: 'tamaya-members-demo', extra: { eas: { projectId: project } }, ios: { bundleIdentifier: bundle }, version: '1.0.1' } };
+const legal = { termsVersion: '2026-11-04', privacyVersion: '2026-11-04', termsText: '正式な会員規約', privacyText: '正式な方針', supportText: '店舗へ連絡' };
+const store = { id: 'tamaya', legal };
+const envFile = `# Keep the complete original text.\r\nEXPO_PUBLIC_API_URL=${api}\r\nEXPO_PUBLIC_APP_MODE=production\r\nEXPO_PUBLIC_FIREBASE_PROJECT_ID=tamayaapp\r\nEXPO_PUBLIC_FIREBASE_API_KEY=public-firebase-key\r\nEXPO_PUBLIC_FIREBASE_AUTH_DOMAIN=tamayaapp.firebaseapp.com\r\nEXPO_PUBLIC_FIREBASE_APP_ID=fixture-app\r\nEXPO_IOS_BUNDLE_IDENTIFIER=${bundle}\r\nRELEASE_BUSINESS_APPROVED=1\r\nPRIVATE_DB_PASSWORD="must-never-be-copied-or-logged"\r\n`;
+const journalName = '.env.tamaya-update-1.0.1.json';
+
+async function fixture(t) {
+  const temporary = await mkdtemp(join(tmpdir(), 'tamaya-release-fixture-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const root = join(temporary, 'original'), stage = join(temporary, 'staged');
+  await mkdir(root); await mkdir(join(stage, 'server/config'), { recursive: true });
+  await writeFile(join(root, '.env'), envFile);
+  await writeFile(join(root, 'app.json'), JSON.stringify({ ...app, expo: { ...app.expo, version: '1.0.0' } }));
+  await writeFile(join(stage, 'app.json'), JSON.stringify(app));
+  await writeFile(join(stage, 'package.json'), JSON.stringify({ name: 'tamaya-members-demo' }));
+  await writeFile(join(stage, 'server/config/tamaya.json'), JSON.stringify(store));
+  const commands = [], logs = [];
+  let stageCalls = 0;
+  const request = async url => {
+    if (url === `${api}/health`) return { status: 200, data: { status: 'ok', authMode: 'firebase' } };
+    if (url === `${api}/v1/stores/tamaya`) return { status: 200, data: store };
+    if (url.endsWith('?format=unknown')) return { status: 400, data: { error: { code: 'INVALID_REQUEST' } } };
+    if (url.endsWith('?format=stable-v2')) return { status: 401, data: { error: { code: 'UNAUTHENTICATED' } } };
+    if (url.startsWith('https://itunes.apple.com/')) return { status: 200, data: { resultCount: 1, results: [{ trackId: 6830628549, bundleId: bundle, version: '1.0.0' }] } };
+    assert.fail(`Unexpected test request: ${url}`);
+  };
+  const execute = async (action, context) => {
+    commands.push({ action, context });
+    if (action === 'project') return `fullName @oneight/tamaya-members-demo\nID ${project}`;
+    if (action === 'build') return JSON.stringify([{ id: buildId, project: { id: project }, appVersion: '1.0.1' }]);
+    return 'fixture';
+  };
+  return { root, stage, commands, logs, request, execute,
+    args: { root, ref, inherited: { NORMAL_PC_SETTING: 'keep-normal-runtime' }, log: message => logs.push(message),
+      ports: { request, execute, stage: async received => { assert.equal(received, ref); stageCalls++; return { root: stage }; } } },
+    stageCalls: () => stageCalls };
+}
+
+test('stages the pinned update and queues one build without modifying or exporting source secrets', async t => {
+  const f = await fixture(t);
+  const before = await readFile(join(f.root, '.env'));
+  assert.deepEqual(await publishUpdate(f.args), { state: 'queued', buildId, reused: false });
+  assert.deepEqual(await readFile(join(f.root, '.env')), before);
+  const context = f.commands.find(command => command.action === 'build').context;
+  assert.equal(context.cwd, f.stage);
+  assert.equal(context.env.EAS_NO_VCS, '1');
+  assert.equal(context.env.EAS_PROJECT_ROOT, f.stage);
+  assert.equal(context.env.NORMAL_PC_SETTING, 'keep-normal-runtime');
+  assert.equal(context.env.PRIVATE_DB_PASSWORD, undefined);
+  assert.equal(context.env.EXPO_PUBLIC_API_URL, api);
+  assert.equal(f.logs.join('\n').includes('must-never-be-copied-or-logged'), false);
+  assert.match(f.logs.join('\n'), /審査提出と一般公開は、まだ完了していません/);
+  assert.deepEqual(f.commands.map(command => command.action), ['install', 'check', 'whoami', 'project', 'build']);
+  const history = JSON.parse(await readFile(join(f.root, journalName), 'utf8'));
+  assert.equal(history.state, 'queued'); assert.equal(history.buildId, buildId);
+  await assert.rejects(readFile(join(f.stage, '.env')), { code: 'ENOENT' });
+});
+
+test('a second run reuses its journal and never stages or requests another build', async t => {
+  const f = await fixture(t);
+  await publishUpdate(f.args);
+  const firstCount = f.commands.length;
+  const result = await publishUpdate(f.args);
+  assert.equal(result.reused, true); assert.equal(result.buildId, buildId);
+  assert.equal(f.commands.length, firstCount); assert.equal(f.stageCalls(), 1);
+});
+
+test('an uncertain build response retains the requesting journal and prohibits a duplicate', async t => {
+  const f = await fixture(t);
+  f.args.ports.execute = async (action, context) => { if (action === 'build') throw new Error('secret-upstream-value'); return f.execute(action, context); };
+  await assert.rejects(publishUpdate(f.args), /ビルド要求の結果を確認できません/);
+  const commands = f.commands.length;
+  assert.equal((await publishUpdate(f.args)).state, 'requesting');
+  assert.equal(f.commands.length, commands);
+  assert.equal(f.logs.join('\n').includes('secret-upstream-value'), false);
+});
+
+test('an old backend stops before any npm, authentication, or build command', async t => {
+  const f = await fixture(t);
+  f.args.ports.request = async url => url.endsWith('?format=unknown')
+    ? { status: 401, data: { error: { code: 'UNAUTHENTICATED' } } } : f.request(url);
+  await assert.rejects(publishUpdate(f.args), /先にRender/);
+  assert.deepEqual(f.commands, []);
+  await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+});
+
+test('mismatched source or environment stops without staging any code', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.root, '.env'), envFile.replace(api, 'https://other-store.example'));
+  await assert.rejects(publishUpdate(f.args), /本番設定が玉屋/);
+  assert.equal(f.stageCalls(), 0); assert.deepEqual(f.commands, []);
+  await writeFile(join(f.root, '.env'), envFile);
+  await writeFile(join(f.root, 'app.json'), JSON.stringify({ expo: { ...app.expo, extra: { eas: { projectId: 'different-project' } } } }));
+  await assert.rejects(publishUpdate(f.args), /元のフォルダー/);
+  assert.equal(f.stageCalls(), 0);
+});
+
+test('a staged project or version mismatch cannot run commands', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.stage, 'app.json'), JSON.stringify({ expo: { ...app.expo, version: '1.0.0' } }));
+  await assert.rejects(publishUpdate(f.args), /更新ソースが今回/);
+  assert.deepEqual(f.commands, []);
+});
+
+test('already published or unavailable App Store state cannot create a build', async t => {
+  for (const version of ['1.0.1', '1.1.0', null]) {
+    const f = await fixture(t);
+    f.args.ports.request = async url => url.startsWith('https://itunes.apple.com/')
+      ? { status: 200, data: version ? { resultCount: 1, results: [{ trackId: 6830628549, bundleId: bundle, version }] } : { resultCount: 0, results: [] } }
+      : f.request(url);
+    await assert.rejects(publishUpdate(f.args), version ? /公開済み/ : /一般公開を確認できません/);
+    assert.deepEqual(f.commands, []);
+  }
+});
+
+test('a signed-in different Expo project cannot receive the build', async t => {
+  const f = await fixture(t);
+  f.args.ports.execute = async (action, context) => action === 'project' ? 'fullName @other/store\nID wrong' : f.execute(action, context);
+  await assert.rejects(publishUpdate(f.args), /ログイン先のExpoプロジェクト/);
+  assert.equal(f.commands.some(command => command.action === 'build'), false);
+  await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+});
+
+test('expired local login invokes the owner browser login before checking the linked project', async t => {
+  const f = await fixture(t);
+  let whoami = 0;
+  f.args.ports.execute = async (action, context) => {
+    if (action === 'whoami' && whoami++ === 0) throw new Error('not-logged-in');
+    return f.execute(action, context);
+  };
+  await publishUpdate(f.args);
+  assert.equal(f.commands.filter(command => command.action === 'login').length, 1);
+  assert.equal(f.commands.filter(command => command.action === 'build').length, 1);
+});
+
+test('credentials are frozen and the explicitly configured update submit profile is used', () => {
+  assert.ok(buildArguments.includes('--freeze-credentials'));
+  assert.ok(buildArguments.includes('--non-interactive'));
+  assert.ok(buildArguments.includes('--no-wait'));
+  assert.equal(buildArguments[buildArguments.indexOf('--auto-submit-with-profile') + 1], 'update');
+});
+
+test('public configuration rejects a different Firebase project, emulator, or inherited EAS target', () => {
+  for (const changed of [envFile.replace('PROJECT_ID=tamayaapp', 'PROJECT_ID=other-store'), envFile + 'EXPO_PUBLIC_FIREBASE_AUTH_EMULATOR_URL=http://localhost:9099\n']) {
+    assert.throws(() => publicEnvironment(changed), /本番設定が玉屋/);
+  }
+  assert.throws(() => publicEnvironment(envFile, { EAS_PROJECT_ID: 'wrong' }), /本番設定が玉屋/);
+  assert.equal(compareVersions('1.10.0', '1.2.0'), 1);
+});
+
+test('an inherited different store id cannot override the Tamaya target when the file omits it', async t => {
+  const f = await fixture(t);
+  f.args.inherited.EXPO_PUBLIC_STORE_ID = 'another-store';
+  await publishUpdate(f.args);
+  const child = f.commands.find(command => command.action === 'build').context.env;
+  assert.equal(child.EXPO_PUBLIC_STORE_ID, 'tamaya');
+  assert.deepEqual(await readFile(join(f.root, '.env'), 'utf8'), envFile);
+});
+
+test('backend preflight rejects policy differences and never accepts HTML or a wrong error code', async t => {
+  const f = await fixture(t);
+  await assert.rejects(verifyBackend({ ...store, legal: { ...legal, termsText: '違う規約' } }, f.request), /先にRender/);
+  await assert.rejects(verifyBackend(store, async url => url.endsWith('?format=unknown')
+    ? { status: 400, data: { error: { code: 'GENERIC_PROXY_ERROR' } } } : f.request(url)), /先にRender/);
+});
+
+test('the App Store lookup must match the exact app id and bundle', async t => {
+  const f = await fixture(t);
+  await assert.rejects(verifyPublishedVersion(async () => ({ status: 200, data: { resultCount: 1, results: [{ trackId: 6830628549, bundleId: 'other.app', version: '1.0.0' }] } })), /一般公開を確認できません/);
+  assert.equal(await verifyPublishedVersion(f.request), '1.0.0');
+});
