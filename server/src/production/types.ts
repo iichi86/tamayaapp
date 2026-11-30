@@ -25,6 +25,7 @@ export interface RegistrationInput {
 export interface DeletionJob { id: string; uid: string; projectId: string }
 export interface ProductionDatabasePort {
   getStore(storeId: string): Promise<StoreInfo>;
+  amountlessStampReady(): Promise<boolean>;
   getMe(storeId: string, identity: ProductionIdentity): Promise<AccountSnapshot>;
   getStaff(storeId: string, identity: ProductionIdentity): Promise<StaffAccount | null>;
   register(storeId: string, identity: ProductionIdentity, input: RegistrationInput): Promise<ServerMember>;
@@ -32,9 +33,11 @@ export interface ProductionDatabasePort {
   getMember(storeId: string, memberId: string, actor: ProductionIdentity): Promise<ServerMember>;
   listMembers(storeId: string, query: string, actor: ProductionIdentity): Promise<MemberSummary[]>;
   grantStamp(storeId: string, memberId: string, purchaseAmountYen: number, mutation: ProductionMutation): Promise<StampResult>;
+  grantVisitStamp(storeId: string, memberId: string, mutation: ProductionMutation): Promise<StampResult>;
   redeemCoupon(storeId: string, couponId: string, purchaseAmountYen: number, mutation: ProductionMutation): Promise<CouponResult>;
   listNotices(storeId: string): Promise<ServerNotice[]>;
   saveNotice(storeId: string, input: { id?: string; title: string; body: string }, mutation: ProductionMutation): Promise<ServerNotice>;
+  deleteNotice(storeId: string, id: string, mutation: ProductionMutation): Promise<{ deleted: true }>;
   stats(storeId: string, actor: ProductionIdentity): Promise<StoreStats>;
   listStaff(storeId: string, actor: ProductionIdentity): Promise<StaffAccount[]>;
   setStaff(storeId: string, targetUid: string, role: StaffRole, active: boolean, mutation: ProductionMutation): Promise<StaffAccount>;

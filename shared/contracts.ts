@@ -23,7 +23,7 @@ export interface StoreInfo {
     supportText: string; privacyUrl: string | null; supportUrl: string | null };
 }
 export interface ServerNotice { id: string; title: string; body: string; updatedAt: string }
-export interface ServerStamp { id: string; createdAt: string; japanDate: string; purchaseAmountYen: number }
+export interface ServerStamp { id: string; createdAt: string; japanDate: string; purchaseAmountYen: number | null }
 export interface ServerCoupon {
   id: string; issuedAt: string; expiresAt: string; usedAt: string | null;
   status: 'available' | 'used' | 'expired';
@@ -36,7 +36,11 @@ export interface ServerMember {
   stampHistory: ServerStamp[]; coupons: ServerCoupon[];
 }
 export interface MemberSummary { id: string; number: string; nickname: string; stamps: number }
-export interface AccountSnapshot { member: ServerMember | null; staff: StaffAccount | null }
+export interface AccountSnapshot {
+  member: ServerMember | null; staff: StaffAccount | null;
+  /** Optional opt-in: saves a second authenticated request when opening the card. */
+  memberPresentation?: MemberPresentation | null;
+}
 export interface StoreStats { members: number; stampsToday: number; redemptionsToday: number }
 export interface AuditRecord { id: string; actorUid: string; action: string; targetId: string; createdAt: string; purchaseAmountYen?: number | null }
 export interface MemberPresentation {

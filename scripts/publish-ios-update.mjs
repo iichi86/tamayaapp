@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 
-export const UPDATE_VERSION = '1.0.1';
+export const UPDATE_VERSION = '1.0.2';
 export const PROJECT_ID = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
 export const BUNDLE_ID = 'jp.oneeight.tamaya.members';
 export const API_URL = 'https://tamayaapp.onrender.com';
@@ -66,14 +66,21 @@ export function compareVersions(left, right) {
 
 async function requestJson(url) {
   try {
+    const requestStartedAt = Date.now();
     const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(65_000), headers: { accept: 'application/json' } });
-    return { status: response.status, data: await response.json() };
+    const data = await response.json();
+    return { status: response.status, data, elapsedMs: Date.now() - requestStartedAt };
   } catch { throw fail('外部サービスへの接続を確認できませんでした。通信が戻ってから再実行してください。'); }
 }
 
 export async function verifyBackend(expectedStore, request = requestJson) {
   try {
     const health = await request(`${API_URL}/health`);
+    if (health.status === 200 && health.data?.status === 'ok'
+      && (health.data.features?.amountlessStampReady !== true || health.data.features?.noticeDeletion !== true
+        || health.data.features?.embeddedMemberQr !== true || health.data.features?.operationalAudit !== false)) {
+      throw fail('先にSupabaseのSQL Editorで003_staff_confirmed_visits.sqlを実行し、Renderで既存サービスのManual Deploy → Deploy latest commitを実行してください。更新設定を確認するまでビルドは開始しません。');
+    }
     const store = await request(`${API_URL}/v1/stores/tamaya`);
     const invalid = await request(`${API_URL}/v1/stores/tamaya/me/qr?format=unknown`);
     const stable = await request(`${API_URL}/v1/stores/tamaya/me/qr?format=stable-v2`);
@@ -83,7 +90,9 @@ export async function verifyBackend(expectedStore, request = requestJson) {
         typeof expectedStore.legal?.[key] !== 'string' || store.data.legal?.[key] !== expectedStore.legal[key])
       || invalid.status !== 400 || invalid.data?.error?.code !== 'INVALID_REQUEST'
       || stable.status !== 401 || stable.data?.error?.code !== 'UNAUTHENTICATED') throw new Error();
-  } catch {
+    return { responseMs: health.elapsedMs };
+  } catch (error) {
+    if (error instanceof UpdatePreparationError) throw error;
     throw fail('先にRenderで既存の tamayaapp.onrender.com のサービスを開き、Manual Deploy → Deploy latest commit を実行してください。完了後にこのコマンドを再実行します。新しいサービスや署名キーの作成は不要です。');
   }
 }
@@ -182,7 +191,10 @@ export async function publishUpdate({ root = process.cwd(), ref, inherited = pro
     if (!projectMatches(app) || app.expo.version !== UPDATE_VERSION || pkg.name !== 'tamaya-members-demo') throw fail('取得した更新ソースが今回の玉屋アプリと一致しません。');
     const expected = await jsonFile(join(stage.root, 'server/config/tamaya.json'));
     log('2/4 公開サーバーの固定QR対応と、App Storeの現在のバージョンを確認します。');
-    await verifyBackend(expected, request);
+    const readiness = await verifyBackend(expected, request);
+    if (Number.isFinite(readiness.responseMs) && readiness.responseMs >= 0) {
+      log(`公開サーバーの応答確認：${(readiness.responseMs / 1000).toFixed(1)}秒（回線・サーバー起動待ちを含む）`);
+    }
     await verifyPublishedVersion(request);
     const childEnv = { ...inherited, ...publicValues, EAS_NO_VCS: '1', EAS_PROJECT_ROOT: stage.root };
     const context = { cwd: stage.root, env: childEnv };

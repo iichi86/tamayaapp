@@ -11,12 +11,12 @@ export default defineConfig({
   reporter: [['list'], ['html', { open: 'never', outputFolder: 'playwright-report-production' }]],
   outputDir: 'test-results/production',
   use: {
-    baseURL: 'http://localhost:8083', headless: true, viewport: { width: 390, height: 900 },
+    baseURL: 'http://localhost:8090', headless: true, viewport: { width: 390, height: 900 },
     launchOptions: { ...(executablePath ? { executablePath } : {}), args: ['--no-sandbox'] },
     screenshot: 'only-on-failure', trace: 'retain-on-failure',
   },
   webServer: {
-    command: 'node scripts/local-services.mjs', url: 'http://localhost:8083',
+    command: 'node scripts/local-services.mjs', url: 'http://localhost:8090',
     timeout: 240_000, reuseExistingServer: process.env.PRODUCTION_REUSE_LOCAL === '1',
     stdout: 'pipe', stderr: 'pipe',
     gracefulShutdown: { signal: 'SIGTERM', timeout: 15_000 },

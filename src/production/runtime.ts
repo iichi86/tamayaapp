@@ -3,6 +3,8 @@ import * as Crypto from 'expo-crypto';
 import { clientConfiguration } from './config';
 import { createFirebaseAuth } from './firebaseAuth';
 import { createProductionApi } from './apiClient';
+import { createPublicStoreCache, publicStoreSnapshot } from './publicStoreCache';
+import bundledStore from '../../server/config/tamaya.json';
 
 export function createProductionRuntime() {
   const config = clientConfiguration();
@@ -13,5 +15,9 @@ export function createProductionRuntime() {
     fingerprint: (value) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, value),
     journal: { get: AsyncStorage.getItem, set: AsyncStorage.setItem, remove: AsyncStorage.removeItem },
   });
-  return { auth, api };
+  const publicStoreCache = createPublicStoreCache({
+    baseUrl: config.apiUrl, storeId: config.storeId,
+    storage: { get: AsyncStorage.getItem, set: AsyncStorage.setItem, remove: AsyncStorage.removeItem },
+  });
+  return { auth, api, publicStoreCache, initialStore: publicStoreSnapshot(bundledStore, config.storeId) ?? undefined };
 }

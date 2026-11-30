@@ -138,7 +138,7 @@ async function main() {
   }
   await command('docker', ['info', '--format', '{{.ServerVersion}}']);
   await command('java', ['-version']);
-  const ports = [54330, 9099, 4400, 4500, 3002, ...(noWeb ? [] : [8083])];
+  const ports = [54330, 9099, 4400, 4500, 3002, ...(noWeb ? [] : [8090])];
   for (const port of ports) await assertFree(port);
 
   console.log('ローカル連携検証を開始します。実際のFirebase/Supabaseには接続しません。');
@@ -184,7 +184,7 @@ async function main() {
     DATABASE_URL: databaseUrl, DATABASE_MIGRATION_URL: databaseUrl,
     HOST: '127.0.0.1', PORT: '3002',
     QR_SIGNING_SECRET: randomBytes(48).toString('hex'),
-    STORE_CONFIG_PATH: storePath, CORS_ORIGINS: 'http://127.0.0.1:8083,http://localhost:8083',
+    STORE_CONFIG_PATH: storePath, CORS_ORIGINS: 'http://127.0.0.1:8090,http://localhost:8090',
     PUBLIC_BASE_URL: 'http://127.0.0.1:3002',
     // Do not load any real local production credential files in validation processes.
     ENV_FILE: resolve(localRoot, 'unused.env'),
@@ -213,11 +213,11 @@ async function main() {
   background('会員サービスAPI', [tsxCli, resolve(serverRoot, 'src/production/index.ts')], env, serverRoot);
   await waitForHttp('会員サービスAPI', 'http://127.0.0.1:3002/health');
   if (!noWeb) {
-    background('Expoブラウザプレビュー', [expoCli, 'start', '--web', '--localhost', '--port', '8083'], appEnv);
+    background('Expoブラウザプレビュー', [expoCli, 'start', '--web', '--localhost', '--port', '8090'], appEnv);
     // Expo --localhost may bind ::1. Use its advertised host rather than an IPv4-only URL.
-    await waitForHttp('Expoブラウザプレビュー', 'http://localhost:8083');
+    await waitForHttp('Expoブラウザプレビュー', 'http://localhost:8090');
   }
-  console.log(`TAMAYA_LOCAL_READY ${noWeb ? 'http://127.0.0.1:3002' : 'http://localhost:8083'}`);
+  console.log(`TAMAYA_LOCAL_READY ${noWeb ? 'http://127.0.0.1:3002' : 'http://localhost:8090'}`);
   console.log('終了はこの画面で Ctrl + C。検証専用データベースも終了・削除します。');
   await finished;
   if (failure) throw failure;

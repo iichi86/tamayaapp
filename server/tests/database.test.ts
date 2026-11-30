@@ -81,7 +81,7 @@ describe('durable server database', () => {
     expect(result.coupon).toMatchObject({ discountYen: 100, stampsRequired: 10, status: 'available' });
     expect(Date.parse(result.coupon!.expiresAt) - Date.parse(result.coupon!.issuedAt)).toBe(30 * 86_400_000);
     expect(result.member.coupons.filter((coupon) => coupon.status === 'available')).toHaveLength(1);
-    expect(db.audit('tamaya', owner).filter((entry) => entry.action === 'stamp.grant')).toHaveLength(1);
+    expect(db.audit('tamaya', owner)).toEqual([]);
   });
 
   it('replays the same completed operation, rejects a reused key for different input and blocks a second daily grant', () => {
@@ -210,6 +210,23 @@ describe('durable server database', () => {
     expect(db.listNotices('tamaya').filter((item) => item.id === result.id)).toHaveLength(1);
     expect(db.saveNotice('tamaya', { ...input, id: result.id, body: '編集しました。' }, operation('edit-notice')).body).toBe('編集しました。');
     expect(() => db.listStaff('tamaya', customer)).toThrowError(expect.objectContaining({ code: 'FORBIDDEN' }));
+  });
+
+  it('preserves historical audit rows without recording new staff operations', () => {
+    const sql = new DatabaseSync(path);
+    sql.prepare(`INSERT INTO audit_log(id,store_id,actor_uid,action,target_id,details_json,created_at,japan_date)
+      VALUES('historical','tamaya','old-staff','stamp.grant',?,'{}',?,'2026-10-26')`).run(memberId, now.toISOString());
+    sql.close();
+    const notice = db.saveNotice('tamaya', { title: '一時的なお知らせ', body: '削除の試験です。' }, operation('new-notice'));
+    expect(db.deleteNotice('tamaya', notice.id, operation('delete-notice'))).toEqual({ deleted: true });
+    expect(db.deleteNotice('tamaya', notice.id, operation('delete-notice'))).toEqual({ deleted: true });
+    expect(() => db.deleteNotice('tamaya', notice.id, operation('already-deleted'))).toThrowError(expect.objectContaining({ code: 'NOTICE_NOT_FOUND' }));
+    const coupon = db.grantStamp('tamaya', memberId, operation('new-grant')).coupon!;
+    db.redeemCoupon('tamaya', coupon.id, operation('new-redemption'));
+    db.setStaff('tamaya', visitor.uid, 'staff', true, operation('new-staff', owner));
+    db.registerMember('tamaya', visitor, '新会員');
+    expect(db.audit('tamaya', owner)).toHaveLength(1);
+    expect(db.audit('tamaya', owner)[0]).toMatchObject({ id: 'historical', actorUid: 'old-staff' });
   });
 
   it('validates inputs without creating partial member or mutation data', () => {

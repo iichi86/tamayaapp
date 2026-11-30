@@ -20,7 +20,7 @@ async function fixture(verifier: TokenVerifier = createDemoVerifier(), demoMode 
   const app = await createApp({ db, verifier, qrSecret: 'api-test-signing-secret-32-characters-long', now: () => clock, demoMode, demoHtml: '<html lang="ja">試用画面</html>' });
   resources.push({ app, db });
   await app.ready();
-  const call = (uid: string | null, method: 'GET' | 'POST' | 'PUT', path: string, payload?: object, key?: string) => app.inject({
+  const call = (uid: string | null, method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, payload?: object, key?: string) => app.inject({
     method, url: path,
     headers: {
       ...(uid ? { authorization: `Bearer ${uid}` } : {}),
@@ -132,11 +132,78 @@ describe('server-confirmed rewards and staff changes', () => {
     expect(demoteLastOwner.statusCode).toBe(409);
     expect((await f.call('demo-owner', 'GET', `${prefix}/staff/accounts`)).statusCode).toBe(200);
     const audit = (await f.call('demo-owner', 'GET', `${prefix}/staff/audit`)).json();
-    expect(audit.some((entry: { action: string }) => entry.action.includes('staff'))).toBe(true);
+    expect(audit).toEqual([]);
   });
 });
 
 describe('member presentation QR and local demo boundary', () => {
+  it('includes a fixed QR with the optional member read without changing the default response', async () => {
+    const f = await fixture();
+    const ordinary = (await f.call('demo-customer', 'GET', `${prefix}/me`)).json();
+    expect(ordinary).not.toHaveProperty('memberPresentation');
+    const inline = (await f.call('demo-customer', 'GET', `${prefix}/me?include=member-qr`)).json();
+    expect(inline).toMatchObject(ordinary);
+    expect(inline.memberPresentation).toEqual((await f.call('demo-customer', 'GET', `${prefix}/me/qr?format=stable-v2`)).json());
+    expect((await f.call(null, 'GET', `${prefix}/me?include=member-qr`)).statusCode).toBe(401);
+    expect((await f.call('demo-customer', 'GET', `${prefix}/me?include=unknown`)).statusCode).toBe(400);
+  });
+
+  it('awards a scanned card once with authenticated staff and shared daily/idempotency protection', async () => {
+    const f = await fixture();
+    const { qr } = (await f.call('demo-customer', 'GET', `${prefix}/me/qr?format=stable-v2`)).json();
+    const path = `${prefix}/staff/scan-stamp`;
+    expect((await f.call(null, 'POST', path, { qr }, 'no-auth')).statusCode).toBe(401);
+    expect((await f.call('demo-customer', 'POST', path, { qr }, 'self-scan')).statusCode).toBe(403);
+    expect((await f.call('demo-staff', 'POST', path, { qr: `${qr}x` }, 'tampered')).statusCode).toBe(400);
+    expect((await f.call('demo-staff', 'POST', path, { qr })).statusCode).toBe(400);
+    expect(f.db.stats('tamaya').stampsToday).toBe(0);
+    const first = await f.call('demo-staff', 'POST', path, { qr }, 'scan-once');
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toMatchObject({ member: { id: f.memberId, stamps: 0 }, coupon: { status: 'available' } });
+    expect((await f.call('demo-staff', 'POST', path, { qr }, 'scan-once')).body).toBe(first.body);
+    expect((await f.call('demo-staff', 'POST', path, { qr }, 'scan-again')).statusCode).toBe(409);
+    expect((await f.call('demo-staff', 'POST', `${prefix}/staff/members/${f.memberId}/visit-stamp`, {}, 'manual-again')).statusCode).toBe(409);
+    expect((await f.call('demo-staff', 'POST', `${prefix}/staff/members/${f.memberId}/stamps`, {}, 'legacy-again')).statusCode).toBe(409);
+    expect(f.db.stats('tamaya').stampsToday).toBe(1);
+    const other = (await f.call('demo-new-customer', 'POST', `${prefix}/memberships`, { nickname: '別の会員' })).json();
+    const otherQr = (await f.call('demo-new-customer', 'GET', `${prefix}/me/qr?format=stable-v2`)).json().qr;
+    expect((await f.call('demo-staff', 'POST', path, { qr: otherQr }, 'scan-once')).statusCode).toBe(409);
+    expect(f.db.getMember('tamaya', other.id).stamps).toBe(0);
+    f.advance(86_400_000);
+    expect((await f.call('demo-staff', 'POST', `${prefix}/staff/members/${f.memberId}/visit-stamp`, {}, 'next-day')).statusCode).toBe(200);
+    expect(f.db.getMember('tamaya', f.memberId).stamps).toBe(1);
+  });
+
+  it('rejects a card signed for another store before changing stamps', async () => {
+    const f = await fixture();
+    f.db.createStore({ id: 'other', name: '別店舗', firebaseProjectId: 'demo-tamaya', stampsRequired: 10, discountYen: 100, validityDays: 30 });
+    const member = f.db.registerMember('other', { uid: 'demo-customer', projectId: 'demo-tamaya' }, '別店舗会員');
+    const qr = (await f.call('demo-customer', 'GET', '/api/stores/other/me/qr?format=stable-v2')).json().qr;
+    expect((await f.call('demo-staff', 'POST', `${prefix}/staff/scan-stamp`, { qr }, 'cross-store-scan')).statusCode).toBe(400);
+    expect(f.db.getMember('other', member.id).stamps).toBe(0);
+    expect(f.db.stats('tamaya').stampsToday).toBe(0);
+  });
+
+  it('deletes only the selected notice, replays its result and enforces store/staff boundaries', async () => {
+    const f = await fixture();
+    const input = { title: '削除対象', body: '削除を確認するお知らせです。' };
+    const notice = (await f.call('demo-staff', 'POST', `${prefix}/staff/notices`, input, 'new-for-delete')).json();
+    const path = `${prefix}/staff/notices/${notice.id}`;
+    expect((await f.call(null, 'DELETE', path, undefined, 'no-auth-delete')).statusCode).toBe(401);
+    expect((await f.call('demo-customer', 'DELETE', path, undefined, 'customer-delete')).statusCode).toBe(403);
+    expect((await f.call('demo-staff', 'DELETE', path)).statusCode).toBe(400);
+    expect((await f.call('demo-staff', 'DELETE', path, undefined, 'delete-once')).json()).toEqual({ deleted: true });
+    expect((await f.call('demo-staff', 'DELETE', path, undefined, 'delete-once')).json()).toEqual({ deleted: true });
+    expect((await f.call('demo-staff', 'DELETE', path, undefined, 'already-gone')).statusCode).toBe(404);
+    expect((await f.call(null, 'GET', `${prefix}/notices`)).json()).toHaveLength(1);
+    f.db.createStore({ id: 'other', name: '別店舗', firebaseProjectId: 'demo-tamaya', stampsRequired: 10, discountYen: 100, validityDays: 30 });
+    f.db.bootstrapOwner('other', 'demo-owner');
+    const other = f.db.saveNotice('other', input, { actor: { uid: 'demo-owner', projectId: 'demo-tamaya' }, idempotencyKey: 'other-create', fingerprint: 'other-create' });
+    expect((await f.call('demo-owner', 'DELETE', `${prefix}/staff/notices/${other.id}`, undefined, 'wrong-store-delete')).statusCode).toBe(404);
+    expect(f.db.listNotices('other')).toHaveLength(1);
+    expect((await f.call('demo-owner', 'GET', `${prefix}/staff/audit`)).json()).toEqual([]);
+  });
+
   it('opts into a fixed member card while keeping old clients on two-minute QR codes', async () => {
     const f = await fixture();
     expect((await f.call(null, 'GET', `${prefix}/me/qr?format=stable-v2`)).statusCode).toBe(401);

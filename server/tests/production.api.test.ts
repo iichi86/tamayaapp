@@ -9,10 +9,10 @@ const store = { id: 'tamaya', name: 'むさしの玉屋', operator: { name: 'ワ
 const member: ServerMember = { id: 'member1', number: 'T000001', nickname: '架空の会員', stamps: 4, createdAt: now().toISOString(), stampHistory: [], coupons: [] };
 function setup() {
   const db: ProductionDatabasePort = {
-    getStore: vi.fn(async () => store), getMe: vi.fn(async () => ({ member, staff: null })), getStaff: vi.fn(async () => null),
+    getStore: vi.fn(async () => store), amountlessStampReady: vi.fn(async () => true), getMe: vi.fn(async () => ({ member, staff: null })), getStaff: vi.fn(async () => null),
     register: vi.fn(async () => member), updateNickname: vi.fn(async () => member), getMember: vi.fn(async () => member), listMembers: vi.fn(async () => [member]),
-    grantStamp: vi.fn(async () => ({ member: { ...member, stamps: 0 }, coupon: null })), redeemCoupon: vi.fn(),
-    listNotices: vi.fn(async () => []), saveNotice: vi.fn(), stats: vi.fn(async () => ({ members: 1, stampsToday: 0, redemptionsToday: 0 })),
+    grantStamp: vi.fn(async () => ({ member: { ...member, stamps: 0 }, coupon: null })), grantVisitStamp: vi.fn(async () => ({ member: { ...member, stamps: 1 }, coupon: null })), redeemCoupon: vi.fn(),
+    listNotices: vi.fn(async () => []), saveNotice: vi.fn(), deleteNotice: vi.fn(async () => ({ deleted: true as const })), stats: vi.fn(async () => ({ members: 1, stampsToday: 0, redemptionsToday: 0 })),
     listStaff: vi.fn(async () => []), setStaff: vi.fn(), audit: vi.fn(async () => []), requestDeletion: vi.fn(async () => ({ status: 'pending' as const })),
     pendingDeletions: vi.fn(async () => []), deletionStatus: vi.fn(async () => 'completed' as const), completeDeletion: vi.fn(), close: vi.fn(),
   };
@@ -23,6 +23,61 @@ function setup() {
 const path = '/v1/stores/tamaya';
 const headers = { authorization: 'Bearer test-token', 'idempotency-key': 'action-001' };
 describe('production API boundary', () => {
+  it('reports amountless capability only when the live database is migrated', async () => {
+    const { options, db } = setup();
+    const app = await createProductionApp(options);
+    expect((await app.inject({ url: '/health' })).json().features).toEqual({ amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true, operationalAudit: false });
+    vi.mocked(db.amountlessStampReady).mockResolvedValue(false);
+    const health = await app.inject({ url: '/health' });
+    expect(health.statusCode).toBe(200);
+    expect(health.json().features.amountlessStampReady).toBe(false);
+    await app.close();
+  });
+  it('optionally combines an authenticated member snapshot and stable QR without changing legacy responses', async () => {
+    const { options, db } = setup();
+    const app = await createProductionApp(options);
+    expect((await app.inject({ url: `${path}/me`, headers })).json()).toEqual({ member, staff: null });
+    const combined = await app.inject({ url: `${path}/me?include=member-qr`, headers });
+    expect(combined.statusCode).toBe(200);
+    expect(combined.json()).toMatchObject({ member, staff: null, memberPresentation: { kind: 'member', expiresAt: null, qr: expect.stringMatching(/^tamaya-member:v2\./) } });
+    expect(db.getMe).toHaveBeenCalledTimes(2);
+    expect((await app.inject({ url: `${path}/me?include=member-qr` })).statusCode).toBe(401);
+    expect((await app.inject({ url: `${path}/me?include=unknown`, headers })).statusCode).toBe(400);
+    vi.mocked(db.getMe).mockResolvedValue({ member: null, staff: null });
+    expect((await app.inject({ url: `${path}/me?include=member-qr`, headers })).json().memberPresentation).toBeNull();
+    await app.close();
+  });
+  it('scans signed member cards into one staff-confirmed stamp without accepting an invented amount', async () => {
+    const { options, db } = setup();
+    const app = await createProductionApp(options);
+    const qr = (await app.inject({ url: `${path}/me/qr?format=stable-v2`, headers })).json().qr;
+    expect((await app.inject({ method: 'POST', url: `${path}/staff/scan-stamp`, headers, payload: { qr } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: `${path}/staff/scan-stamp`, payload: { qr } })).statusCode).toBe(401);
+    vi.mocked(db.getStaff).mockResolvedValue({ uid: actor.uid, role: 'staff', active: true });
+    expect((await app.inject({ method: 'POST', url: `${path}/staff/scan-stamp`, headers, payload: { qr, purchaseAmountYen: 500 } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: `${path}/staff/scan-stamp`, headers, payload: { qr: qr + 'tampered' } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: `${path}/staff/scan-stamp`, headers: { authorization: headers.authorization }, payload: { qr } })).statusCode).toBe(400);
+    expect(db.grantVisitStamp).not.toHaveBeenCalled();
+    expect((await app.inject({ method: 'POST', url: `${path}/staff/scan-stamp`, headers, payload: { qr } })).statusCode).toBe(200);
+    expect(db.grantVisitStamp).toHaveBeenCalledWith('tamaya', 'member1', { actor, idempotencyKey: 'action-001', fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(db.grantStamp).not.toHaveBeenCalled();
+    expect((await app.inject({ method: 'POST', url: `${path}/staff/members/member1/visit-stamp`, headers, payload: {} })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `${path}/staff/members/member1/visit-stamp`, headers, payload: { purchaseAmountYen: 500 } })).statusCode).toBe(400);
+    await app.close();
+  });
+  it('deletes a selected notice only with live staff authority and a durable operation ID', async () => {
+    const { options, db } = setup();
+    const app = await createProductionApp(options);
+    expect((await app.inject({ method: 'DELETE', url: `${path}/staff/notices/notice1`, headers })).statusCode).toBe(403);
+    vi.mocked(db.getStaff).mockResolvedValue({ uid: actor.uid, role: 'staff', active: true });
+    expect((await app.inject({ method: 'DELETE', url: `${path}/staff/notices/notice1`, headers: { authorization: headers.authorization } })).statusCode).toBe(400);
+    expect(db.deleteNotice).not.toHaveBeenCalled();
+    const deleted = await app.inject({ method: 'DELETE', url: `${path}/staff/notices/notice1`, headers });
+    expect(deleted.json()).toEqual({ deleted: true });
+    expect(db.deleteNotice).toHaveBeenCalledWith('tamaya', 'notice1', { actor, idempotencyKey: 'action-001', fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect((await app.inject({ method: 'DELETE', url: '/v1/stores/other/staff/notices/notice1', headers })).statusCode).toBe(404);
+    await app.close();
+  });
   it('returns a retryable 429 for a shared-IP burst instead of disguising it as a server error', async () => {
     const { options } = setup(); const app = await createProductionApp(options);
     for (let index = 0; index < 600; index++) expect((await app.inject({ url: '/health' })).statusCode).toBe(200);

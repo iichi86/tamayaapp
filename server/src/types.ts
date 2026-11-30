@@ -48,6 +48,7 @@ export interface DatabasePort {
   redeemCoupon(storeId: string, couponId: string, mutation: Mutation): RedeemResult;
   listNotices(storeId: string): Notice[];
   saveNotice(storeId: string, input: { id?: string; title: string; body: string }, mutation: Mutation): Notice;
+  deleteNotice(storeId: string, noticeId: string, mutation: Mutation): { deleted: true };
   stats(storeId: string): Stats;
   audit(storeId: string, actor: Identity): AuditEntry[];
   seedDemo(): { storeId: string; memberId: string };

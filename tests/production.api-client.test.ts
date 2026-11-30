@@ -19,6 +19,43 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 afterEach(() => { vi.useRealTimers(); });
 
 describe('production transport and durable operation IDs', () => {
+  it('requests embedded member QR and sends amountless scans, visits and notice deletion without fabricated amounts', async () => {
+    const fetcher = vi.fn(async () => json({ deleted: true })) as unknown as typeof fetch;
+    const s = setup(fetcher);
+    await s.api.me();
+    await s.api.scanAndGrantStamp('tamaya-member:v2.signed.card');
+    await s.api.grantVisitStamp('member/a');
+    await s.api.deleteNotice('notice/a');
+    const calls = vi.mocked(fetcher).mock.calls;
+    expect(String(calls[0][0])).toMatch(/\/me\?include=member-qr$/);
+    expect(String(calls[1][0])).toMatch(/\/staff\/scan-stamp$/);
+    expect(JSON.parse(String(calls[1][1]?.body))).toEqual({ qr: 'tamaya-member:v2.signed.card' });
+    expect(String(calls[2][0])).toMatch(/\/staff\/members\/member%2Fa\/visit-stamp$/);
+    expect(JSON.parse(String(calls[2][1]?.body))).toEqual({});
+    expect(String(calls[3][0])).toMatch(/\/staff\/notices\/notice%2Fa$/);
+    expect(calls[3][1]?.method).toBe('DELETE');
+    for (const [, input] of calls.slice(1)) {
+      expect(input?.headers).toHaveProperty('Idempotency-Key');
+      expect(String(input?.body)).not.toContain('purchaseAmountYen');
+    }
+  });
+
+  it('retains the scan request ID after an uncertain connection loss and never automatically awards twice', async () => {
+    let first = true;
+    const keys: unknown[] = [];
+    const fetcher = vi.fn(async (_url, input) => {
+      keys.push((input?.headers as Record<string, string>)['Idempotency-Key']);
+      if (first) { first = false; throw new Error('response lost after write'); }
+      return json({ member: { stamps: 1 }, coupon: null });
+    }) as unknown as typeof fetch;
+    const s = setup(fetcher);
+    await expect(s.api.scanAndGrantStamp('signed-qr')).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    expect(fetcher).toHaveBeenCalledOnce();
+    const restarted = createProductionApi(s.options);
+    await restarted.scanAndGrantStamp('signed-qr');
+    expect(keys).toEqual(['operation-1', 'operation-1']);
+    expect(s.storage.size).toBe(0);
+  });
   it('reuses an uncertain operation after a restart and clears it only after success', async () => {
     const keys: unknown[] = [];
     let first = true;

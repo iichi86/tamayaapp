@@ -10,11 +10,11 @@ const project = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
 const bundle = 'jp.oneeight.tamaya.members';
 const buildId = '11111111-2222-4333-8444-555555555555';
 const api = 'https://tamayaapp.onrender.com';
-const app = { expo: { owner: 'oneight', slug: 'tamaya-members-demo', extra: { eas: { projectId: project } }, ios: { bundleIdentifier: bundle }, version: '1.0.1' } };
+const app = { expo: { owner: 'oneight', slug: 'tamaya-members-demo', extra: { eas: { projectId: project } }, ios: { bundleIdentifier: bundle }, version: '1.0.2' } };
 const legal = { termsVersion: '2026-11-04', privacyVersion: '2026-11-04', termsText: '正式な会員規約', privacyText: '正式な方針', supportText: '店舗へ連絡' };
 const store = { id: 'tamaya', legal };
 const envFile = `# Keep the complete original text.\r\nEXPO_PUBLIC_API_URL=${api}\r\nEXPO_PUBLIC_APP_MODE=production\r\nEXPO_PUBLIC_FIREBASE_PROJECT_ID=tamayaapp\r\nEXPO_PUBLIC_FIREBASE_API_KEY=public-firebase-key\r\nEXPO_PUBLIC_FIREBASE_AUTH_DOMAIN=tamayaapp.firebaseapp.com\r\nEXPO_PUBLIC_FIREBASE_APP_ID=fixture-app\r\nEXPO_IOS_BUNDLE_IDENTIFIER=${bundle}\r\nRELEASE_BUSINESS_APPROVED=1\r\nPRIVATE_DB_PASSWORD="must-never-be-copied-or-logged"\r\n`;
-const journalName = '.env.tamaya-update-1.0.1.json';
+const journalName = '.env.tamaya-update-1.0.2.json';
 
 async function fixture(t) {
   const temporary = await mkdtemp(join(tmpdir(), 'tamaya-release-fixture-'));
@@ -29,7 +29,7 @@ async function fixture(t) {
   const commands = [], logs = [];
   let stageCalls = 0;
   const request = async url => {
-    if (url === `${api}/health`) return { status: 200, data: { status: 'ok', authMode: 'firebase' } };
+    if (url === `${api}/health`) return { status: 200, data: { status: 'ok', authMode: 'firebase', features: { amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true, operationalAudit: false } } };
     if (url === `${api}/v1/stores/tamaya`) return { status: 200, data: store };
     if (url.endsWith('?format=unknown')) return { status: 400, data: { error: { code: 'INVALID_REQUEST' } } };
     if (url.endsWith('?format=stable-v2')) return { status: 401, data: { error: { code: 'UNAUTHENTICATED' } } };
@@ -39,7 +39,7 @@ async function fixture(t) {
   const execute = async (action, context) => {
     commands.push({ action, context });
     if (action === 'project') return `fullName @oneight/tamaya-members-demo\nID ${project}`;
-    if (action === 'build') return JSON.stringify([{ id: buildId, project: { id: project }, appVersion: '1.0.1' }]);
+    if (action === 'build') return JSON.stringify([{ id: buildId, project: { id: project }, appVersion: '1.0.2' }]);
     return 'fixture';
   };
   return { root, stage, commands, logs, request, execute,
@@ -96,6 +96,25 @@ test('an old backend stops before any npm, authentication, or build command', as
   await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
 });
 
+test('a server without the amountless migration cannot start a new app build', async t => {
+  const f = await fixture(t);
+  f.args.ports.request = async url => url === `${api}/health`
+    ? { status: 200, data: { status: 'ok', authMode: 'firebase', features: {
+      amountlessStampReady: false, noticeDeletion: true, embeddedMemberQr: true, operationalAudit: false,
+    } } } : f.request(url);
+  await assert.rejects(publishUpdate(f.args), /Supabase.*003_staff_confirmed_visits/);
+  assert.deepEqual(f.commands, []);
+  await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+});
+
+test('an older server with no new capability flags cannot start a new app build', async t => {
+  const f = await fixture(t);
+  f.args.ports.request = async url => url === `${api}/health`
+    ? { status: 200, data: { status: 'ok', authMode: 'firebase' } } : f.request(url);
+  await assert.rejects(publishUpdate(f.args), /更新設定/);
+  assert.deepEqual(f.commands, []);
+});
+
 test('mismatched source or environment stops without staging any code', async t => {
   const f = await fixture(t);
   await writeFile(join(f.root, '.env'), envFile.replace(api, 'https://other-store.example'));
@@ -115,7 +134,7 @@ test('a staged project or version mismatch cannot run commands', async t => {
 });
 
 test('already published or unavailable App Store state cannot create a build', async t => {
-  for (const version of ['1.0.1', '1.1.0', null]) {
+  for (const version of ['1.0.2', '1.1.0', null]) {
     const f = await fixture(t);
     f.args.ports.request = async url => url.startsWith('https://itunes.apple.com/')
       ? { status: 200, data: version ? { resultCount: 1, results: [{ trackId: 6830628549, bundleId: bundle, version }] } : { resultCount: 0, results: [] } }

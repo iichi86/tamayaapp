@@ -30,8 +30,11 @@ export interface ProductionApi {
   staffMember(id: string): Promise<ServerMember>;
   resolveQr(qr: string): Promise<ServerMember>;
   grantStamp(id: string, purchaseAmountYen: number): Promise<StampResult>;
+  scanAndGrantStamp(qr: string): Promise<StampResult>;
+  grantVisitStamp(id: string): Promise<StampResult>;
   redeemCoupon(id: string, purchaseAmountYen?: number): Promise<CouponResult>;
   saveNotice(input: { id?: string; title: string; body: string }): Promise<ServerNotice>;
+  deleteNotice(id: string): Promise<{ deleted: true }>;
   stats(): Promise<StoreStats>;
   staffAccounts(): Promise<StaffAccount[]>;
   setStaffAccount(uid: string, input: { role: StaffRole; active: boolean }): Promise<StaffAccount>;

@@ -254,6 +254,14 @@ export class ServerDatabase implements DatabasePort {
     });
   }
 
+  deleteNotice(storeId: string, noticeId: string, mutation: Mutation): { deleted: true } {
+    return this.mutate(storeId, mutation, false, () => {
+      const changed = this.db.prepare('DELETE FROM notices WHERE store_id = ? AND id = ?').run(storeId, noticeId);
+      if (Number(changed.changes) !== 1) throw new DomainError('NOTICE_NOT_FOUND', 404, 'お知らせが見つかりません。');
+      return { deleted: true };
+    });
+  }
+
   stats(storeId: string): Stats {
     this.getStore(storeId);
     const today = japanDate(this.currentTime());
@@ -379,11 +387,9 @@ export class ServerDatabase implements DatabasePort {
       return result;
     });
   }
-  private recordAudit(storeId: string, actorUid: string, action: string, targetId: string, details: unknown = {}): void {
-    const now = this.currentTime();
-    this.db.prepare(`INSERT INTO audit_log(id, store_id, actor_uid, action, target_id, details_json, created_at, japan_date)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(randomUUID(), storeId, actorUid, action, targetId, JSON.stringify(details), now.toISOString(), japanDate(now));
+  private recordAudit(_storeId: string, _actorUid: string, _action: string, _targetId: string, _details: unknown = {}): void {
+    // Operational history is disabled. Reward transactions and idempotency
+    // receipts remain authoritative; historical audit rows are left intact.
   }
   private transaction<T>(operation: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');

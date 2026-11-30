@@ -63,7 +63,7 @@ export function Scanner({
         />
       </View>
       <Muted>
-        読み取り後に会員を確認します。読み取りだけではスタンプは付きません。
+        対象のお客様の会員証を読み取ってください。読み取り後の結果を画面でご確認ください。
       </Muted>
       <Button label="読み取りを閉じる" onPress={onClose} variant="secondary" />
     </View>

@@ -3,7 +3,7 @@
     "name": "むさしの玉屋 会員アプリ",
     "slug": "tamaya-members-demo",
     "owner": "oneight",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "ios": {
@@ -12,6 +12,6 @@
     },
     "web": { "name": "むさしの玉屋 会員アプリ" },
     "extra": { "eas": { "projectId": "b84c88d0-b923-4a2a-b144-9fe5f0528f8d" } },
-    "plugins": [["expo-camera", { "cameraPermission": "会員証のQRコードを読み取るためにカメラを使用します。", "microphonePermission": false, "recordAudioAndroid": false }]]
+    "plugins": [["expo-camera", { "cameraPermission": "店頭スタッフが会員証のQRコードを読み取り、来店スタンプを付与するためにカメラを使用します。", "microphonePermission": false, "recordAudioAndroid": false }]]
   }
 }

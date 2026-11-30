@@ -14,6 +14,7 @@ import type { AuthPort, ProductionApi } from './ports';
 import { ProductionStaffScreen } from './ProductionStaffScreen';
 import { isCurrentMemberPresentation, memberPresentationRefreshDelay } from './memberPresentation';
 import { WagashiTabIcon, type WagashiTabKind } from '../components/WagashiTabIcon';
+import type { PublicStoreCache } from './publicStoreCache';
 
 const tabs = ['ホーム', '会員証', '特典', 'お店'] as const;
 const tabIllustrations: WagashiTabKind[] = ['home', 'member', 'rewards', 'shop'];
@@ -98,8 +99,8 @@ function Sheet({ visible, onClose, title, children }: { visible: boolean; onClos
   </Modal>;
 }
 
-function Authentication({ auth, busy, run, onLegal }: {
-  auth: AuthPort; busy: boolean; run: (operation: () => Promise<unknown>, success?: string) => Promise<void>; onLegal: (page: LegalPage) => void;
+function Authentication({ auth, busy, run, onLegal, legalReady }: {
+  auth: AuthPort; busy: boolean; run: (operation: () => Promise<unknown>, success?: string) => Promise<void>; onLegal: (page: LegalPage) => void; legalReady: boolean;
 }) {
   const [mode, setMode] = useState<'login' | 'signup' | 'reset'>('login');
   const [email, setEmail] = useState('');
@@ -111,8 +112,9 @@ function Authentication({ auth, busy, run, onLegal }: {
     <Field label="メールアドレス" email value={email} onChange={setEmail} editable={!busy} />
     {mode !== 'reset' && <Field label="パスワード" secure value={password} onChange={setPassword} editable={!busy} maxLength={128} />}
     {mode === 'signup' && <><Muted>パスワードは12文字以上で設定してください。</Muted><Consent checked={agreed} onChange={setAgreed} onLegal={onLegal} /></>}
+    {mode === 'signup' && !legalReady && <Muted>利用規約の最新版を確認してから登録できます。</Muted>}
     <Button label={mode === 'signup' ? '確認メールを送って登録する' : mode === 'reset' ? '再設定メールを送る' : 'ログインする'}
-      disabled={busy || !email.trim() || (mode !== 'reset' && !password) || (mode === 'signup' && (!agreed || password.length < 12))}
+      disabled={busy || !email.trim() || (mode !== 'reset' && !password) || (mode === 'signup' && (!legalReady || !agreed || password.length < 12))}
       loading={busy} onPress={() => {
         if (mode === 'reset') void run(() => auth.resetPassword(email.trim()), '該当するアカウントがある場合は、再設定メールを送信します。受信箱と迷惑メールをご確認ください。');
         else if (mode === 'signup') void run(async () => { await auth.signUp(email.trim(), password); await auth.sendVerification(); setPassword(''); }, '確認メールを送信しました。メール内のリンクを開いてから、このアプリに戻ってください。');
@@ -123,17 +125,21 @@ function Authentication({ auth, busy, run, onLegal }: {
   </Card>;
 }
 
-export function ProductionApp({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
-  return <SafeAreaProvider><Main api={api} auth={auth} /></SafeAreaProvider>;
+interface ProductionAppProps { api: ProductionApi; auth: AuthPort; publicStoreCache?: PublicStoreCache; initialStore?: StoreInfo }
+export function ProductionApp({ api, auth, publicStoreCache, initialStore }: ProductionAppProps) {
+  return <SafeAreaProvider><Main api={api} auth={auth} publicStoreCache={publicStoreCache} initialStore={initialStore} /></SafeAreaProvider>;
 }
-function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
+function Main({ api, auth, publicStoreCache, initialStore }: ProductionAppProps) {
   const session = useSyncExternalStore(auth.subscribe, auth.getSnapshot, auth.getSnapshot);
-  const [store, setStore] = useState<StoreInfo | null>(null);
+  const [store, setStore] = useState<StoreInfo | null>(initialStore ?? null);
+  const [cachedStoreShown, setCachedStoreShown] = useState(false);
   const [notices, setNotices] = useState<ServerNotice[]>([]);
   const [accountRecord, setAccountRecord] = useState<{ uid: string; data: AccountSnapshot } | null>(null);
   const [tab, setTab] = useState<Tab>('ホーム');
   const [staffMode, setStaffMode] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialStore);
+  const [storeFresh, setStoreFresh] = useState(false);
+  const [storeUpdating, setStoreUpdating] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [storeFailure, setStoreFailure] = useState<string | null>(null);
   const [noticesFailure, setNoticesFailure] = useState<string | null>(null);
@@ -160,15 +166,30 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
   const refreshCount = useRef(0);
   const actionLock = useRef(false);
   const qrVersion = useRef(0);
+  const serverStoreReceived = useRef(false);
   const user = session.user;
   // A changed Firebase session must never render another account's cached data, even for one frame.
   const account = user?.emailVerified && user.uid === accountRecord?.uid ? accountRecord?.data ?? null : null;
   const member = account?.member ?? null;
   const qr = user?.emailVerified && qrRecord?.uid === user.uid && qrRecord.memberId === member?.id ? qrRecord.data : null;
   const coupon = member?.coupons.find((item) => item.id === couponId) ?? null;
+  const embeddedQrKey = account?.memberPresentation
+    ? `${account.memberPresentation.qr}:${account.memberPresentation.expiresAt}` : null;
+  const accountPending = session.loading || !!(user?.emailVerified && (accountStatus?.uid !== user.uid || accountStatus.state === 'loading'));
+  const waitingForAccountQr = !qr && accountPending;
   const { width } = useWindowDimensions();
 
   useEffect(() => { setAgreed(false); }, [store?.legal.termsVersion, store?.legal.privacyVersion]);
+
+  useEffect(() => {
+    let active = true;
+    void publicStoreCache?.read().then((cached) => {
+      if (active && cached && !serverStoreReceived.current) {
+        setStore(cached); setCachedStoreShown(true); setLoading(false);
+      }
+    }).catch(() => { /* A display cache must never block startup. */ });
+    return () => { active = false; };
+  }, [publicStoreCache]);
 
   const refresh = useCallback(async (options?: { memberOnly?: boolean; quiet?: boolean }) => {
     const version = ++requestVersion.current;
@@ -182,9 +203,16 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
     // response must never hold up an already authenticated member's card.
     const reads: Promise<void>[] = [];
     if (!options?.memberOnly) {
-      reads.push(api.store().then((value) => { if (isPublicCurrent()) { setStore(value); setStoreFailure(null); setLoading(false); } })
+      setStoreUpdating(true);
+      reads.push(api.store().then((value) => {
+        if (isPublicCurrent()) {
+          serverStoreReceived.current = true;
+          setStore(value); setStoreFresh(true); setStoreFailure(null); setLoading(false);
+          void publicStoreCache?.write(value).catch(() => {});
+        }
+      })
         .catch((error: unknown) => { if (isPublicCurrent()) setStoreFailure(errorText(error)); })
-        .finally(() => { if (isPublicCurrent()) setLoading(false); }));
+        .finally(() => { if (isPublicCurrent()) { setLoading(false); setStoreUpdating(false); } }));
       reads.push(api.notices().then((value) => { if (isPublicCurrent()) { setNotices(value); setNoticesFailure(null); } })
         .catch((error: unknown) => { if (isPublicCurrent()) setNoticesFailure(errorText(error)); }));
     }
@@ -196,6 +224,13 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
         setAccountFailure(null);
         if (!value.staff?.active) setStaffMode(false);
         if (!value.member) { qrVersion.current++; setQrRecord(null); }
+        else if (value.memberPresentation && isCurrentMemberPresentation(value.memberPresentation, Date.now())) {
+          // The account and its presentation arrive in one authenticated response.
+          // No second token verification/DB read is needed just to show the card.
+          qrVersion.current++;
+          setQrRecord({ uid: identityKey, memberId: value.member.id, data: value.memberPresentation });
+          setQrFailure(null);
+        }
       }).catch((error: unknown) => {
         if (!isCurrent()) return;
         setAccountStatus({ uid: identityKey, state: 'failed' });
@@ -209,7 +244,7 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
     // Quiet background polling keeps the last successful snapshot on transient
     // failure; explicit refresh still reports the failure once in the banner.
     if (!options?.quiet) { refreshCount.current = Math.max(0, refreshCount.current - 1); setRefreshing(refreshCount.current > 0); }
-  }, [api, auth, user?.uid, user?.emailVerified]);
+  }, [api, auth, publicStoreCache, user?.uid, user?.emailVerified]);
   useEffect(() => {
     setAccountRecord(null); setAccountStatus(null); setQrRecord(null); setQrFailure(null); setCouponId(null); setStaffMode(false); setMenu(false);
     setAccountFailure(null);
@@ -244,7 +279,7 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
   }, []);
   useEffect(() => {
     setQrFailure(null);
-    if (tab !== '会員証' || !member || staffMode || !user?.emailVerified || !appActive) return;
+    if (tab !== '会員証' || !member || staffMode || !user?.emailVerified || !appActive || waitingForAccountQr) return;
     // Navigating between customer tabs must not refetch an unchanged fixed card.
     // Foregrounding and changing account already clear its in-memory record.
     if (qr?.expiresAt === null && isCurrentMemberPresentation(qr, Date.now())) return;
@@ -272,7 +307,7 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
     }
     void updateQr();
     return () => { active = false; qrVersion.current++; clearTimeout(timer); };
-  }, [api, auth, tab, member?.id, staffMode, user?.uid, user?.emailVerified, appActive, qrRetry]);
+  }, [api, auth, tab, member?.id, staffMode, user?.uid, user?.emailVerified, appActive, qrRetry, embeddedQrKey, waitingForAccountQr]);
   async function run(operation: () => Promise<unknown>, success?: string) {
     if (actionLock.current) return;
     const actionIdentity = auth.getSnapshot().user?.uid ?? null;
@@ -294,7 +329,7 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
   const available = member?.coupons.filter((item) => item.status === 'available' && Date.parse(item.expiresAt) > now) ?? [];
   function registration() {
     if (session.loading) return <Card><ActivityIndicator color={theme.green} /><Muted>ログイン状態を確認しています</Muted></Card>;
-    if (!user) return <Authentication auth={auth} busy={busy} run={run} onLegal={setLegal} />;
+    if (!user) return <Authentication auth={auth} busy={busy} run={run} onLegal={setLegal} legalReady={storeFresh} />;
     if (!user.emailVerified) return <Card>
       <Heading>メールアドレスの確認</Heading><Text style={styles.body}>{user.email}</Text>
       <Muted>確認メール内のリンクを開き、この画面に戻って下のボタンを押してください。確認が完了すると、会員登録に進めます。</Muted>
@@ -308,9 +343,10 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
       <Heading>ニックネームを登録</Heading><Muted>お名前の代わりに、店頭でお呼びできるニックネームを登録してください。0スタンプから始まります。</Muted>
       <Field label="ニックネーム" value={nickname} onChange={setNickname} editable={!busy} maxLength={20} />
       <Consent checked={agreed} onChange={setAgreed} onLegal={setLegal} />
-      <Button label="会員登録して会員証を表示" disabled={busy || !nickname.trim() || !agreed || !store} loading={busy} onPress={() => {
+      {!storeFresh && <Muted>利用規約の最新版を確認してから登録できます。</Muted>}
+      <Button label="会員登録して会員証を表示" disabled={busy || !nickname.trim() || !agreed || !store || !storeFresh} loading={busy} onPress={() => {
         void run(async () => {
-          if (!store) return;
+          if (!store || !storeFresh) return;
           await api.register({ nickname: nickname.trim(), acceptedTermsVersion: store.legal.termsVersion, acceptedPrivacyVersion: store.legal.privacyVersion });
           await refresh(); setTab('会員証');
         }, '会員登録が完了しました。');
@@ -334,7 +370,6 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
       </Card>
       <Card><Heading>スタンプ履歴</Heading>{member.stampHistory.length ? member.stampHistory.map((stamp) => <View key={stamp.id} style={s.listItem}>
         <Text style={styles.body}>ご来店　＋1スタンプ</Text><Muted>{date(stamp.createdAt)}</Muted>
-        {stamp.purchaseAmountYen > 0 && <Muted>確認したお会計 {stamp.purchaseAmountYen.toLocaleString('ja-JP')}円</Muted>}
       </View>) : <Muted>まだ付与履歴はありません。ご来店時に会員証をご提示ください。</Muted>}</Card>
       {store && <RuleNote store={store} />}
     </>;
@@ -355,7 +390,7 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
     </>;
   }
   function shopPage() {
-    if (!store) return null;
+    if (!store) return <Card>{loading && <ActivityIndicator color={theme.green} />}<Muted>{loading ? 'お店の情報を読み込んでいます' : 'お店の情報を取得できませんでした。時間をおいて更新してください。'}</Muted><Button label="お店の情報を更新" variant="secondary" onPress={() => { void refresh(); }} /></Card>;
     return <><Card><Heading eyebrow={store.area}>{store.name}</Heading>
       {store.address ? <><Text style={styles.label}>住所</Text><Text selectable style={styles.body}>{store.address}</Text><Button label="地図で住所を開く" variant="secondary" onPress={() => { void openLink(`https://maps.apple.com/?q=${encodeURIComponent(`${store.name} ${store.address}`)}`); }} /></> : <Muted>住所は確認後に掲載します。</Muted>}
       {store.phone ? <><Text style={styles.label}>店舗の電話番号</Text><Text selectable style={styles.body}>{store.phone}</Text><Button label="店舗に電話する" variant="secondary" onPress={() => { if (store.phone) void openLink(`tel:${store.phone.replace(/[^+\d]/g, '')}`); }} /></> : <Muted>店舗の電話番号は確認後に掲載します。</Muted>}
@@ -386,15 +421,17 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
         <Pressable accessibilityRole="button" accessibilityLabel="アカウントと設定を開く" onPress={() => { setMenu(true); setNickname(member?.nickname ?? ''); }} style={s.menuButton}><Text style={s.link}>設定</Text></Pressable>
       </View>
       {failure && <View style={s.failure} accessibilityRole="alert"><Text style={s.warning}>{failure}</Text><Button label="再読み込み" variant="secondary" onPress={() => { void refresh(); }} /></View>}
-      {loading && !store && !member ? <View style={s.loading}><ActivityIndicator color={theme.green} /><Muted>お店の情報を読み込んでいます</Muted>{failure && <Button label="もう一度読み込む" onPress={() => { void refresh(); }} />}</View>
-        : staffMode && account?.staff?.active && store ? <ProductionStaffScreen api={api} store={store} staff={account.staff} onChanged={refresh} onBack={() => setStaffMode(false)} />
+      {store && !storeFresh && <View style={s.cacheStatus}><Muted>{storeUpdating ? '店舗情報を更新しています' : cachedStoreShown ? '前回取得した店舗情報を表示しています' : '保存済みの店舗情報を表示しています'}</Muted></View>}
+      {staffMode && account?.staff?.active && store && storeFresh ? <ProductionStaffScreen api={api} store={store} staff={account.staff} onChanged={refresh} onNoticeDeleted={(id) => setNotices((current) => current.filter((notice) => notice.id !== id))} onBack={() => setStaffMode(false)} />
           : <ScrollView key={tab} style={{ flex: 1 }} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { void refresh(); }} tintColor={theme.green} />}>
             {tab === 'ホーム' && <>
               <View style={s.welcome}><Text style={s.welcomeText}>いつものお菓子に、{`\n`}小さなお楽しみを。</Text><Muted>{member ? `${member.nickname}さん、こんにちは。` : 'むさしの玉屋の会員サービスへようこそ。'}</Muted></View>
               {member ? <Card>{store && <Progress member={member} store={store} />}<Button label="会員証をひらく" onPress={requireLogin} /></Card>
-                : <Card><Heading>ご来店のたびに、ひとつ。</Heading><Muted>無料の会員登録で、来店スタンプと特典をご利用いただけます。</Muted><Button label="会員登録・ログイン" onPress={requireLogin} /></Card>}
-              <Card><Heading>利用できる特典</Heading><Text style={s.remaining}>{available.length} 件</Text><Button label="特典を見る" variant="secondary" onPress={() => setTab('特典')} /></Card>
+                : accountPending ? <Card><ActivityIndicator color={theme.green} /><Muted>会員情報を読み込んでいます</Muted><Button label="会員証をひらく" onPress={requireLogin} /></Card>
+                  : user?.emailVerified && accountStatus?.state === 'failed' ? <Card><Heading>会員情報を確認しています</Heading><Muted>時間をおいて、もう一度読み込んでください。</Muted><Button label="会員情報を再読み込み" onPress={() => { void refresh(); }} /></Card>
+                    : <Card><Heading>ご来店のたびに、ひとつ。</Heading><Muted>無料の会員登録で、来店スタンプと特典をご利用いただけます。</Muted><Button label="会員登録・ログイン" onPress={requireLogin} /></Card>}
+              <Card><Heading>利用できる特典</Heading>{accountPending && !member ? <Muted>会員情報の確認後に表示します。</Muted> : <Text style={s.remaining}>{available.length} 件</Text>}<Button label="特典を見る" variant="secondary" onPress={() => setTab('特典')} /></Card>
               <Notices notices={notices} />{store && <RuleNote store={store} />}
             </>}
             {tab === '会員証' && membership()}{tab === '特典' && couponList()}{tab === 'お店' && shopPage()}
@@ -409,7 +446,7 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
       {user ? <>
         <Text style={styles.body}>{user.email}</Text><Muted>{user.emailVerified ? 'メール確認済み' : 'メール未確認'}</Muted><Text selectable style={styles.muted}>ログインID（スタッフ権限の登録用）{`\n`}{user.uid}</Text>
         {member && <><Field label="ニックネームの変更" value={nickname} onChange={setNickname} editable={!busy} maxLength={20} /><Button label="ニックネームを保存" disabled={busy || !nickname.trim()} loading={busy} onPress={() => { void run(async () => { await api.updateNickname(nickname.trim()); await refresh(); }, 'ニックネームを変更しました。'); }} /></>}
-        {account?.staff?.active && <Button label={staffMode ? 'お客さんの画面へ' : '店舗スタッフの画面へ'} disabled={busy} variant="secondary" onPress={() => { setStaffMode(!staffMode); setMenu(false); }} />}
+        {account?.staff?.active && <><Button label={staffMode ? 'お客さんの画面へ' : '店舗スタッフの画面へ'} disabled={busy || !storeFresh} variant="secondary" onPress={() => { setStaffMode(!staffMode); setMenu(false); }} />{!storeFresh && <Muted>店舗情報の確認後にスタッフ画面を開けます。</Muted>}</>}
         <Button label="ログアウトする" disabled={busy} variant="secondary" onPress={() => { void run(async () => { await auth.signOut(); setMenu(false); }); }} />
         <Button label="退会・アカウント削除" disabled={busy} variant="ghost" onPress={() => { setMenu(false); setDeletePassword(''); setDeleteConfirmation(''); setDeleting(true); }} />
       </> : <Button label="会員登録・ログインへ" onPress={() => { setMenu(false); requireLogin(); }} />}
@@ -418,6 +455,7 @@ function Main({ api, auth }: { api: ProductionApi; auth: AuthPort }) {
       <Button label="利用規約" variant="ghost" onPress={() => setLegal('terms')} /><Button label="プライバシーポリシー" variant="ghost" onPress={() => setLegal('privacy')} />
       </>}
       {activeSheet === 'legal' && <>
+      {store && !storeFresh && <Muted>前回取得した内容です。最新版を確認しています。</Muted>}
       <Text selectable style={styles.body}>{!store ? 'お店の情報を読み込んでから、もう一度お試しください。' : legal === 'terms' ? store.legal.termsText : legal === 'privacy' ? store.legal.privacyText : store.legal.supportText}</Text>
       {store && legal === 'support' && <><Text style={styles.label}>会員サービス運営者：{store.operator.name}</Text><Text selectable style={styles.body}>{store.operator.phone}</Text><Button label="会員サービスの窓口に電話する" variant="secondary" onPress={() => { void openLink(`tel:${store.operator.phone.replace(/[^+\d]/g, '')}`); }} /></>}
       </>}
@@ -467,4 +505,5 @@ const s = StyleSheet.create({
   tabs: { flexDirection: 'row', padding: 6, paddingTop: 8, borderTopWidth: 1, borderColor: theme.line, backgroundColor: theme.white }, tab: { minHeight: 72, paddingVertical: 7, paddingHorizontal: 2, flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3, borderRadius: 12 },
   tabLabel: { fontSize: 14, lineHeight: 22, color: theme.muted, textAlign: 'center' },
   failure: { padding: 15, gap: 10, backgroundColor: '#FFF4E6' }, warning: { fontSize: 15, lineHeight: 25, color: '#815120' },
+  cacheStatus: { paddingHorizontal: 20, paddingVertical: 7, backgroundColor: theme.sakuraSoft },
 });

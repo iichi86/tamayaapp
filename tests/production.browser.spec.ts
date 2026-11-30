@@ -23,6 +23,7 @@ const fixtures = {
   staff: { uid: 'e2e-staff', email: 'staff@example.test' },
   four: { uid: 'e2e-four', email: 'four@example.test' },
   futureStaff: { uid: 'e2e-future-staff', email: 'futurestaff@example.test' },
+  scan: { uid: 'e2e-scan', email: 'scan@example.test' },
 };
 let four: ServerMember;
 let expiredCouponId: string;
@@ -132,6 +133,10 @@ test.beforeAll(async () => {
       nickname: '追加するスタッフ', acceptedTermsVersion: store.legal.termsVersion, acceptedPrivacyVersion: store.legal.privacyVersion,
     }) });
     expect(futureMembership.status, 'Staff invitations target an existing verified membership').toBe(200);
+    const scanToken = await authSignIn(fixtures.scan.email);
+    expect((await apiRequest('/me/register', scanToken.idToken, { method: 'POST', body: JSON.stringify({
+      nickname: 'QR読み取りの会員', acceptedTermsVersion: store.legal.termsVersion, acceptedPrivacyVersion: store.legal.privacyVersion,
+    }) })).status).toBe(200);
     await pool.query('UPDATE tamaya.members SET stamps=4 WHERE id=$1', [four.id]);
     for (let days = 4; days >= 1; days--) {
       const when = new Date(Date.now() - days * 86_400_000);
@@ -216,6 +221,8 @@ test('separate customer/staff/owner sessions issue and redeem once, protect expi
   const customer = await newLoggedIn(browser, fixtures.four.email);
   const staff = await newLoggedIn(browser, fixtures.staff.email);
   const owner = await newLoggedIn(browser, fixtures.owner.email);
+  let auditRequests = 0;
+  owner.page.on('request', (request) => { if (isApiPath(request.url(), '/owner/audit')) auditRequests++; });
   try {
     await expect(customer.page.getByLabel('スタンプ5個中4個', { exact: true })).toBeVisible();
     const qr = await membershipQr(customer.page);
@@ -226,17 +233,14 @@ test('separate customer/staff/owner sessions issue and redeem once, protect expi
     expect(resolved.status).toBe(200); expect((await resolved.json()).id).toBe(four.id);
     expect((await apiRequest('/staff/stats', customerToken)).status, 'Customer has no staff privilege').toBe(403);
     await staffScreen(staff.page); await capture(staff.page, 'staff'); await findFour(staff.page);
-    await staff.page.getByRole('textbox', { name: '今回のお会計金額（円）', exact: true }).fill('499');
-    await expect(staff.page.getByRole('button', { name: 'スタンプ付与の確認へ', exact: true })).toBeDisabled();
+    await expect(staff.page.getByRole('textbox', { name: '今回のお会計金額（円）', exact: true })).toHaveCount(0);
+    await expect(staff.page.getByRole('textbox', { name: '特典利用時のお会計金額（円）', exact: true })).toHaveCount(0);
     const belowMinimum = await apiRequest(`/staff/members/${four.id}/stamps`, staffToken, { method: 'POST', body: JSON.stringify({ purchaseAmountYen: 499 }) });
-    expect(belowMinimum.status, 'The server independently rejects purchases below 500 yen').toBe(409);
-    await staff.page.getByRole('textbox', { name: '今回のお会計金額（円）', exact: true }).fill('500');
-    await staff.page.getByRole('button', { name: 'スタンプ付与の確認へ', exact: true }).click();
-    await staff.page.getByRole('button', { name: 'キャンセル', exact: true }).click();
-    expect((await me(fixtures.four.email)).stamps, 'Cancel confirmation leaves balance intact').toBe(4);
-    await staff.page.getByRole('button', { name: 'スタンプ付与の確認へ', exact: true }).click();
-    await staff.page.getByRole('button', { name: '確認して1スタンプ付与', exact: true }).click();
+    expect(belowMinimum.status, 'The legacy amount endpoint still enforces the 500-yen rule for old clients').toBe(409);
+    expect((await me(fixtures.four.email)).stamps, 'Searching and opening a member never awards a stamp').toBe(4);
+    await staff.page.getByRole('button', { name: '1スタンプを付与', exact: true }).click();
     await expect(staff.page.getByText('1スタンプを付与し、特典を1枚発行しました。', { exact: true })).toBeVisible();
+    await expect(staff.page.getByRole('heading', { name: '来店を確認しましたか？', exact: true })).toHaveCount(0);
     await expect(staff.page.getByRole('button', { name: '本日は付与済みです', exact: true })).toBeDisabled();
     const issued = await me(fixtures.four.email);
     expect(issued.stamps).toBe(0); expect(issued.coupons.filter((coupon) => coupon.status === 'available')).toHaveLength(1);
@@ -251,7 +255,7 @@ test('separate customer/staff/owner sessions issue and redeem once, protect expi
     await expect(customer.page.getByRole('heading', { name: '店頭でご提示ください', exact: true })).toBeVisible();
     await expect(customer.page.getByRole('dialog').getByText('未使用', { exact: true })).toBeVisible();
     await capture(customer.page, 'coupon-detail');
-    if (earned.redemptionMinimumPurchaseYen > 0) await staff.page.getByRole('textbox', { name: '特典利用時のお会計金額（円）', exact: true }).fill(String(earned.redemptionMinimumPurchaseYen));
+    expect(earned.redemptionMinimumPurchaseYen, 'The actual store benefit requires no additional purchase').toBe(0);
     await staff.page.getByRole('button', { name: '特典利用の確認へ', exact: true }).click();
     await staff.page.getByRole('button', { name: '確認して使用済みにする', exact: true }).click();
     await expect(staff.page.getByText('特典を使用済みにしました。', { exact: true })).toBeVisible();
@@ -269,7 +273,22 @@ test('separate customer/staff/owner sessions issue and redeem once, protect expi
     await capture(staff.page, 'staff-notices');
     await closeNotice(customer.page); await customer.page.getByRole('tab', { name: 'ホーム', exact: true }).click();
     await customer.page.reload(); await expect(customer.page.getByText('連携を確認しました', { exact: true })).toBeVisible();
+    await staff.page.getByRole('button', { name: '「連携を確認しました」を削除', exact: true }).click();
+    await expect(staff.page.getByRole('heading', { name: 'お知らせを削除しますか？', exact: true })).toBeVisible();
+    await staff.page.getByRole('button', { name: 'キャンセル', exact: true }).click();
+    expect((await (await fetch(`${apiBase}/notices`)).json()).some((notice: { title: string }) => notice.title === '連携を確認しました'), 'Cancelling deletion keeps the posted notice').toBe(true);
+    await staff.page.getByRole('button', { name: '「連携を確認しました」を削除', exact: true }).click();
+    await staff.page.getByRole('button', { name: '確認してお知らせを削除', exact: true }).click();
+    await expect(staff.page.getByText('お知らせを削除しました。', { exact: true })).toBeVisible();
+    await expect(staff.page.getByRole('button', { name: '「連携を確認しました」を編集', exact: true })).toHaveCount(0);
+    expect((await (await fetch(`${apiBase}/notices`)).json()).some((notice: { title: string }) => notice.title === '連携を確認しました'), 'Deleted notice is absent from the actual public API').toBe(false);
+    const noticesReload = customer.page.waitForResponse((response) => isApiPath(response.url(), '/notices') && response.status() === 200);
+    await customer.page.reload();
+    await noticesReload;
+    await expect(customer.page.getByText('現在、新しいお知らせはありません。', { exact: true })).toBeVisible();
+    await expect(customer.page.getByText('連携を確認しました', { exact: true })).toHaveCount(0);
     await staffScreen(owner.page);
+    await expect(owner.page.getByRole('heading', { name: '操作の記録', exact: true })).toHaveCount(0);
     await owner.page.getByRole('textbox', { name: '追加するスタッフのUID', exact: true }).fill(fixtures.futureStaff.uid);
     await owner.page.getByRole('button', { name: '権限を追加する確認へ', exact: true }).click();
     await owner.page.getByRole('button', { name: '確認して権限を変更', exact: true }).click();
@@ -283,7 +302,88 @@ test('separate customer/staff/owner sessions issue and redeem once, protect expi
     expect((await apiRequest('/staff/stats', futureToken)).status, 'Previously issued token cannot retain stopped staff access').toBe(403);
     const stats = await (await apiRequest('/staff/stats', staffToken)).json();
     expect(stats.stampsToday).toBe(1); expect(stats.redemptionsToday).toBe(1);
+    expect(auditRequests, 'The owner screen no longer loads operational audit history').toBe(0);
+    const pool = new Pool({ connectionString: dbUrl });
+    try {
+      const today = await pool.query('SELECT purchase_amount_yen FROM tamaya.stamp_events WHERE member_id=$1 ORDER BY created_at DESC LIMIT 1', [four.id]);
+      expect(today.rows[0].purchase_amount_yen, 'Amountless awards must not invent a purchase value').toBeNull();
+      expect((await pool.query('SELECT count(*)::int AS count FROM tamaya.audit_log')).rows[0].count, 'Operational audit recording is disabled for all new store actions').toBe(0);
+    } finally { await pool.end(); }
   } finally { await customer.context.close(); await staff.context.close(); await owner.context.close(); }
+});
+
+test('a real displayed QR awards one eligible visit without a purchase amount and replays safely', async ({ browser }) => {
+  const customer = await newLoggedIn(browser, fixtures.scan.email);
+  try {
+    const qr = await membershipQr(customer.page);
+    const staffToken = (await authSignIn(fixtures.staff.email)).idToken;
+    const customerToken = (await authSignIn(fixtures.scan.email)).idToken;
+    expect((await apiRequest('/staff/scan-stamp', customerToken, { method: 'POST', body: JSON.stringify({ qr }) })).status, 'A customer cannot award a stamp with their own card').toBe(403);
+    const key = randomUUID();
+    const request = { method: 'POST', headers: { 'idempotency-key': key }, body: JSON.stringify({ qr }) };
+    const first = await apiRequest('/staff/scan-stamp', staffToken, request);
+    expect(first.status).toBe(200);
+    const result = await first.json();
+    expect(result.member.number).toBe((await me(fixtures.scan.email)).number);
+    expect(result.member.stamps).toBe(1);
+    expect(result.member.stampHistory[0].purchaseAmountYen).toBeNull();
+    const replay = await apiRequest('/staff/scan-stamp', staffToken, request);
+    expect(replay.status).toBe(200);
+    expect(await replay.json(), 'A transport replay returns the original result').toEqual(result);
+    expect((await apiRequest('/staff/scan-stamp', staffToken, { method: 'POST', body: JSON.stringify({ qr }) })).status, 'Another scan cannot grant twice on the same Japan date').toBe(409);
+    expect((await me(fixtures.scan.email)).stamps).toBe(1);
+    await refreshMembership(customer.page);
+    await expect(customer.page.getByLabel('スタンプ5個中1個', { exact: true })).toBeVisible();
+  } finally { await customer.context.close(); }
+});
+
+test('a failed switch to another search result clears the previous award target', async ({ browser }) => {
+  const adminApp = getApps().find((app: { name: string }) => app.name === 'production-browser-tests');
+  const email = `selection-${randomUUID()}@example.test`;
+  await getAuth(adminApp).createUser({ email, password, emailVerified: true });
+  const token = (await authSignIn(email)).idToken;
+  const store = await (await fetch(apiBase)).json() as StoreInfo;
+  const registration = await apiRequest('/me/register', token, { method: 'POST', body: JSON.stringify({
+    nickname: '切替前の会員', acceptedTermsVersion: store.legal.termsVersion, acceptedPrivacyVersion: store.legal.privacyVersion,
+  }) });
+  expect(registration.status).toBe(200);
+  const originalMember = await registration.json() as ServerMember;
+  const staff = await newLoggedIn(browser, fixtures.staff.email);
+  let awardRequests = 0;
+  staff.page.on('request', (request) => {
+    if (request.method() === 'POST' && /\/staff\/(scan-stamp|members\/[^/]+\/(?:visit-stamp|stamps))(?:\?|$)/.test(request.url())) awardRequests++;
+  });
+  try {
+    await staffScreen(staff.page);
+    await staff.page.getByRole('textbox', { name: '会員番号またはニックネーム', exact: true }).fill('会員');
+    await staff.page.getByRole('button', { name: '会員を検索する', exact: true }).click();
+    await staff.page.getByRole('button', { name: '切替前の会員さんの会員情報を開く', exact: true }).click();
+    await expect(staff.page.getByText('確認対象の会員', { exact: true })).toBeVisible();
+    await expect(staff.page.getByRole('button', { name: '1スタンプを付与', exact: true })).toBeEnabled();
+    const captures = resolve('test-results/production/captures');
+    mkdirSync(captures, { recursive: true });
+    for (const width of [390, 320]) {
+      await staff.page.setViewportSize({ width, height: 900 });
+      const awardButton = staff.page.getByRole('button', { name: '1スタンプを付与', exact: true });
+      await awardButton.scrollIntoViewIfNeeded();
+      expect(await staff.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `Staff member screen width${width}`).toBe(true);
+      const box = await awardButton.boundingBox();
+      expect(box?.height, 'The amountless award action remains a usable touch target').toBeGreaterThanOrEqual(48);
+      expect(box!.x).toBeGreaterThanOrEqual(-1);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(width + 1);
+      await staff.page.screenshot({ path: resolve(captures, `staff-member-${width}.png`), animations: 'disabled' });
+    }
+    await staff.page.route((url) => isApiPath(url.href, `/staff/members/${four.id}`), (route) => route.fulfill({
+      status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'TEMPORARY_UNAVAILABLE', message: '検証用の会員切替エラー' } }),
+    }));
+    await staff.page.getByRole('button', { name: '四つの会員さんの会員情報を開く', exact: true }).click();
+    await expect(staff.page.getByText('確認対象の会員', { exact: true })).toHaveCount(0);
+    await expect(staff.page.getByRole('button', { name: '1スタンプを付与', exact: true })).toHaveCount(0);
+    await expect(staff.page.getByRole('alert')).toContainText('サーバー');
+    expect(awardRequests, 'Selecting a member never awards and a failed switch cannot keep the previous target active').toBe(0);
+    expect((await me(email)).id).toBe(originalMember.id);
+    expect((await me(email)).stamps).toBe(0);
+  } finally { await staff.context.close(); }
 });
 
 test('small screens and larger browser text retain four customer routes and usable controls', async ({ browser }) => {
@@ -370,7 +470,7 @@ test('a transient connection failure preserves the current card but a disabled a
   const auth = getAuth(adminApp);
   try {
     const originalQr = await membershipQr(customer.page);
-    await expect(customer.page.getByRole('button', { name: 'スタンプ付与の確認へ', exact: true })).toHaveCount(0);
+    await expect(customer.page.getByRole('button', { name: '1スタンプを付与', exact: true })).toHaveCount(0);
     await customer.context.setOffline(true);
     await refreshMembership(customer.page);
     await expect(customer.page.getByRole('button', { name: '再読み込み', exact: true })).toBeVisible();
@@ -416,6 +516,64 @@ test('member loading and QR display do not wait for a slow public notices respon
     await customer.page.unrouteAll({ behavior: 'wait' });
     await customer.context.close();
   }
+});
+
+test('cached public shop data appears before slow authenticated startup without restoring a private card', async ({ browser }) => {
+  const customer = await newLoggedIn(browser, fixtures.four.email);
+  let releaseStartup!: () => void;
+  const gate = new Promise<void>((resolveGate) => { releaseStartup = resolveGate; });
+  let heldRequests = 0;
+  try {
+    await membershipQr(customer.page);
+    await customer.page.getByRole('tab', { name: 'お店', exact: true }).click();
+    await expect(customer.page.getByText('東京都中野区本町4-30-14', { exact: true })).toBeVisible();
+    await expect.poll(() => customer.page.evaluate(() => Object.keys(localStorage).some((key) => key.includes('tamaya.public-store.v1:')))).toBe(true);
+    await customer.page.route((url) => isApiPath(url.href, '') || isApiPath(url.href, '/me'), async (route) => {
+      heldRequests++;
+      await gate;
+      await route.continue();
+    });
+    await customer.page.reload({ waitUntil: 'domcontentloaded' });
+    await customer.page.getByRole('tab', { name: 'お店', exact: true }).click();
+    await expect(customer.page.getByText('店舗情報を更新しています', { exact: true })).toBeVisible();
+    await expect(customer.page.getByText('東京都中野区本町4-30-14', { exact: true })).toBeVisible();
+    await expect.poll(() => heldRequests).toBeGreaterThan(0);
+    await customer.page.getByRole('tab', { name: '会員証', exact: true }).click();
+    await expect(customer.page.locator(membershipQrSelector), 'A public cache cannot restore a private membership QR').toHaveCount(0);
+    await expect(customer.page.getByText(`会員番号 ${four.number}`, { exact: true })).toHaveCount(0);
+    await expect(customer.page.getByRole('textbox', { name: 'ニックネーム', exact: true }), 'An existing member is not misidentified as a new registration while /me is pending').toHaveCount(0);
+    await customer.page.getByRole('tab', { name: 'ホーム', exact: true }).click();
+    await expect(customer.page.getByRole('button', { name: '会員登録・ログイン', exact: true }), 'The loading session does not flash the new-member invitation').toHaveCount(0);
+  } finally {
+    releaseStartup();
+    await customer.page.unrouteAll({ behavior: 'wait' });
+    await customer.context.close();
+  }
+});
+
+test('stale public policy cannot enable registration or staff actions while current membership is loaded', async ({ browser }) => {
+  const owner = await newLoggedIn(browser, fixtures.owner.email);
+  let registrationRequests = 0;
+  try {
+    await settings(owner.page);
+    await expect(owner.page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true })).toBeEnabled();
+    await closeNotice(owner.page);
+    await expect.poll(() => owner.page.evaluate(() => Object.keys(localStorage).some((key) => key.includes('tamaya.public-store.v1:')))).toBe(true);
+    await owner.page.route((url) => isApiPath(url.href, ''), (route) => route.fulfill({
+      status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'TEMPORARY_UNAVAILABLE', message: '検証用の最新店舗情報エラー' } }),
+    }));
+    owner.page.on('request', (request) => { if (isApiPath(request.url(), '/me/register') && request.method() === 'POST') registrationRequests++; });
+    await owner.page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(owner.page.getByText('前回取得した店舗情報を表示しています', { exact: true })).toBeVisible();
+    await owner.page.getByRole('tab', { name: '会員証', exact: true }).click();
+    await owner.page.getByRole('textbox', { name: 'ニックネーム', exact: true }).fill('最新条件の確認待ち');
+    await owner.page.getByRole('checkbox', { name: '利用規約とプライバシーポリシーに同意する', exact: true }).click();
+    await expect(owner.page.getByRole('button', { name: '会員登録して会員証を表示', exact: true })).toBeDisabled();
+    expect(registrationRequests).toBe(0);
+    await settings(owner.page);
+    await expect(owner.page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true })).toBeDisabled();
+    await expect(owner.page.getByText('店舗情報の確認後にスタッフ画面を開けます。', { exact: true })).toBeVisible();
+  } finally { await owner.context.close(); }
 });
 
 test('a store-info startup failure cannot turn an existing member into a new-registration screen', async ({ browser }) => {
@@ -470,6 +628,7 @@ test('background balance refreshes and public failures preserve one member-speci
     const originalQr = await membershipQr(page);
     expect(originalQr).toMatch(/^tamaya-member:v2\./);
     const originalRequests = qrRequests;
+    expect(originalRequests, 'The authenticated startup snapshot already includes the fixed QR').toBe(0);
     const beforeRefresh = memberResponses;
     await page.clock.fastForward(31_000);
     await expect.poll(() => memberResponses, { message: 'The periodic account refresh still checks current balances' }).toBeGreaterThan(beforeRefresh);
@@ -545,6 +704,12 @@ test('a legacy server presentation is displayed only until its declared expiry',
   try {
     await page.clock.install();
     // An old server ignores the new opt-in query and still returns a temporary v1 presentation.
+    await page.route((url) => isApiPath(url.href, '/me'), async (route) => {
+      const response = await route.fetch();
+      const snapshot = await response.json();
+      delete snapshot.memberPresentation;
+      await route.fulfill({ response, json: snapshot });
+    });
     const expiresAt = new Date(Date.now() + 30_000).toISOString();
     await page.route((url) => isApiPath(url.href, '/me/qr'), (route) => route.fulfill({
       status: 200, contentType: 'application/json', body: JSON.stringify({ ...legacy, expiresAt }),

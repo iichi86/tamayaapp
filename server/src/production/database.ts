@@ -33,14 +33,16 @@ export class PostgresDatabase implements ProductionDatabasePort {
   }
 
   async migrate(): Promise<void> {
-    let sql: string;
-    try { sql = await readFile(new URL('../../supabase/001_initial.sql', import.meta.url), 'utf8'); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      // Compiled code lives in dist/server/src/production; SQL stays server/supabase.
-      sql = await readFile(resolve('supabase/001_initial.sql'), 'utf8');
+    for (const filename of ['001_initial.sql', '003_staff_confirmed_visits.sql']) {
+      let sql: string;
+      try { sql = await readFile(new URL(`../../supabase/${filename}`, import.meta.url), 'utf8'); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        // Compiled code lives in dist/server/src/production; SQL stays server/supabase.
+        sql = await readFile(resolve(`supabase/${filename}`), 'utf8');
+      }
+      await this.pool.query(sql);
     }
-    await this.pool.query(sql);
   }
 
   async close(): Promise<void> { await this.pool.end(); }
@@ -106,7 +108,7 @@ export class PostgresDatabase implements ProductionDatabasePort {
   }
 
   private async memberView(client: Connection, member: MemberRow, now: Date): Promise<ServerMember> {
-    const history = await client.query<{ id: string; created_at: Date; japan_date: string; purchase_amount_yen: number }>(
+    const history = await client.query<{ id: string; created_at: Date; japan_date: string; purchase_amount_yen: number | null }>(
       'SELECT id,created_at,japan_date::text,purchase_amount_yen FROM tamaya.stamp_events WHERE store_id=$1 AND member_id=$2 ORDER BY created_at DESC,id DESC LIMIT 100', [member.store_id, member.id]);
     const coupons = await client.query<CouponRow>('SELECT * FROM tamaya.coupons WHERE store_id=$1 AND member_id=$2 ORDER BY issued_at DESC,id DESC LIMIT 100', [member.store_id, member.id]);
     return {
@@ -116,9 +118,10 @@ export class PostgresDatabase implements ProductionDatabasePort {
     };
   }
 
-  private async log(client: Connection, storeId: string, actorUid: string, action: string, targetId: string, now: Date, memberId: string | null = null, purchaseAmountYen: number | null = null): Promise<void> {
-    await client.query('INSERT INTO tamaya.audit_log(id,store_id,actor_uid,action,target_id,member_id,created_at,purchase_amount_yen) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
-      [randomUUID(), storeId, actorUid, action, targetId, memberId, now, purchaseAmountYen]);
+  private async log(_client: Connection, _storeId: string, _actorUid: string, _action: string, _targetId: string, _now: Date, _memberId: string | null = null, _purchaseAmountYen: number | null = null): Promise<void> {
+    // Operational audit collection has been disabled at the store's request.
+    // Financial effects and idempotency receipts remain transactional; existing
+    // historical audits are not deleted or rewritten by this change.
   }
 
   private validatePolicy(policy: RewardPolicy): void {
@@ -188,6 +191,18 @@ export class PostgresDatabase implements ProductionDatabasePort {
 
   async getStore(storeId: string): Promise<StoreInfo> { return (await this.store(this.pool, storeId)).info; }
 
+  async amountlessStampReady(): Promise<boolean> {
+    return this.nullableStampColumn(this.pool);
+  }
+
+  private async nullableStampColumn(client: Connection): Promise<boolean> {
+    const result = await client.query<{ ready: boolean }>(
+      `SELECT EXISTS(SELECT 1 FROM information_schema.columns
+       WHERE table_schema='tamaya' AND table_name='stamp_events'
+       AND column_name='purchase_amount_yen' AND is_nullable='YES') AS ready`);
+    return result.rows[0]?.ready === true;
+  }
+
   async getMe(storeId: string, actor: ProductionIdentity): Promise<AccountSnapshot> {
     return this.tx(async (client) => {
       const store = await this.store(client, storeId);
@@ -199,7 +214,12 @@ export class PostgresDatabase implements ProductionDatabasePort {
   }
 
   async getStaff(storeId: string, actor: ProductionIdentity): Promise<StaffAccount | null> {
-    return (await this.getMe(storeId, actor)).staff;
+    return this.tx(async (client) => {
+      const store = await this.store(client, storeId);
+      await this.identity(client, store, actor);
+      // A permission check does not need a member's history or coupons.
+      return (await client.query<StaffAccount>('SELECT uid,role,active FROM tamaya.staff WHERE store_id=$1 AND uid=$2 AND active=true', [storeId, actor.uid])).rows[0] ?? null;
+    });
   }
 
   async register(storeId: string, actor: ProductionIdentity, input: RegistrationInput): Promise<ServerMember> {
@@ -304,9 +324,20 @@ export class PostgresDatabase implements ProductionDatabasePort {
   }
 
   async grantStamp(storeId: string, memberId: string, purchaseAmountYen: number, mutation: ProductionMutation): Promise<StampResult> {
+    return this.awardVisitStamp(storeId, memberId, purchaseAmountYen, mutation);
+  }
+
+  /** The authenticated staff member confirms eligibility at the till; no amount is invented or stored. */
+  async grantVisitStamp(storeId: string, memberId: string, mutation: ProductionMutation): Promise<StampResult> {
+    return this.awardVisitStamp(storeId, memberId, null, mutation);
+  }
+
+  private async awardVisitStamp(storeId: string, memberId: string, purchaseAmountYen: number | null, mutation: ProductionMutation): Promise<StampResult> {
     return this.mutate(storeId, mutation, async (client, store) => {
       this.ready(store.info.reward);
-      this.purchase(purchaseAmountYen, store.info.reward.minimumPurchaseYen);
+      if (purchaseAmountYen === null) {
+        if (!await this.nullableStampColumn(client)) throw failure('UPDATE_REQUIRED', 503, '店舗の更新設定が未完了です。管理者へご連絡ください。');
+      } else this.purchase(purchaseAmountYen, store.info.reward.minimumPurchaseYen);
       const member = await this.member(client, storeId, memberId, true);
       const now = await this.now(client); // Take time after waiting for member lock, including JST midnight.
       const day = jstDate(now);
@@ -374,6 +405,15 @@ export class PostgresDatabase implements ProductionDatabasePort {
       }
       await this.log(client, storeId, mutation.actor.uid, input.id ? 'notice.update' : 'notice.create', id, now);
       return { result: { id, title: input.title.trim(), body: input.body.trim(), updatedAt: iso(now) } };
+    });
+  }
+
+  async deleteNotice(storeId: string, id: string, mutation: ProductionMutation): Promise<{ deleted: true }> {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw failure('NOTICE_NOT_FOUND', 404, 'お知らせが見つかりません。');
+    return this.mutate(storeId, mutation, async (client) => {
+      const removed = await client.query('DELETE FROM tamaya.notices WHERE store_id=$1 AND id=$2', [storeId, id]);
+      if (!removed.rowCount) throw failure('NOTICE_NOT_FOUND', 404, 'お知らせが見つかりません。');
+      return { result: { deleted: true as const } };
     });
   }
 

@@ -49,6 +49,80 @@ suite('PostgreSQL production transactions (real database, independent connection
     return coupon;
   }
 
+  it('fails closed before the nullable-amount migration and preserves all balances and receipts', async () => {
+    const f = await fixture();
+    await admin.query('ALTER TABLE tamaya.stamp_events ALTER COLUMN purchase_amount_yen SET NOT NULL');
+    try {
+      expect(await db.amountlessStampReady()).toBe(false);
+      await expect(db.grantVisitStamp(f.id, f.member.id, mutation(f.staff, 'migration-required'))).rejects.toMatchObject({ code: 'UPDATE_REQUIRED', statusCode: 503 });
+      expect((await db.getMe(f.id, f.customer)).member?.stamps).toBe(0);
+      expect((await admin.query('SELECT 1 FROM tamaya.idempotency WHERE store_id=$1', [f.id])).rowCount).toBe(1); // Fixture's staff setup only.
+    } finally { await db.migrate(); }
+    expect(await db.amountlessStampReady()).toBe(true);
+    await db.migrate();
+    expect((await admin.query('SELECT 1 FROM tamaya.schema_migrations WHERE version=3')).rowCount).toBe(1);
+  });
+
+  it('awards staff-confirmed visits without fabricating purchase amounts, including replay and cross-client daily limits', async () => {
+    const f = await fixture();
+    const request = mutation(f.staff, 'staff-confirmed-visit');
+    const first = await db.grantVisitStamp(f.id, f.member.id, request);
+    expect(first.member.stamps).toBe(1);
+    expect(first.member.stampHistory).toHaveLength(1);
+    expect(first.member.stampHistory[0].purchaseAmountYen).toBeNull();
+    expect((await admin.query('SELECT purchase_amount_yen FROM tamaya.stamp_events WHERE store_id=$1', [f.id])).rows).toEqual([{ purchase_amount_yen: null }]);
+    expect((await other.grantVisitStamp(f.id, f.member.id, request)).member.stamps).toBe(1);
+    await expect(other.grantStamp(f.id, f.member.id, 500, mutation(f.staff, 'old-client-same-day'))).rejects.toMatchObject({ code: 'ALREADY_STAMPED' });
+    await expect(other.grantVisitStamp(f.id, f.member.id, mutation(f.staff, 'second-scan'))).rejects.toMatchObject({ code: 'ALREADY_STAMPED' });
+    expect(await db.audit(f.id, f.owner)).toEqual([]);
+  });
+
+  it('serializes concurrent amountless awards and still issues exactly one benefit after five days', async () => {
+    const f = await fixture();
+    await expect(db.grantVisitStamp(f.id, f.member.id, mutation(f.customer, 'customer-not-staff'))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const concurrent = await Promise.allSettled([
+      db.grantVisitStamp(f.id, f.member.id, mutation(f.staff, 'concurrent-scan-a')),
+      other.grantVisitStamp(f.id, f.member.id, mutation(f.staff, 'concurrent-scan-b')),
+    ]);
+    expect(concurrent.filter(value => value.status === 'fulfilled')).toHaveLength(1);
+    expect(concurrent.filter(value => value.status === 'rejected')).toHaveLength(1);
+    let result = null;
+    for (let day = 1; day < 5; day++) {
+      clock = new Date(`2026-10-${20 + day}T03:00:00.000Z`);
+      result = await db.grantVisitStamp(f.id, f.member.id, mutation(f.staff, `next-visit-${day}`));
+    }
+    expect(result?.member.stamps).toBe(0);
+    expect(result?.member.coupons).toHaveLength(1);
+    expect(result?.member.stampHistory.every(stamp => stamp.purchaseAmountYen === null)).toBe(true);
+    expect((await db.stats(f.id, f.owner)).stampsToday).toBe(1);
+  });
+
+  it('deletes only the selected store notice, safely replays deletion, and preserves old audit history without new rows', async () => {
+    const f = await fixture();
+    const otherStore = await fixture();
+    const oldAudit = randomUUID();
+    await admin.query('INSERT INTO tamaya.audit_log(id,store_id,actor_uid,action,target_id,created_at) VALUES($1,$2,$3,$4,$5,$6)',
+      [oldAudit, f.id, 'previous-actor', 'legacy.record', 'previous-target', clock]);
+    const selected = await db.saveNotice(f.id, { title: '削除するお知らせ', body: '検証用' }, mutation(f.staff, 'notice-a'));
+    const keep = await db.saveNotice(f.id, { title: '残すお知らせ', body: '検証用' }, mutation(f.staff, 'notice-b'));
+    const elsewhere = await db.saveNotice(otherStore.id, { title: '別店舗', body: '検証用' }, mutation(otherStore.staff, 'other-notice'));
+    await expect(db.deleteNotice(f.id, selected.id, mutation(f.customer, 'customer-delete'))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const receiptsBeforeMalformed = (await admin.query('SELECT count(*)::int AS count FROM tamaya.idempotency WHERE store_id=$1', [f.id])).rows[0].count;
+    for (const malformed of ['-'.repeat(36), 'a'.repeat(36), 'not-a-uuid']) {
+      await expect(db.deleteNotice(f.id, malformed, mutation(f.staff, `malformed-${malformed}`))).rejects.toMatchObject({ code: 'NOTICE_NOT_FOUND', statusCode: 404 });
+    }
+    expect((await admin.query('SELECT count(*)::int AS count FROM tamaya.idempotency WHERE store_id=$1', [f.id])).rows[0].count).toBe(receiptsBeforeMalformed);
+    expect((await db.listNotices(f.id)).some(notice => notice.id === selected.id)).toBe(true);
+    await expect(db.deleteNotice(f.id, elsewhere.id, mutation(f.staff, 'wrong-store-delete'))).rejects.toMatchObject({ code: 'NOTICE_NOT_FOUND' });
+    const request = mutation(f.staff, 'delete-selected');
+    expect(await db.deleteNotice(f.id, selected.id, request)).toEqual({ deleted: true });
+    expect(await other.deleteNotice(f.id, selected.id, request)).toEqual({ deleted: true });
+    expect((await db.listNotices(f.id)).map(notice => notice.id)).toEqual([keep.id]);
+    expect((await db.listNotices(otherStore.id)).map(notice => notice.id)).toEqual([elsewhere.id]);
+    await expect(db.deleteNotice(f.id, selected.id, mutation(f.staff, 'different-delete'))).rejects.toMatchObject({ code: 'NOTICE_NOT_FOUND' });
+    expect((await db.audit(f.id, f.owner)).map(record => record.id)).toEqual([oldAudit]);
+  });
+
   it('registers at zero, checks consent, and serializes concurrent registration', async () => {
     const f = await fixture();
     expect(f.member.stamps).toBe(0);
@@ -83,7 +157,7 @@ suite('PostgreSQL production transactions (real database, independent connection
     const result = await db.grantStamp(f.id, f.member.id, 500, mutation(f.staff, 'exact-minimum'));
     expect(result.member.stamps).toBe(1);
     expect(result.member.stampHistory[0].purchaseAmountYen).toBe(500);
-    expect((await admin.query("SELECT purchase_amount_yen FROM tamaya.audit_log WHERE store_id=$1 AND action='stamp.grant'", [f.id])).rows[0].purchase_amount_yen).toBe(500);
+    expect((await admin.query('SELECT 1 FROM tamaya.audit_log WHERE store_id=$1', [f.id])).rowCount).toBe(0);
   });
 
   it('issues a random fresh-sweet item benefit after five qualifying visits without inventing a discount value', async () => {
@@ -175,7 +249,7 @@ suite('PostgreSQL production transactions (real database, independent connection
     const used = await db.redeemCoupon(f.id, coupon.id, 500, mutation(f.staff, 'redeem-at-minimum'));
     expect(used.coupon.status).toBe('used');
     expect((await admin.query('SELECT used_purchase_amount_yen FROM tamaya.coupons WHERE id=$1', [coupon.id])).rows[0].used_purchase_amount_yen).toBe(500);
-    expect((await admin.query("SELECT purchase_amount_yen FROM tamaya.audit_log WHERE store_id=$1 AND action='coupon.redeem'", [f.id])).rows[0].purchase_amount_yen).toBe(500);
+    expect((await admin.query('SELECT 1 FROM tamaya.audit_log WHERE store_id=$1', [f.id])).rowCount).toBe(0);
   });
 
   it('fails closed until formal benefit and combination conditions are set', async () => {
@@ -256,7 +330,7 @@ suite('PostgreSQL production transactions (real database, independent connection
       expect((await reopened.listNotices(f.id))[0].title).toBe('検証・更新');
       expect((await reopened.getMe(f.id, f.customer)).member?.stamps).toBe(1);
       expect(await reopened.stats(f.id, f.owner)).toEqual({ members: 2, stampsToday: 1, redemptionsToday: 0 });
-      expect((await reopened.audit(f.id, f.owner)).some((a) => a.action === 'stamp.grant')).toBe(true);
+      expect(await reopened.audit(f.id, f.owner)).toEqual([]);
     } finally { await reopened.close(); }
   });
 
@@ -353,6 +427,11 @@ suite('PostgreSQL production transactions (real database, independent connection
       expect((await runtime.getMe(f.id, f.customer)).member?.id).toBe(f.member.id);
       expect((await runtime.grantStamp(f.id, f.member.id, 500, mutation(f.staff, 'least-privilege-grant'))).member.stamps).toBe(1);
       expect((await runtime.stats(f.id, f.owner)).stampsToday).toBe(1);
+      clock = new Date('2026-10-21T03:00:00.000Z');
+      expect(await runtime.amountlessStampReady()).toBe(true);
+      const amountless = await runtime.grantVisitStamp(f.id, f.member.id, mutation(f.staff, 'least-privilege-amountless'));
+      expect(amountless.member.stamps).toBe(2);
+      expect(amountless.member.stampHistory[0].purchaseAmountYen).toBeNull();
     } finally { await runtime.close(); }
   });
 });

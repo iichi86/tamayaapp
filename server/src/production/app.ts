@@ -140,7 +140,13 @@ export async function createProductionApp(options: ProductionAppOptions) {
     return storeId;
   }
   app.get('/health', async (_request, reply) => {
-    try { await db.getStore(options.storeId); return { status: 'ok', authMode: options.authMode ?? 'firebase' }; }
+    try {
+      await db.getStore(options.storeId);
+      return { status: 'ok', authMode: options.authMode ?? 'firebase', features: {
+        amountlessStampReady: await db.amountlessStampReady(),
+        noticeDeletion: true, embeddedMemberQr: true, operationalAudit: false,
+      } };
+    }
     catch { return reply.code(503).send({ status: 'unavailable' }); }
   });
   app.get('/', async () => ({ service: 'むさしの玉屋 会員サービス', health: '/health', privacy: '/privacy', support: '/support' }));
@@ -152,7 +158,13 @@ export async function createProductionApp(options: ProductionAppOptions) {
   });
   app.get(base, { schema: { params: paramsSchema() } }, async (request) => db.getStore(configuredStore(request)));
   app.get(`${base}/notices`, { schema: { params: paramsSchema() } }, async (request) => db.listNotices(configuredStore(request)));
-  app.get(`${base}/me`, { schema: { params: paramsSchema() } }, async (request) => db.getMe(params(request).storeId, await identity(request)));
+  app.get(`${base}/me`, { schema: { params: paramsSchema(), querystring: object({ include: { type: 'string', enum: ['member-qr'] } }, []) } }, async (request) => {
+    const account = await db.getMe(params(request).storeId, await identity(request));
+    if ((request.query as { include?: string }).include !== 'member-qr') return account;
+    return { ...account, memberPresentation: account.member
+      ? createStableMemberQr({ storeId: params(request).storeId, memberId: account.member.id }, options.qrSecret)
+      : null };
+  });
   app.post(`${base}/me/register`, {
     schema: { params: paramsSchema(), body: object({ nickname: text(20), acceptedTermsVersion: text(80), acceptedPrivacyVersion: text(80) }) },
   }, async (request) => {
@@ -187,6 +199,11 @@ export async function createProductionApp(options: ProductionAppOptions) {
     const qr = readMemberQr((request.body as { qr: string }).qr, params(request).storeId, options.qrSecret, now());
     return db.getMember(qr.storeId, qr.memberId, actor);
   });
+  app.post(`${base}/staff/scan-stamp`, { schema: { params: paramsSchema(), body: object({ qr: text(2048) }) } }, async (request) => {
+    const actor = await staff(request);
+    const qr = readMemberQr((request.body as { qr: string }).qr, params(request).storeId, options.qrSecret, now());
+    return db.grantVisitStamp(qr.storeId, qr.memberId, mutation(request, actor));
+  });
   app.get(`${base}/staff/members`, { schema: { params: paramsSchema(), querystring: object({ query: text(80) }) } }, async (request) => {
     const actor = await staff(request);
     return db.listMembers(params(request).storeId, (request.query as { query: string }).query, actor);
@@ -195,6 +212,10 @@ export async function createProductionApp(options: ProductionAppOptions) {
   app.post(`${base}/staff/members/:memberId/stamps`, { schema: { params: paramsSchema({ memberId: text(128) }), body: purchaseBody } }, async (request) => {
     const actor = await staff(request);
     return db.grantStamp(params(request).storeId, params(request).memberId!, (request.body as { purchaseAmountYen: number }).purchaseAmountYen, mutation(request, actor));
+  });
+  app.post(`${base}/staff/members/:memberId/visit-stamp`, { schema: { params: paramsSchema({ memberId: text(128) }), body: object({}) } }, async (request) => {
+    const actor = await staff(request);
+    return db.grantVisitStamp(params(request).storeId, params(request).memberId!, mutation(request, actor));
   });
   app.post(`${base}/staff/coupons/:couponId/redeem`, { schema: { params: paramsSchema({ couponId: text(128) }), body: purchaseBody } }, async (request) => {
     const actor = await staff(request);
@@ -208,6 +229,10 @@ export async function createProductionApp(options: ProductionAppOptions) {
   app.put(`${base}/staff/notices/:id`, { schema: { params: paramsSchema({ id: text(128) }), body: noticeBody } }, async (request) => {
     const actor = await staff(request);
     return db.saveNotice(params(request).storeId, { ...request.body as { title: string; body: string }, id: params(request).id! }, mutation(request, actor));
+  });
+  app.delete(`${base}/staff/notices/:id`, { schema: { params: paramsSchema({ id: text(128) }) } }, async (request) => {
+    const actor = await staff(request);
+    return db.deleteNotice(params(request).storeId, params(request).id!, mutation(request, actor));
   });
   app.get(`${base}/owner/staff`, { schema: { params: paramsSchema() } }, async (request) => db.listStaff(params(request).storeId, await staff(request, true)));
   app.put(`${base}/owner/staff/:uid`, {

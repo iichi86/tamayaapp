@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-const cameraPurpose = '会員証のQRコードを読み取るためにカメラを使用します。';
+const cameraPurpose = '店頭スタッフが会員証のQRコードを読み取り、来店スタンプを付与するためにカメラを使用します。';
 
 async function fixture(t, { staleMicrophone = false, omitMicrophoneOption = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'tamaya-camera-permissions-'));
