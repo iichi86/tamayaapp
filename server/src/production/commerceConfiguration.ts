@@ -19,7 +19,9 @@ export function commerceConfiguration(
     throw new ProductionConfigurationError('KOMOJU_APPROVED_METHODSには承認済みのcard、paypayだけを指定してください。');
   }
   const gateway = reservationsRequested ? createKomojuPaymentGateway({
-    secretKey: env.KOMOJU_SECRET_KEY?.trim(), webhookSecret: env.KOMOJU_WEBHOOK_SECRET?.trim(),
+    secretKey: env.KOMOJU_SECRET_KEY?.trim(),
+    // HMAC uses the exact secret bytes, including any intentional whitespace.
+    webhookSecret: env.KOMOJU_WEBHOOK_SECRET,
     returnOrigin: context.publicBaseUrl ?? undefined, liveApproved,
     approvedMethods: [...new Set(names)] as PaymentMethod[],
   }) : disabledPaymentGateway();
