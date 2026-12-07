@@ -8,7 +8,8 @@ const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
 export default defineConfig({
   testDir: './tests', testMatch: 'production.browser.spec.ts',
   timeout: 150_000, expect: { timeout: 15_000 }, workers: 1, fullyParallel: false,
-  reporter: [['list'], ['html', { open: 'never', outputFolder: 'playwright-report-production' }]],
+  reporter: [['list'], ['html', { open: 'never', outputFolder: 'playwright-report-production' }],
+    ...(process.env.GITHUB_ACTIONS === 'true' ? [['github'] as ['github']] : [])],
   outputDir: 'test-results/production',
   use: {
     baseURL: 'http://localhost:8090', headless: true, viewport: { width: 390, height: 900 },
