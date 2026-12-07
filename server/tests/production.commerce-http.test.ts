@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { StoreInfo } from '../../shared/contracts.js';
-import type { PickupReservation, RequestPickupReservation } from '../../shared/commerce.js';
+import type { PickupChatMessage, PickupReservation, RequestPickupReservation } from '../../shared/commerce.js';
 import { createProductionApp } from '../src/production/app.js';
 import type { CommerceRuntimeOptions } from '../src/production/commerceRoutes.js';
 import type { ProductionDatabasePort, ProductionIdentity, ProductionVerifier } from '../src/production/types.js';
@@ -14,6 +14,8 @@ const instant = '2026-12-07T03:00:00.000Z';
 const offerId = '11111111-1111-4111-8111-111111111111';
 const reservationId = '22222222-2222-4222-8222-222222222222';
 const installationId = '33333333-3333-4333-8333-333333333333';
+const messageId = '44444444-4444-4444-8444-444444444444';
+const olderMessageId = '55555555-5555-4555-8555-555555555555';
 const base = '/v1/stores/tamaya/commerce';
 const memberPath = base + '/me/reservations';
 const headers = { authorization: 'Bearer fixture-token', 'idempotency-key': 'fixture-action-001' };
@@ -28,10 +30,15 @@ const reservation: PickupReservation = {
   customerName: requestBody.customerName, customerPhone: requestBody.customerPhone, status: 'requested', version: 1,
   createdAt: instant, updatedAt: instant, customer: null,
 };
+const chatMessage: PickupChatMessage = {
+  id: messageId, reservationId, sequence: 3, senderRole: 'customer', text: '受取時間の相談です。', createdAt: instant,
+};
+const chatPath = memberPath + '/' + reservationId + '/messages';
+const staffChatPath = base + '/staff/reservations/' + reservationId + '/messages';
 const apps: FastifyInstance[] = [];
 afterEach(async () => { await Promise.all(apps.splice(0).map(app => app.close())); });
 
-async function setup(input: { runtime?: boolean; ready?: boolean; staff?: boolean; commerce?: Partial<CommerceRuntimeOptions> } = {}) {
+async function setup(input: { runtime?: boolean; ready?: boolean; chatReady?: boolean; staff?: boolean; commerce?: Partial<CommerceRuntimeOptions> } = {}) {
   const db: ProductionDatabasePort = {
     getStore: vi.fn(async () => ({ id: 'tamaya', name: 'むさしの玉屋' } as StoreInfo)),
     amountlessStampReady: vi.fn(async () => true), getMe: vi.fn(async () => ({ member: null, staff: null })),
@@ -45,12 +52,15 @@ async function setup(input: { runtime?: boolean; ready?: boolean; staff?: boolea
   type Repository = CommerceRuntimeOptions['db'];
   const commerceDb = {
     schemaReady: vi.fn<Repository['schemaReady']>(async () => input.ready !== false),
+    chatSchemaReady: vi.fn<Repository['chatSchemaReady']>(async () => input.chatReady !== false),
     listOffers: vi.fn<Repository['listOffers']>(async () => [{ ...offerBody, id: offerId, version: 1, updatedAt: instant }]),
     saveOffer: vi.fn<Repository['saveOffer']>(async () => ({ ...offerBody, id: offerId, version: 1, updatedAt: instant })),
     requestReservation: vi.fn<Repository['requestReservation']>(async () => reservation),
     listReservations: vi.fn<Repository['listReservations']>(async () => [reservation]),
     decideReservation: vi.fn<Repository['decideReservation']>(async () => ({ ...reservation, status: 'approved', version: 2 })),
     collectReservation: vi.fn<Repository['collectReservation']>(async () => ({ ...reservation, status: 'collected', version: 3 })),
+    listReservationMessages: vi.fn<Repository['listReservationMessages']>(async () => ({ messages: [chatMessage], nextCursor: null, canSend: true })),
+    sendReservationMessage: vi.fn<Repository['sendReservationMessage']>(async (_store, _id, text, _mutation, staffView = false) => ({ ...chatMessage, text, senderRole: staffView ? 'staff' : 'customer' })),
     registerPushDevice: vi.fn<Repository['registerPushDevice']>(async () => ({ registered: true })),
     unregisterPushDevice: vi.fn<Repository['unregisterPushDevice']>(async () => ({ removed: true })),
     announceTimeSale: vi.fn<Repository['announceTimeSale']>(async () => ({ id: 'sale-fixture', queued: true, recipients: 2 })),
@@ -84,7 +94,7 @@ describe('in-store pickup HTTP readiness', () => {
   it('accepts pickup without any payment gateway or push configuration', async () => {
     const { app, commerceDb } = await setup({ commerce: { pushEnabled: false } });
     const capabilities = (await app.inject({ url: base + '/capabilities' })).json();
-    expect(capabilities).toEqual({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: false, unavailableReason: null });
+    expect(capabilities).toEqual({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: false, chatEnabled: true, unavailableReason: null });
     expect(capabilities).not.toHaveProperty('paymentsReady');
     expect(capabilities).not.toHaveProperty('paymentMethods');
     const response = await app.inject({ method: 'POST', url: memberPath, headers, payload: requestBody });
@@ -99,7 +109,7 @@ describe('in-store pickup HTTP readiness', () => {
     expect((await app.inject({ url: memberPath, headers })).statusCode).toBe(503);
     const health = await app.inject({ url: '/health' });
     expect(health.statusCode).toBe(200);
-    expect(health.json().features).toMatchObject({ commerceApiVersion: 2, commerceSchemaReady: false });
+    expect(health.json().features).toMatchObject({ commerceApiVersion: 3, commerceSchemaReady: false });
     expect((await app.inject({ url: '/v1/stores/tamaya/me', headers })).statusCode).toBe(200);
     expect(db.getMe).toHaveBeenCalledWith('tamaya', actor);
     expect(commerceDb.listOffers).not.toHaveBeenCalled();
@@ -296,5 +306,177 @@ describe('commerce HTTP push readiness', () => {
     expect(response.json()).not.toHaveProperty('delivered');
     expect(response.json()).not.toHaveProperty('sent');
     expect(onQueued).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('per-reservation conversation HTTP contract', () => {
+  it('keeps pickup available while message migration is missing', async () => {
+    const { app, commerceDb, onQueued } = await setup({ chatReady: false });
+    const capabilities = (await app.inject({ url: base + '/capabilities' })).json();
+    expect(capabilities).toMatchObject({ schemaReady: true, reservationsEnabled: true, chatEnabled: false });
+    expect((await app.inject({ method: 'POST', url: memberPath, headers, payload: requestBody })).statusCode).toBe(200);
+    onQueued.mockClear();
+    for (const [method, payload] of [['GET', undefined], ['POST', { text: '連絡です。' }]] as const) {
+      const response = await app.inject({ method, url: chatPath, headers, payload });
+      expect(response.statusCode).toBe(503);
+      expect(response.json().error.code).toBe('CHAT_NOT_READY');
+    }
+    expect(commerceDb.listReservationMessages).not.toHaveBeenCalled();
+    expect(commerceDb.sendReservationMessage).not.toHaveBeenCalled();
+    expect(onQueued).not.toHaveBeenCalled();
+  });
+
+  it.each([['customer', chatPath, false], ['staff', staffChatPath, true]] as const)(
+    'loads the %s conversation with route-derived identity, role and an optional earlier-page cursor', async (_role, path, staffView) => {
+      const { app, commerceDb, onQueued } = await setup({ staff: true });
+      const first = await app.inject({ url: path, headers });
+      expect(first.statusCode).toBe(200);
+      expect(first.json()).toEqual({ messages: [chatMessage], nextCursor: null, canSend: true });
+      expect(commerceDb.listReservationMessages.mock.calls[0].slice(0, 4)).toEqual(['tamaya', reservationId, actor, staffView]);
+      expect(commerceDb.listReservationMessages.mock.calls[0][4]).toBeUndefined();
+      const older = await app.inject({ url: path + '?before=' + olderMessageId, headers });
+      expect(older.statusCode).toBe(200);
+      expect(commerceDb.listReservationMessages).toHaveBeenLastCalledWith('tamaya', reservationId, actor, staffView, olderMessageId);
+      expect(first.headers['cache-control']).toBe('no-store');
+      expect(first.headers['x-content-type-options']).toBe('nosniff');
+      expect(onQueued).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([['customer', chatPath, false], ['staff', staffChatPath, true]] as const)(
+    'sends a trimmed %s message without accepting sender-role or member claims', async (_role, path, staffView) => {
+      const { app, commerceDb, onQueued } = await setup({ staff: true });
+      const response = await app.inject({ method: 'POST', url: path, headers, payload: { text: '  受取時間の相談です。\n15時でもよいですか？  ' } });
+      expect(response.statusCode).toBe(200);
+      expect(commerceDb.sendReservationMessage).toHaveBeenCalledWith('tamaya', reservationId, '受取時間の相談です。\n15時でもよいですか？', expect.objectContaining({
+        actor, idempotencyKey: headers['idempotency-key'], fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+      }), staffView);
+      expect(response.json()).toMatchObject({ reservationId, senderRole: staffView ? 'staff' : 'customer', text: '受取時間の相談です。\n15時でもよいですか？' });
+      expect(response.json()).not.toHaveProperty('senderUid');
+      expect(response.json()).not.toHaveProperty('customerPhone');
+      expect(response.json()).not.toHaveProperty('delivered');
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(onQueued).toHaveBeenCalledExactlyOnceWith();
+    },
+  );
+
+  it.each([['GET', undefined], ['POST', { text: '相談です。' }]] as const)('requires verified member identity for %s messages', async (method, payload) => {
+    const { app, verifier, commerceDb } = await setup();
+    expect((await app.inject({ method, url: chatPath, payload })).statusCode).toBe(401);
+    vi.mocked(verifier.verify).mockResolvedValue({ ...actor, projectId: 'another-project' });
+    expect((await app.inject({ method, url: chatPath, headers, payload })).statusCode).toBe(401);
+    vi.mocked(verifier.verify).mockResolvedValue({ ...actor, emailVerified: false });
+    expect((await app.inject({ method, url: chatPath, headers, payload })).statusCode).toBe(403);
+    expect(commerceDb.listReservationMessages).not.toHaveBeenCalled();
+    expect(commerceDb.sendReservationMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([['GET', undefined], ['POST', { text: '相談です。' }]] as const)('requires live staff authority for %s staff messages', async (method, payload) => {
+    const { app, commerceDb } = await setup();
+    const response = await app.inject({ method, url: staffChatPath, headers, payload });
+    expect(response.statusCode).toBe(403);
+    expect(response.json().error.code).toBe('FORBIDDEN');
+    expect(commerceDb.listReservationMessages).not.toHaveBeenCalled();
+    expect(commerceDb.sendReservationMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {}, { text: '' }, { text: '  \n\t ' }, { text: '\0' }, { text: null }, { text: 123 }, { text: '文'.repeat(1001) },
+    { text: '相談', senderRole: 'staff' }, { text: '相談', uid: 'another-member' },
+    { text: '相談', reservationId: offerId }, { text: '相談', sequence: 99 },
+  ])('rejects invalid or spoofed message content %j', async payload => {
+    const { app, commerceDb, onQueued } = await setup({ staff: true });
+    for (const url of [chatPath, staffChatPath]) {
+      const response = await app.inject({ method: 'POST', url, headers, payload });
+      expect(response.statusCode).toBe(400);
+      expect(response.json().error.code).toBe('INVALID_REQUEST');
+    }
+    expect(commerceDb.sendReservationMessage).not.toHaveBeenCalled();
+    expect(onQueued).not.toHaveBeenCalled();
+  });
+
+  it.each(['?before=not-a-uuid', '?before=', '?before=' + olderMessageId + '&limit=500', '?senderRole=staff', '?before=' + olderMessageId + '&before=' + messageId])(
+    'rejects an invalid pagination cursor or unrecognized query %s', async query => {
+      const { app, commerceDb } = await setup({ staff: true });
+      for (const url of [chatPath, staffChatPath]) {
+        const response = await app.inject({ url: url + query, headers });
+        expect(response.statusCode).toBe(400);
+        expect(response.json().error.code).toBe('INVALID_REQUEST');
+      }
+      expect(commerceDb.listReservationMessages).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects another deployment store before reading or sending chat', async () => {
+    const { app, commerceDb, verifier } = await setup({ staff: true });
+    for (const path of [chatPath, staffChatPath]) {
+      for (const [method, payload] of [['GET', undefined], ['POST', { text: '相談です。' }]] as const) {
+        const response = await app.inject({ method, url: path.replace('/stores/tamaya/', '/stores/another-store/'), headers, payload });
+        expect(response.statusCode).toBe(404);
+        expect(response.json().error.code).toBe('STORE_NOT_FOUND');
+      }
+    }
+    expect(commerceDb.chatSchemaReady).not.toHaveBeenCalled();
+    expect(commerceDb.listReservationMessages).not.toHaveBeenCalled();
+    expect(commerceDb.sendReservationMessage).not.toHaveBeenCalled();
+    expect(verifier.verify).not.toHaveBeenCalled();
+  });
+
+  it('requires an operation key before saving a message', async () => {
+    const { app, commerceDb, onQueued } = await setup();
+    const response = await app.inject({ method: 'POST', url: chatPath, headers: { authorization: headers.authorization }, payload: { text: '相談です。' } });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error.code).toBe('IDEMPOTENCY_KEY_REQUIRED');
+    expect(commerceDb.sendReservationMessage).not.toHaveBeenCalled();
+    expect(onQueued).not.toHaveBeenCalled();
+  });
+
+  it('does not bypass a repository ownership refusal or disclose the conversation', async () => {
+    const { app, commerceDb, onQueued } = await setup();
+    commerceDb.listReservationMessages.mockRejectedValue(new DomainError('RESERVATION_NOT_FOUND', 404, '取り置きが見つかりません。'));
+    commerceDb.sendReservationMessage.mockRejectedValue(new DomainError('RESERVATION_NOT_FOUND', 404, '取り置きが見つかりません。'));
+    for (const [method, payload] of [['GET', undefined], ['POST', { text: '相談です。' }]] as const) {
+      const response = await app.inject({ method, url: chatPath, headers, payload });
+      expect(response.statusCode).toBe(404);
+      expect(response.body).not.toContain(chatMessage.text);
+      expect(response.body).not.toContain(requestBody.customerPhone);
+    }
+    expect(onQueued).not.toHaveBeenCalled();
+  });
+
+  it('preserves the repository read-only state and refuses a write to a closed conversation', async () => {
+    const { app, commerceDb, onQueued } = await setup();
+    commerceDb.listReservationMessages.mockResolvedValue({ messages: [chatMessage], nextCursor: null, canSend: false });
+    commerceDb.sendReservationMessage.mockRejectedValue(new DomainError('CHAT_CLOSED', 409, 'この取り置きへの送信は終了しています。'));
+    const read = await app.inject({ url: chatPath, headers });
+    expect(read.statusCode).toBe(200);
+    expect(read.json().canSend).toBe(false);
+    const write = await app.inject({ method: 'POST', url: chatPath, headers, payload: { text: '相談です。' } });
+    expect(write.statusCode).toBe(409);
+    expect(write.json().error.code).toBe('CHAT_CLOSED');
+    expect(onQueued).not.toHaveBeenCalled();
+  });
+
+  it('keeps accepted chat durable when waking the push worker fails', async () => {
+    const onQueued = vi.fn(async () => { throw new Error('fixture worker unavailable'); });
+    const { app, commerceDb } = await setup({ commerce: { onQueued } });
+    const response = await app.inject({ method: 'POST', url: chatPath, headers, payload: { text: '相談です。' } });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ id: messageId, text: '相談です。' });
+    expect(response.json()).not.toHaveProperty('delivered');
+    expect(commerceDb.sendReservationMessage).toHaveBeenCalledOnce();
+  });
+
+  it('does not disclose or read chat from public commerce routes', async () => {
+    const { app, commerceDb, verifier } = await setup();
+    for (const url of [base + '/offers', base + '/capabilities']) {
+      const response = await app.inject({ url });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).not.toContain(chatMessage.text);
+      expect(response.body).not.toContain(messageId);
+    }
+    expect(commerceDb.listReservationMessages).not.toHaveBeenCalled();
+    expect(commerceDb.sendReservationMessage).not.toHaveBeenCalled();
+    expect(verifier.verify).not.toHaveBeenCalled();
   });
 });

@@ -18,9 +18,9 @@ const envFile = `# Keep the complete original text.\r\nEXPO_PUBLIC_API_URL=${api
 const journalName = '.env.tamaya-update-1.1.0.json';
 const metadataPath = 'deployment/store.update-1.1.0.json';
 const healthFeatures = { amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true,
-  operationalAudit: false, commerceApiVersion: 2, commerceSchemaReady: true };
+  operationalAudit: false, commerceApiVersion: 3, commerceSchemaReady: true, commerceChatReady: true };
 const capabilities = { schemaReady: true, reservationsEnabled: false, paymentMode: 'in_store',
-  pushEnabled: false, unavailableReason: 'お取り置きは現在準備中です。' };
+  pushEnabled: false, chatEnabled: true, unavailableReason: 'お取り置きは現在準備中です。' };
 const eas = {
   build: { production: { distribution: 'store' } },
   submit: { production: { ios: { ascAppId: '6830628549', bundleIdentifier: bundle } },
@@ -224,7 +224,7 @@ test('the actual 1.1.0 app, package, submit target and metadata agree', async ()
 
 test('missing commerce protocol or migration stops before installation and build reservation', async t => {
   for (const changed of [
-    { commerceApiVersion: undefined }, { commerceApiVersion: 0 }, { commerceApiVersion: 1 }, { commerceApiVersion: 3 },
+    { commerceApiVersion: undefined }, { commerceApiVersion: 0 }, { commerceApiVersion: 1 }, { commerceApiVersion: 2 }, { commerceApiVersion: 4 },
     { commerceSchemaReady: false }, { commerceSchemaReady: undefined },
   ]) {
     const f = await fixture(t);
@@ -237,9 +237,10 @@ test('missing commerce protocol or migration stops before installation and build
   }
 });
 
-test('commerce capabilities must match the contact-enabled pickup and in-store payment contract', async t => {
+test('commerce capabilities must match contact-enabled pickup, reservation chat and in-store payment', async t => {
   for (const changed of [
     { schemaReady: false }, { pushEnabled: undefined }, { reservationsEnabled: undefined },
+    { chatEnabled: false }, { chatEnabled: undefined }, { chatEnabled: 'true' },
     { paymentMode: undefined }, { paymentMode: 'online' }, { paymentMode: 'card' },
     { paymentsReady: true }, { paymentsReady: false }, { paymentMethods: ['card'] }, { paymentMethods: [] },
     { unavailableReason: { private: 'must-not-be-accepted' } },
@@ -252,11 +253,24 @@ test('commerce capabilities must match the contact-enabled pickup and in-store p
   }
 });
 
+test('contact-ready pickup without migration 006 cannot queue the chat-enabled binary', async t => {
+  for (const value of [undefined, false, 'true']) {
+    const f = await fixture(t);
+    f.args.ports.request = async url => url === `${api}/health`
+      ? { status: 200, data: { status: 'ok', authMode: 'firebase', features: { ...healthFeatures, commerceChatReady: value } } }
+      : f.request(url);
+    await assert.rejects(publishUpdate(f.args), /006_pickup_messages\.sql/);
+    assert.deepEqual(f.commands, []);
+    await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+  }
+});
+
 test('a compatible backend can keep pickup and push disabled without requiring online payment settings', async t => {
   const f = await fixture(t);
   await publishUpdate(f.args);
   assert.match(f.logs.join('\n'), /取り置き受付：準備中、お支払い：商品受取時に店頭、プッシュ通知：無効/);
   assert.match(f.logs.join('\n'), /通知到達の確認結果ではありません/);
+  assert.match(f.logs.join('\n'), /予約チャット：対応API・DBあり/);
   assert.equal(f.commands.filter(command => command.action === 'build').length, 1);
 });
 

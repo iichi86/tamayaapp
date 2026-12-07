@@ -199,6 +199,179 @@ try {
       await page.screenshot({ path: path.join(captures, query.includes('staff') ? 'staff-320.png' : 'customer-form-320.png'), fullPage: true }); await page.close();
     }
   });
+  await check('chat remains idle while collapsed and sends plain text with customer/staff labels', async () => {
+    const page = await pageFor();
+    await page.getByRole('button', { name: 'お店とのチャット', exact: true }).waitFor();
+    assert.equal((await state(page)).calls.filter((call) => call.name === 'chatRead').length, 0);
+    await page.getByRole('button', { name: 'お店とのチャット', exact: true }).click();
+    await hasText(page, 'order-aのお客様だけの連絡'); await hasText(page, 'order-aのお店からの返答');
+    await hasText(page, 'あなた'); await hasText(page, 'お店');
+    const field = page.getByLabel('メッセージ', { exact: true });
+    const send = page.getByRole('button', { name: '送信する', exact: true });
+    assert(await send.isDisabled()); await field.fill('   '); assert(await send.isDisabled());
+    const plain = '<b>受取の相談</b>\nhttps://example.test/<script>';
+    await field.fill(plain); await send.click(); await hasText(page, plain);
+    assert.equal(await field.inputValue(), '');
+    assert.equal(await page.locator('b').count(), 0);
+    assert.equal(await page.locator('a[href^="https://example.test/"]').count(), 0);
+    const sent = (await state(page)).calls.filter((call) => call.name === 'chatSend').at(-1);
+    assert.deepEqual(sent.input, { id: 'order-a', text: plain, staffView: false });
+    await page.close();
+  });
+  await check('chat failure preserves the draft and uncertain retry plus duplicate reads show one message', async () => {
+    const page = await pageFor(); await page.getByRole('button', { name: 'お店とのチャット', exact: true }).click();
+    await hasText(page, 'order-aのお客様だけの連絡');
+    const field = page.getByLabel('メッセージ', { exact: true }); const send = page.getByRole('button', { name: '送信する', exact: true });
+    await field.fill('x'.repeat(1001)); assert.equal((await field.inputValue()).length, 1000); await hasText(page, '1000 / 1000文字');
+    await field.fill('  受取を相談したいです。  ');
+    await page.evaluate(() => window.commerceFixture.failChatSend()); await send.click();
+    await hasText(page, 'メッセージを送信できませんでした。再試行してください。');
+    assert.equal(await field.inputValue(), '  受取を相談したいです。  ');
+    await page.evaluate(() => window.commerceFixture.uncertainChatSend()); await send.click();
+    await hasText(page, '送信結果を確認できませんでした。同じ内容で再試行してください。');
+    assert.equal(await field.inputValue(), '  受取を相談したいです。  ');
+    await send.click(); await hasText(page, '受取を相談したいです。'); assert.equal(await field.inputValue(), '');
+    assert.equal(await page.getByText('受取を相談したいです。', { exact: true }).count(), 1);
+    await page.evaluate(() => window.commerceFixture.duplicateChatReads());
+    await page.getByRole('button', { name: 'チャットを更新', exact: true }).click();
+    await hasText(page, 'order-aのお店からの返答');
+    assert.equal(await page.getByText('受取を相談したいです。', { exact: true }).count(), 1);
+    const sent = (await state(page)).calls.filter((call) => call.name === 'chatSend');
+    assert.equal(sent.length, 3); assert(sent.every((call) => call.input.text === '受取を相談したいです。')); await page.close();
+  });
+  await check('chat pages older messages by cursor and merges them in chronological order without duplicates', async () => {
+    const page = await pageFor(); await page.evaluate(() => window.commerceFixture.seedChatHistory('order-a', 52));
+    await page.getByRole('button', { name: 'お店とのチャット', exact: true }).click(); await hasText(page, '履歴03'); await hasText(page, '履歴52');
+    assert.equal(await page.getByText('履歴01', { exact: true }).count(), 0);
+    await page.getByRole('button', { name: '以前のメッセージを読む', exact: true }).click(); await hasText(page, '履歴01'); await hasText(page, '履歴02');
+    const chronological = await page.getByText(/^履歴\d{2}$/).allTextContents();
+    assert.deepEqual(chronological, Array.from({ length: 52 }, (_, index) => `履歴${String(index + 1).padStart(2, '0')}`));
+    const older = (await state(page)).calls.filter((call) => call.name === 'chatRead').find((call) => call.input.before);
+    assert(older?.input.before, 'older page must carry an opaque message cursor');
+    await page.getByRole('button', { name: 'チャットを更新', exact: true }).click(); await hasText(page, '履歴01');
+    assert.equal(await page.getByText(/^履歴\d{2}$/).count(), 52); await page.close();
+  });
+  await check('closing and switching accounts discard chat drafts and stale private reads', async () => {
+    const page = await pageFor(); await page.getByRole('button', { name: 'お店とのチャット', exact: true }).click();
+    await hasText(page, 'order-aのお客様だけの連絡'); await page.getByLabel('メッセージ', { exact: true }).fill('閉じる前の下書き');
+    await page.getByRole('button', { name: 'チャットを閉じる', exact: true }).click();
+    assert.equal(await page.getByLabel('メッセージ', { exact: true }).count(), 0);
+    await page.getByRole('button', { name: 'お店とのチャット', exact: true }).click(); await hasText(page, 'order-aのお客様だけの連絡');
+    assert.equal(await page.getByLabel('メッセージ', { exact: true }).inputValue(), '');
+    await page.evaluate(() => window.commerceFixture.delayChatRead());
+    await page.getByRole('button', { name: 'チャットを更新', exact: true }).click();
+    await page.waitForFunction(() => window.commerceFixture.state().pendingChatRead);
+    await page.getByTestId('switch-account').click(); await hasText(page, 'お名前：予約者B');
+    await page.getByRole('button', { name: 'お店とのチャット', exact: true }).click(); await hasText(page, 'order-bのお客様だけの連絡');
+    await page.evaluate(() => window.commerceFixture.resolveChatRead());
+    assert(!(await page.locator('body').innerText()).includes('order-aのお客様だけの連絡'));
+    assert.equal(await page.getByLabel('メッセージ', { exact: true }).inputValue(), '');
+    await page.getByLabel('メッセージ', { exact: true }).fill('ログアウト前の下書き'); await page.getByTestId('signout').click();
+    assert.equal(await page.getByLabel('メッセージ', { exact: true }).count(), 0);
+    assert(!(await page.locator('body').innerText()).includes('order-bのお客様だけの連絡')); await page.close();
+  });
+  await check('staff chat uses staff routes and the expired message window disables sending', async () => {
+    const page = await pageFor('?view=staff'); await page.getByRole('button', { name: 'お客様とのチャット', exact: true }).first().click();
+    await hasText(page, 'order-aのお客様だけの連絡'); await hasText(page, 'お客様'); await hasText(page, 'お店');
+    await page.getByLabel('メッセージ', { exact: true }).fill('ご連絡を確認しました。');
+    await page.getByRole('button', { name: '送信する', exact: true }).click(); await hasText(page, 'ご連絡を確認しました。');
+    assert.equal((await state(page)).calls.filter((call) => call.name === 'chatSend').at(-1).input.staffView, true);
+    await page.evaluate(() => window.commerceFixture.closeChatWindow('order-a'));
+    await page.getByRole('button', { name: 'チャットを更新', exact: true }).click();
+    await hasText(page, 'この取り置きのメッセージ受付期間は終了しました。');
+    assert(await page.getByRole('button', { name: '送信する', exact: true }).isDisabled()); await page.close();
+  });
+  await check('staff permission loss from a chat read clears messages, drafts, and the parent private panel', async () => {
+    const page = await pageFor('?view=staff'); await page.getByRole('button', { name: 'お客様とのチャット', exact: true }).first().click();
+    await hasText(page, 'order-aのお客様だけの連絡'); await page.getByLabel('メッセージ', { exact: true }).fill('権限失効前の下書き');
+    await page.evaluate(() => window.commerceFixture.revokeStaff()); await page.getByRole('button', { name: 'チャットを更新', exact: true }).click();
+    await hasText(page, 'スタッフ権限がありません。');
+    const text = await page.locator('body').innerText();
+    for (const privateValue of ['order-aのお客様だけの連絡', '予約者A', '09011112222', '権限失効前の下書き']) assert(!text.includes(privateValue));
+    assert.equal(await page.getByLabel('メッセージ', { exact: true }).count(), 0);
+    assert.equal(await page.getByTestId('permission-lost').textContent(), '1'); await page.close();
+  });
+  await check('only one reservation chat opens at a time and long plain text fits 320px', async () => {
+    const page = await pageFor('?view=staff', 320); await page.getByRole('button', { name: 'お客様とのチャット', exact: true }).first().click();
+    await hasText(page, 'order-aのお客様だけの連絡'); await page.getByLabel('メッセージ', { exact: true }).fill('別予約へ残さない下書き');
+    await page.getByRole('button', { name: 'お客様とのチャット', exact: true }).click(); await hasText(page, 'order-bのお客様だけの連絡');
+    assert.equal(await page.getByLabel('メッセージ', { exact: true }).count(), 1);
+    assert.equal(await page.getByLabel('メッセージ', { exact: true }).inputValue(), '');
+    assert.equal(await page.getByText('order-aのお客様だけの連絡', { exact: true }).count(), 0);
+    const longPlain = 'https://example.test/' + 'x'.repeat(350);
+    await page.getByLabel('メッセージ', { exact: true }).fill(longPlain); await page.getByRole('button', { name: '送信する', exact: true }).click(); await hasText(page, longPlain);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({ path: path.join(captures, 'chat-staff-320.png'), fullPage: true }); await page.close();
+  });
+  await check('missing chat setup leaves pickup usable and never requests message data', async () => {
+    const page = await pageFor(); await page.evaluate(() => window.commerceFixture.disableChat());
+    await page.getByRole('button', { name: '最新状態に更新', exact: true }).click(); await hasText(page, 'お名前：予約者A');
+    const open = page.getByRole('button', { name: 'お店とのチャット', exact: true });
+    if (await open.count()) assert(await open.isDisabled());
+    assert.equal((await state(page)).calls.filter((call) => call.name === 'chatRead').length, 0);
+    await page.getByRole('button', { name: 'いちご大福を選ぶ', exact: true }).click(); await page.getByLabel('お名前（必須）', { exact: true }).waitFor(); await page.close();
+  });
+  await check('chat polls only while open and foreground; quiet failures preserve the draft without a banner', async () => {
+    const page = await pageFor(); await page.getByRole('button', { name: 'お店とのチャット', exact: true }).waitFor(); await page.clock.install();
+    await page.clock.fastForward(30_000);
+    assert.equal((await state(page)).calls.filter((call) => call.name === 'chatRead').length, 0);
+    await page.getByRole('button', { name: 'お店とのチャット', exact: true }).click(); await hasText(page, 'order-aのお客様だけの連絡');
+    await page.getByLabel('メッセージ', { exact: true }).fill('送信前の下書き');
+    let baseline = (await state(page)).calls.filter((call) => call.name === 'chatRead').length;
+    await page.evaluate(() => window.commerceFixture.failChatRead()); await page.clock.fastForward(10_001); await page.waitForTimeout(40);
+    assert((await state(page)).calls.filter((call) => call.name === 'chatRead').length > baseline);
+    assert.equal(await page.getByLabel('メッセージ', { exact: true }).inputValue(), '送信前の下書き');
+    assert.equal(await page.getByText('バックグラウンドで読めませんでした。', { exact: true }).count(), 0);
+    await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
+    await page.waitForTimeout(40); baseline = (await state(page)).calls.filter((call) => call.name === 'chatRead').length;
+    await page.clock.fastForward(30_000); await page.waitForTimeout(40);
+    assert.equal((await state(page)).calls.filter((call) => call.name === 'chatRead').length, baseline);
+    await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' }); document.dispatchEvent(new Event('visibilitychange')); });
+    await page.waitForTimeout(40); await page.clock.fastForward(10_001); await page.waitForTimeout(40);
+    assert((await state(page)).calls.filter((call) => call.name === 'chatRead').length > baseline);
+    await page.getByRole('button', { name: 'チャットを閉じる', exact: true }).click();
+    baseline = (await state(page)).calls.filter((call) => call.name === 'chatRead').length;
+    await page.clock.fastForward(30_000); await page.waitForTimeout(40);
+    assert.equal((await state(page)).calls.filter((call) => call.name === 'chatRead').length, baseline); await page.close();
+  });
+  await check('notification targets open only after a fresh owned list and stay consumed after manual close', async () => {
+    for (const [query, id] of [['', 'order-a'], ['?view=staff', 'order-b']]) {
+      const page = await pageFor(query);
+      await hasText(page, query ? 'お名前：予約者B' : 'お名前：予約者A');
+      await page.evaluate((target) => { window.commerceFixture.delayRead(); window.commerceFixture.requestChat(target); }, id);
+      await page.waitForFunction(() => window.commerceFixture.state().pendingRead);
+      assert.equal((await state(page)).calls.filter((call) => call.name === 'chatRead').length, 0);
+      assert.equal((await state(page)).requestedChatHandled, 0);
+      await page.evaluate(() => window.commerceFixture.resolveRead()); await hasText(page, `${id}のお客様だけの連絡`);
+      await page.waitForFunction(() => window.commerceFixture.state().requestedChatId === null && window.commerceFixture.state().requestedChatHandled === 1);
+      const openedReads = (await state(page)).calls.filter((call) => call.name === 'chatRead');
+      assert(openedReads.every((call) => call.input.id === id && call.input.staffView === Boolean(query)));
+      await page.getByRole('button', { name: 'チャットを閉じる', exact: true }).click();
+      const snapshot = await state(page);
+      await page.getByRole('button', { name: query ? '取り置き管理を更新' : '最新状態に更新', exact: true }).click();
+      await page.waitForFunction((completed) => window.commerceFixture.state().reservationReadsCompleted > completed, snapshot.reservationReadsCompleted);
+      assert.equal(await page.getByLabel('メッセージ', { exact: true }).count(), 0);
+      assert.equal((await state(page)).requestedChatHandled, 1);
+      assert.equal((await state(page)).calls.filter((call) => call.name === 'chatRead').length, openedReads.length); await page.close();
+    }
+  });
+  await check('foreign or unknown notification targets never fetch messages or retain an unrelated open chat', async () => {
+    for (const [query, target] of [['', 'order-b'], ['?view=staff', 'outside-store-order']]) {
+      const page = await pageFor(query); await hasText(page, 'お名前：予約者A');
+      await page.evaluate((id) => window.commerceFixture.requestChat(id), target);
+      await page.waitForFunction(() => window.commerceFixture.state().requestedChatHandled === 1 && window.commerceFixture.state().requestedChatId === null);
+      assert.equal((await state(page)).calls.filter((call) => call.name === 'chatRead').length, 0);
+      assert.equal(await page.getByLabel('メッセージ', { exact: true }).count(), 0);
+      await page.getByRole('button', { name: query ? 'お客様とのチャット' : 'お店とのチャット', exact: true }).first().click();
+      await hasText(page, 'order-aのお客様だけの連絡');
+      const count = (await state(page)).calls.filter((call) => call.name === 'chatRead').length;
+      await page.evaluate(() => window.commerceFixture.requestChat('unknown-order'));
+      await page.waitForFunction(() => window.commerceFixture.state().requestedChatHandled === 2 && window.commerceFixture.state().requestedChatId === null);
+      assert.equal(await page.getByLabel('メッセージ', { exact: true }).count(), 0);
+      assert.equal(await page.getByText('order-aのお客様だけの連絡', { exact: true }).count(), 0);
+      assert.equal((await state(page)).calls.filter((call) => call.name === 'chatRead').length, count); await page.close();
+    }
+  });
   console.log(JSON.stringify({ scenarios: count, result: 'passed', scope: 'isolated components with fake transport; no online payment or live notifications' }));
 } finally {
   await browser.close();

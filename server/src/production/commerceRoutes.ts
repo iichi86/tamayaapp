@@ -10,7 +10,8 @@ import type { ProductionIdentity, ProductionMutation } from './types.js';
 
 type Repository = Pick<PostgresCommerceDatabase,
   'schemaReady' | 'listOffers' | 'saveOffer' | 'requestReservation' | 'listReservations'
-  | 'decideReservation' | 'collectReservation' | 'registerPushDevice' | 'unregisterPushDevice' | 'announceTimeSale'>;
+  | 'decideReservation' | 'collectReservation' | 'registerPushDevice' | 'unregisterPushDevice' | 'announceTimeSale'
+  | 'chatSchemaReady' | 'listReservationMessages' | 'sendReservationMessage'>;
 export interface CommerceRuntimeOptions {
   db: Repository;
   reservationsEnabled?: boolean;
@@ -45,6 +46,7 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
     return {
       schemaReady, reservationsEnabled, paymentMode: 'in_store',
       pushEnabled: schemaReady && runtime?.pushEnabled === true,
+      chatEnabled: schemaReady && Boolean(await runtime?.db.chatSchemaReady()),
       unavailableReason: reservationsEnabled ? null : 'お取り置きは現在準備中です。',
     };
   }
@@ -56,6 +58,11 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
   async function orders(request: FastifyRequest): Promise<Repository> {
     if (!(await capabilities(request)).reservationsEnabled) unavailable();
     return runtime!.db;
+  }
+  async function chatDatabase(request: FastifyRequest): Promise<Repository> {
+    const db = await database(request);
+    if (!await db.chatSchemaReady()) throw new DomainError('CHAT_NOT_READY', 503, '取り置きのメッセージは現在準備中です。');
+    return db;
   }
   function wakePush() {
     try {
@@ -112,6 +119,23 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
     const db = await database(request), actor = await options.staff(request);
     return db.collectReservation(options.storeId, pathParams(request).id, (request.body as { expectedVersion: number }).expectedVersion, options.mutation(request, actor));
   });
+  for (const staffView of [false, true]) {
+    const path = base + (staffView ? commerceRoutes.staffReservations : commerceRoutes.myReservations) + '/:id/messages';
+    app.get(path, { schema: { params: params({ id: identifier }), querystring: object({ before: identifier }, []) } }, async request => {
+      const db = await chatDatabase(request);
+      const actor = await (staffView ? options.staff(request) : options.identity(request));
+      const before = (request.query as { before?: string }).before;
+      return db.listReservationMessages(options.storeId, pathParams(request).id, actor, staffView, before);
+    });
+    app.post(path, { schema: { params: params({ id: identifier }), body: object({ text: str(1000, 1) }) } }, async request => {
+      const text = (request.body as { text: string }).text.trim();
+      if (!text || text.includes('\0')) throw new DomainError('INVALID_REQUEST', 400, 'メッセージは1〜1000文字で入力してください。');
+      const db = await chatDatabase(request);
+      const actor = await (staffView ? options.staff(request) : options.identity(request));
+      const result = await db.sendReservationMessage(options.storeId, pathParams(request).id, text, options.mutation(request, actor), staffView);
+      wakePush(); return result;
+    });
+  }
   app.put(base + commerceRoutes.pushDevices, {
     schema: { params: params(), body: object({
       installationId: identifier, token: str(300, 8), platform: { type: 'string', enum: ['ios', 'android'] },

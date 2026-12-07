@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type {
-  DecidePickupReservation, PickupOffer, PickupReservation,
+  DecidePickupReservation, PickupOffer, PickupReservation, PickupChatMessage, PickupChatPage,
   RegisterPushDevice, RequestPickupReservation, SavePickupOffer, TimeSaleInput, TimeSaleResult,
 } from '../../../shared/commerce.js';
 import { DomainError } from '../types.js';
@@ -23,6 +23,7 @@ type ReservationRow = {
   status: PickupReservation['status']; version: number; payment_expires_at: Date | null; paid_at: Date | null;
   created_at: Date; updated_at: Date; nickname?: string | null; number?: string | null;
 };
+type ChatRow = { id: string; reservation_id: string; sequence: number; sender_role: 'customer' | 'staff'; text: string; created_at: Date };
 /** Physical-goods operations only. Card details are never stored by this API. */
 export class PostgresCommerceDatabase implements PushDeliveryStore {
   constructor(readonly pool: Pool, private readonly options: { now?: () => Date; storeId?: string } = {}) {}
@@ -34,6 +35,12 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
       + "AND EXISTS(SELECT 1 FROM tamaya.schema_migrations WHERE version=5) "
       + "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='tamaya' AND table_name='pickup_reservations' AND column_name='customer_name' AND is_nullable='NO') "
       + "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='tamaya' AND table_name='pickup_reservations' AND column_name='customer_phone' AND is_nullable='NO') AS ready");
+    return result.rows[0]?.ready === true;
+  }
+  async chatSchemaReady(): Promise<boolean> {
+    const result = await this.pool.query<{ ready: boolean }>("SELECT to_regclass('tamaya.pickup_messages') IS NOT NULL "
+      + "AND EXISTS(SELECT 1 FROM tamaya.schema_migrations WHERE version=6) "
+      + "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='tamaya' AND table_name='pickup_messages' AND column_name='sequence' AND is_nullable='NO') AS ready");
     return result.rows[0]?.ready === true;
   }
   private async tx<T>(work: (client: PoolClient, now: Date) => Promise<T>): Promise<T> {
@@ -94,7 +101,7 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
     if (!row) fail('RESERVATION_NOT_FOUND', 404, '取り置きが見つかりません。'); return row;
   }
   private async enqueue(client: PoolClient, storeId: string, eventKey: string, audience: 'member' | 'staff', category: 'booking' | 'marketing',
-    now: Date, title: string, body: string, data: Record<string, string>, memberId?: string | null): Promise<number> {
+    now: Date, title: string, body: string, data: Record<string, string>, memberId?: string | null, excludeUid?: string): Promise<number> {
     const result = await client.query<{ recipient_uid: string }>(
       'INSERT INTO tamaya.push_deliveries (id,store_id,device_id,recipient_uid,event_key,category,audience,title,body,data,next_attempt_at,created_at,updated_at) '
       + 'SELECT gen_random_uuid(),d.store_id,d.id,d.uid,$2,$3,$4,$5,$6,$7,$8,$8,$8 FROM tamaya.push_devices d JOIN tamaya.stores s ON s.id=d.store_id '
@@ -102,8 +109,8 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
       + "AND NOT EXISTS(SELECT 1 FROM tamaya.deletion_jobs j WHERE j.firebase_project_id=s.firebase_project_id AND j.uid=d.uid AND j.state='pending') "
       + "AND CASE WHEN $4='staff' THEN EXISTS(SELECT 1 FROM tamaya.staff st WHERE st.store_id=d.store_id AND st.uid=d.uid AND st.active) "
       + "ELSE EXISTS(SELECT 1 FROM tamaya.members m WHERE m.store_id=d.store_id AND m.uid=d.uid AND m.state='active' AND ($9::uuid IS NULL OR m.id=$9)) END "
-      + 'ON CONFLICT(store_id,event_key,device_id) DO NOTHING RETURNING recipient_uid',
-      [storeId, eventKey, category, audience, title, body, JSON.stringify(data), now, memberId ?? null]);
+      + 'AND ($10::text IS NULL OR d.uid<>$10) ON CONFLICT(store_id,event_key,device_id) DO NOTHING RETURNING recipient_uid',
+      [storeId, eventKey, category, audience, title, body, JSON.stringify(data), now, memberId ?? null, excludeUid ?? null]);
     return new Set(result.rows.map(row => row.recipient_uid)).size;
   }
   private async reservationNotice(client: PoolClient, storeId: string, row: ReservationRow, now: Date, staff = true, customer = true): Promise<void> {
@@ -167,7 +174,7 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
       const { member } = await this.authorize(client, storeId, actor, staffView);
       const rows = (await client.query<ReservationRow>('SELECT r.*,m.nickname,m.number FROM tamaya.pickup_reservations r '
         + 'LEFT JOIN tamaya.members m ON m.store_id=r.store_id AND m.id=r.member_id WHERE r.store_id=$1 '
-        + (staffView ? '' : 'AND r.member_id=$2 ') + 'ORDER BY r.created_at DESC,r.id LIMIT 100', staffView ? [storeId] : [storeId, member!.id])).rows;
+        + (staffView ? '' : 'AND r.member_id=$2 ') + 'ORDER BY r.updated_at DESC,r.id LIMIT 100', staffView ? [storeId] : [storeId, member!.id])).rows;
       return rows.map(row => this.reservation(row, now, staffView));
     });
   }
@@ -191,6 +198,69 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
       const result = (await client.query<ReservationRow>("UPDATE tamaya.pickup_reservations SET status='collected',collected_at=$3,version=version+1,updated_at=$3 WHERE store_id=$1 AND id=$2 RETURNING *", [storeId, id, now])).rows[0];
       result.nickname = row.nickname; result.number = row.number;
       return { result: this.reservation(result, now, true), memberId: row.member_id };
+    });
+  }
+
+  private chatMessage(row: ChatRow): PickupChatMessage {
+    return { id: row.id, reservationId: row.reservation_id, sequence: row.sequence, senderRole: row.sender_role, text: row.text, createdAt: iso(row.created_at) };
+  }
+  private async chatReservation(client: PoolClient, storeId: string, id: string, member: Member | null, staffView: boolean, lock = false): Promise<ReservationRow> {
+    const row = await this.reservationRow(client, storeId, id, lock);
+    if (!row.member_id || (!staffView && row.member_id !== member?.id)) fail('RESERVATION_NOT_FOUND', 404, '取り置きが見つかりません。');
+    const owner = await client.query("SELECT 1 FROM tamaya.members m JOIN tamaya.stores s ON s.id=m.store_id WHERE m.store_id=$1 AND m.id=$2 AND m.state='active' "
+      + "AND NOT EXISTS(SELECT 1 FROM tamaya.deletion_jobs j WHERE j.firebase_project_id=s.firebase_project_id AND j.uid=m.uid AND j.state='pending')", [storeId, row.member_id]);
+    if (!owner.rowCount) fail('RESERVATION_NOT_FOUND', 404, '取り置きが見つかりません。');
+    return row;
+  }
+  async listReservationMessages(storeId: string, id: string, actor: ProductionIdentity, staffView = false, before?: string): Promise<PickupChatPage> {
+    if (before !== undefined && !uuid.test(before)) fail('INVALID_CHAT_CURSOR', 400, 'メッセージの読込位置を確認してください。');
+    return this.tx(async (client, now) => {
+      const { member } = await this.authorize(client, storeId, actor, staffView);
+      const booking = await this.chatReservation(client, storeId, id, member, staffView);
+      if (now.getTime() >= booking.desired_pickup_at.getTime() + 90 * 86_400_000) return { messages: [], nextCursor: null, canSend: false };
+      let cursor: number | null = null;
+      if (before) {
+        const found = (await client.query<{ sequence: number }>('SELECT sequence FROM tamaya.pickup_messages WHERE store_id=$1 AND reservation_id=$2 AND id=$3', [storeId, id, before])).rows[0];
+        if (!found) fail('INVALID_CHAT_CURSOR', 400, 'メッセージの読込位置を確認してください。');
+        cursor = found.sequence;
+      }
+      const rows = (await client.query<ChatRow>('SELECT id,reservation_id,sequence,sender_role,text,created_at FROM tamaya.pickup_messages WHERE store_id=$1 AND reservation_id=$2 '
+        + 'AND ($3::integer IS NULL OR sequence<$3) ORDER BY sequence DESC LIMIT 51', [storeId, id, cursor])).rows;
+      const selected = rows.slice(0, 50);
+      return { messages: selected.slice().reverse().map(row => this.chatMessage(row)), nextCursor: rows.length > 50 ? selected[selected.length - 1].id : null, canSend: true };
+    });
+  }
+  async sendReservationMessage(storeId: string, id: string, text: string, mutation: ProductionMutation, staffView = false): Promise<PickupChatMessage> {
+    if (typeof text !== 'string' || !text.trim() || text.trim().length > 1000 || text.includes('\0')) fail('INVALID_REQUEST', 400, 'メッセージは1〜1000文字で入力してください。');
+    if (!/^[A-Za-z0-9._:-]{8,128}$/.test(mutation.idempotencyKey) || !mutation.fingerprint || mutation.fingerprint.length > 256) fail('IDEMPOTENCY_KEY_REQUIRED', 400, '操作を識別できません。');
+    return this.tx(async (client, now) => {
+      // Chat does not mutate member balances. A shared member lock also keeps
+      // staff receipt FK checks compatible while the booking lock sequences messages.
+      const { member } = await this.authorize(client, storeId, mutation.actor, staffView);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [storeId + ':' + mutation.actor.uid + ':' + mutation.idempotencyKey]);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['pickup-chat-rate:' + storeId + ':' + mutation.actor.uid]);
+      const booking = await this.chatReservation(client, storeId, id, member, staffView, true);
+      if (now.getTime() >= booking.desired_pickup_at.getTime() + 90 * 86_400_000) fail('CHAT_CLOSED', 409, 'この取り置きのメッセージ受付は終了しています。');
+      const previous = (await client.query<{ fingerprint: string; response: { kind?: string; reservationId?: string; messageId?: string } }>('SELECT fingerprint,response FROM tamaya.idempotency WHERE store_id=$1 AND actor_uid=$2 AND key=$3', [storeId, mutation.actor.uid, mutation.idempotencyKey])).rows[0];
+      if (previous) {
+        if (previous.fingerprint !== mutation.fingerprint || previous.response.kind !== 'pickup_message' || previous.response.reservationId !== id || !uuid.test(previous.response.messageId ?? '')) fail('IDEMPOTENCY_CONFLICT', 409, '前の操作と内容が異なります。画面を更新してください。');
+        const original = (await client.query<ChatRow>('SELECT id,reservation_id,sequence,sender_role,text,created_at FROM tamaya.pickup_messages WHERE store_id=$1 AND reservation_id=$2 AND id=$3', [storeId, id, previous.response.messageId])).rows[0];
+        if (!original) fail('CHAT_CLOSED', 409, 'このメッセージは現在表示できません。');
+        return this.chatMessage(original);
+      }
+      const rate = (await client.query<{ count: number }>('SELECT count(*)::integer AS count FROM tamaya.pickup_messages WHERE store_id=$1 AND sender_uid=$2 AND created_at>$3', [storeId, mutation.actor.uid, new Date(now.getTime() - 60_000)])).rows[0].count;
+      if (rate >= 30) fail('CHAT_RATE_LIMITED', 429, 'メッセージの送信が多いため、少し待ってからお試しください。');
+      const next = (await client.query<{ sequence: number }>('SELECT COALESCE(max(sequence),0)+1 AS sequence FROM tamaya.pickup_messages WHERE store_id=$1 AND reservation_id=$2', [storeId, id])).rows[0].sequence;
+      const row = (await client.query<ChatRow>('INSERT INTO tamaya.pickup_messages(id,store_id,reservation_id,sequence,sender_role,sender_uid,text,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',
+        [randomUUID(), storeId, id, next, staffView ? 'staff' : 'customer', mutation.actor.uid, text.trim(), now])).rows[0];
+      const receipt = { kind: 'pickup_message', reservationId: id, messageId: row.id };
+      await client.query('INSERT INTO tamaya.idempotency(store_id,actor_uid,key,fingerprint,member_id,response,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)',
+        [storeId, mutation.actor.uid, mutation.idempotencyKey, mutation.fingerprint, booking.member_id, JSON.stringify(receipt), now]);
+      await client.query('UPDATE tamaya.pickup_reservations SET updated_at=$3 WHERE store_id=$1 AND id=$2', [storeId, id, now]);
+      const eventId = 'message:' + row.id;
+      await this.enqueue(client, storeId, eventId, staffView ? 'member' : 'staff', 'booking', now, 'むさしの玉屋',
+        'お取り置きのメッセージが届きました。アプリでご確認ください。', { type: 'reservation', storeId, eventId, reservationId: id }, staffView ? booking.member_id : null, mutation.actor.uid);
+      return this.chatMessage(row);
     });
   }
 
@@ -258,6 +328,21 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
         + "FROM tamaya.pickup_reservations r WHERE r.id=ANY($1::uuid[]) AND i.store_id=r.store_id AND i.response->>'id'=r.id::text", [ids]);
       await client.query("UPDATE tamaya.pickup_reservations SET customer_name='',customer_phone='',note='' WHERE id=ANY($1::uuid[])", [ids]);
       return old.length;
+    });
+  }
+
+  async purgeExpiredReservationMessages(): Promise<number> {
+    if (!await this.schemaReady() || !await this.chatSchemaReady()) return 0;
+    return this.tx(async (client, now) => {
+      await client.query('SELECT id FROM tamaya.stores WHERE ($1::text IS NULL OR id=$1) ORDER BY id FOR SHARE', [this.options.storeId ?? null]);
+      const cutoff = new Date(now.getTime() - 90 * 86_400_000);
+      const old = (await client.query<{ id: string }>("SELECT r.id FROM tamaya.pickup_reservations r WHERE ($2::text IS NULL OR r.store_id=$2) AND (r.member_id IS NULL OR r.desired_pickup_at<=$1) "
+        + "AND (EXISTS(SELECT 1 FROM tamaya.pickup_messages m WHERE m.store_id=r.store_id AND m.reservation_id=r.id) OR EXISTS(SELECT 1 FROM tamaya.idempotency i WHERE i.store_id=r.store_id AND i.response->>'reservationId'=r.id::text)) FOR UPDATE OF r", [cutoff, this.options.storeId ?? null])).rows;
+      if (!old.length) return 0;
+      const ids = old.map(row => row.id);
+      await client.query("DELETE FROM tamaya.idempotency i USING tamaya.pickup_reservations r WHERE r.id=ANY($1::uuid[]) AND i.store_id=r.store_id AND i.response->>'reservationId'=r.id::text", [ids]);
+      const removed = await client.query('DELETE FROM tamaya.pickup_messages WHERE reservation_id=ANY($1::uuid[])', [ids]);
+      return removed.rowCount ?? 0;
     });
   }
 

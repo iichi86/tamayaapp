@@ -147,8 +147,9 @@ export async function createProductionApp(options: ProductionAppOptions) {
       return { status: 'ok', authMode: options.authMode ?? 'firebase', features: {
         amountlessStampReady: await db.amountlessStampReady(),
         noticeDeletion: true, embeddedMemberQr: true, operationalAudit: false,
-        commerceApiVersion: 2,
+        commerceApiVersion: 3,
         commerceSchemaReady: Boolean(options.commerce && await options.commerce.db.schemaReady()),
+        commerceChatReady: Boolean(options.commerce && await options.commerce.db.chatSchemaReady()),
       } };
     }
     catch { return reply.code(503).send({ status: 'unavailable' }); }

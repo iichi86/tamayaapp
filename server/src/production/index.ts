@@ -53,6 +53,7 @@ async function main(): Promise<void> {
           nextRetentionRun = Date.now() + 60 * 60_000;
           try {
             await commerceDb.purgeOldReservationContacts();
+            await commerceDb.purgeExpiredReservationMessages();
             const counts = await db.purgeDetachedRecords(store.id, config.projectId);
             if (Object.values(counts).some((count) => count > 0)) {
               app!.log.info({ event: 'detached_records_purged', counts }, '90日を経過した退会後の記録を削除しました。');

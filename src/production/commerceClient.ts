@@ -13,7 +13,7 @@ export function createCommerceClient(request: CommerceTransport): CommerceApi {
         // This compatibility fallback is deliberately limited to this one route/status.
         if (typeof cause !== 'object' || cause === null || !('status' in cause) || cause.status !== 404) throw cause;
         return {
-          schemaReady: false, reservationsEnabled: false, paymentMode: 'in_store', pushEnabled: false,
+          schemaReady: false, reservationsEnabled: false, paymentMode: 'in_store', pushEnabled: false, chatEnabled: false,
           unavailableReason: '取り置き・通知は準備中です。',
         };
       }
@@ -26,6 +26,8 @@ export function createCommerceClient(request: CommerceTransport): CommerceApi {
     listStaffReservations: () => request(commerceRoutes.staffReservations),
     decideReservation: (id, input) => request(`${commerceRoutes.staffReservations}/${encodeURIComponent(id)}/decision`, 'POST', input),
     collectReservation: (id, expectedVersion) => request(`${commerceRoutes.staffReservations}/${encodeURIComponent(id)}/collect`, 'POST', { expectedVersion }),
+    listReservationMessages: (id, staffView = false, before) => request(`${staffView ? commerceRoutes.staffReservations : commerceRoutes.myReservations}/${encodeURIComponent(id)}/messages${before ? `?before=${encodeURIComponent(before)}` : ''}`),
+    sendReservationMessage: (id, text, staffView = false) => request(`${staffView ? commerceRoutes.staffReservations : commerceRoutes.myReservations}/${encodeURIComponent(id)}/messages`, 'POST', { text }),
     registerPushDevice: (input) => request(commerceRoutes.pushDevices, 'PUT', input),
     unregisterPushDevice: (id) => request(`${commerceRoutes.pushDevices}/${encodeURIComponent(id)}`, 'DELETE'),
     announceTimeSale: (input) => request(commerceRoutes.timeSales, 'POST', input),

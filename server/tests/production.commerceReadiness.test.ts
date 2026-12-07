@@ -10,8 +10,9 @@ describe('commerce background work before migration 005', () => {
     expect(await db.claimPushJobs(100, 30)).toEqual([]);
     expect(await db.expirePendingReservations()).toBe(0);
     expect(await db.purgeOldReservationContacts()).toBe(0);
+    expect(await db.purgeExpiredReservationMessages()).toBe(0);
     expect(connect).not.toHaveBeenCalled();
-    expect(query).toHaveBeenCalledTimes(3);
+    expect(query).toHaveBeenCalledTimes(4);
     expect(query.mock.calls.every(call => String(call[0]).includes('to_regclass'))).toBe(true);
   });
 });

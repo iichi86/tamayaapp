@@ -142,6 +142,8 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const [commerceRefreshKey, setCommerceRefreshKey] = useState(0);
   const [staffCommerceRequested, setStaffCommerceRequested] = useState(false);
   const [pendingPushOpenUid, setPendingPushOpenUid] = useState<string | null>(null);
+  const [requestedChatReservationId, setRequestedChatReservationId] = useState<string | null>(null);
+  const onRequestedChatHandled = useCallback(() => setRequestedChatReservationId(null), []);
   const [loading, setLoading] = useState(!initialStore);
   const [storeFresh, setStoreFresh] = useState(false);
   const [storeUpdating, setStoreUpdating] = useState(true);
@@ -255,12 +257,16 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
     if (current.loading || !current.user?.emailVerified) return;
     if (target.type === 'time_sale') {
       void refresh({ quiet: true });
-      if (source === 'response') { setTab('ホーム'); setStaffMode(false); setCommerceOpen(false); }
+      if (source === 'response') { setTab('ホーム'); setStaffMode(false); setCommerceOpen(false); setRequestedChatReservationId(null); }
       return;
     }
     setCommerceRefreshKey(value => value + 1);
-    void refresh({ memberOnly: true, quiet: true });
-    if (source === 'response') setPendingPushOpenUid(current.user.uid);
+    const chatMessage = target.eventId.startsWith('message:');
+    if (!chatMessage || source === 'response') void refresh({ memberOnly: true, quiet: true });
+    if (source === 'response') {
+      setRequestedChatReservationId(chatMessage ? target.reservationId ?? null : null);
+      setPendingPushOpenUid(current.user.uid);
+    }
   }, [auth, refresh]);
   const notifications = usePushNotifications({
     auth, commerce: api.commerce, scope: notificationScope ?? '',
@@ -275,7 +281,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   }, [pendingPushOpenUid, user?.uid, accountStatus, account?.staff?.active]);
   useEffect(() => {
     setAccountRecord(null); setAccountStatus(null); setQrRecord(null); setQrFailure(null); setCouponId(null); setStaffMode(false); setMenu(false);
-    setCommerceOpen(false); setPendingPushOpenUid(null); setStaffCommerceRequested(false);
+    setCommerceOpen(false); setPendingPushOpenUid(null); setStaffCommerceRequested(false); setRequestedChatReservationId(null);
     setAccountFailure(null);
     setDeleting(false); setDeletePassword(''); setDeleteConfirmation('');
     setNickname(''); setAgreed(false); setLoading(true);
@@ -451,11 +457,11 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       </View>
       {failure && <View style={s.failure} accessibilityRole="alert"><Text style={s.warning}>{failure}</Text><Button label="再読み込み" variant="secondary" onPress={() => { void refresh(); }} /></View>}
       {store && !storeFresh && <View style={s.cacheStatus}><Muted>{storeUpdating ? '店舗情報を更新しています' : cachedStoreShown ? '前回取得した店舗情報を表示しています' : '保存済みの店舗情報を表示しています'}</Muted></View>}
-      {staffMode && account?.staff?.active && store && storeFresh ? <ProductionStaffScreen api={api} store={store} staff={account.staff} onChanged={refresh} onNoticeDeleted={(id) => setNotices((current) => current.filter((notice) => notice.id !== id))} onBack={() => { setStaffMode(false); setStaffCommerceRequested(false); }} commerceRequested={staffCommerceRequested} commerceRefreshKey={commerceRefreshKey} />
+      {staffMode && account?.staff?.active && store && storeFresh ? <ProductionStaffScreen api={api} store={store} staff={account.staff} onChanged={refresh} onNoticeDeleted={(id) => setNotices((current) => current.filter((notice) => notice.id !== id))} onBack={() => { setStaffMode(false); setStaffCommerceRequested(false); setRequestedChatReservationId(null); }} commerceRequested={staffCommerceRequested} commerceRefreshKey={commerceRefreshKey} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedChatHandled} />
           : <ScrollView key={commerceOpen ? 'commerce' : tab} style={{ flex: 1 }} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setCommerceRefreshKey(value => value + 1); void refresh(); }} tintColor={theme.green} />}>
             {commerceOpen && api.commerce ? <><CommerceCustomerScreen api={api.commerce} accountKey={user?.emailVerified ? user.uid : null} canReserve={!!member} refreshKey={commerceRefreshKey}
-              onRequireLogin={() => { setCommerceOpen(false); requireLogin(); }} onBack={() => setCommerceOpen(false)} />
+              onRequireLogin={() => { setCommerceOpen(false); requireLogin(); }} onBack={() => { setCommerceOpen(false); setRequestedChatReservationId(null); }} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedChatHandled} />
               {user?.emailVerified && member && <PushNotificationSettings controller={notifications.controller} snapshot={notifications.snapshot} />}
             </> : <>
             {tab === 'ホーム' && <>
@@ -472,7 +478,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
             </>}
           </ScrollView>}
       {!staffMode && <View style={s.tabs} accessibilityRole="tablist">{tabs.map((item, index) => <Pressable key={item} accessibilityRole="tab" accessibilityState={{ selected: item === tab }} accessibilityLabel={item}
-        onPress={() => { setCommerceOpen(false); setTab(item); }} style={[s.tab, item === tab && { backgroundColor: theme.pale }]}>
+        onPress={() => { setCommerceOpen(false); setTab(item); setRequestedChatReservationId(null); }} style={[s.tab, item === tab && { backgroundColor: theme.pale }]}>
         <WagashiTabIcon kind={tabIllustrations[index]} selected={item === tab} size={32} /><Text style={[s.tabLabel, item === tab && { color: theme.green, fontWeight: '700' }]}>{item}</Text>
       </Pressable>)}</View>}
     </View>

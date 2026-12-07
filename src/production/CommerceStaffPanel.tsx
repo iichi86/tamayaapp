@@ -4,6 +4,7 @@ import type { CommerceApi, CommerceCapabilities, PickupOffer, PickupReservation,
 import { Button, Card, Heading, Muted, Tag, styles } from '../ui';
 import { CommerceField, ReservationDetails, commerceStyles } from './CommerceUi';
 import { isCommerceAccessError, mergeReservation, positiveWholeNumber, yen } from './commercePresentation';
+import { ReservationChat } from './ReservationChat';
 
 export interface CommerceStaffPanelProps {
   api: CommerceApi;
@@ -13,6 +14,8 @@ export interface CommerceStaffPanelProps {
   refreshKey?: number;
   /** Lets the parent immediately disable its other staff tools after an access failure. */
   onPermissionLost?: (cause: unknown) => void;
+  requestedChatReservationId?: string | null;
+  onRequestedChatHandled?: () => void;
 }
 
 export function CommerceStaffPanel(props: CommerceStaffPanelProps) {
@@ -20,7 +23,7 @@ export function CommerceStaffPanel(props: CommerceStaffPanelProps) {
 }
 
 /** Kept collapsed by default so extra management reads never block the normal staff startup. */
-function StaffCommerceSession({ api, initiallyOpen = false, onChanged, refreshKey = 0, onPermissionLost }: CommerceStaffPanelProps) {
+function StaffCommerceSession({ api, accountKey, initiallyOpen = false, onChanged, refreshKey = 0, onPermissionLost, requestedChatReservationId = null, onRequestedChatHandled }: CommerceStaffPanelProps) {
   const [open, setOpen] = useState(initiallyOpen);
   const [capabilities, setCapabilities] = useState<CommerceCapabilities | null>(null);
   const [offers, setOffers] = useState<PickupOffer[]>([]);
@@ -38,6 +41,9 @@ function StaffCommerceSession({ api, initiallyOpen = false, onChanged, refreshKe
   const [blocked, setBlocked] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [openChatId, setOpenChatId] = useState<string | null>(null);
+  const requestedChat = useRef({ id: requestedChatReservationId, handled: onRequestedChatHandled });
+  requestedChat.current = { id: requestedChatReservationId, handled: onRequestedChatHandled };
   const alive = useRef(true);
   const generation = useRef(0);
   const lock = useRef(false);
@@ -54,6 +60,7 @@ function StaffCommerceSession({ api, initiallyOpen = false, onChanged, refreshKe
       generation.current++;
       setLoading(false);
       setBlocked(true); setOffers([]); setReservations([]); setEditing(null); setSalePreview(null);
+      setOpenChatId(null);
       permissionCallback.current?.(cause);
     }
   }, []);
@@ -61,21 +68,35 @@ function StaffCommerceSession({ api, initiallyOpen = false, onChanged, refreshKe
   const refresh = useCallback(async () => {
     if (lock.current) { refreshPending.current = true; return; }
     const version = ++generation.current;
+    const requestedAtStart = requestedChat.current.id;
     const isCurrent = () => alive.current && generation.current === version;
     setLoading(true); setError(null);
     try {
       const cap = await api.getCapabilities();
       if (!isCurrent()) return;
       setCapabilities(cap);
-      if (!cap.schemaReady) { setOffers([]); setReservations([]); return; }
+      if (cap.chatEnabled !== true) setOpenChatId(null);
+      if (!cap.schemaReady) { setOffers([]); setReservations([]); setOpenChatId(null); return; }
       const [products, rows] = await Promise.all([api.listStaffOffers(), api.listStaffReservations()]);
       if (!isCurrent()) return;
       setOffers(products); setReservations(rows); setBlocked(false);
+      setOpenChatId(current => current && rows.some(row => row.id === current) ? current : null);
+      if (requestedAtStart && requestedChat.current.id === requestedAtStart) {
+        setOpenChatId(cap.chatEnabled === true && rows.some(row => row.id === requestedAtStart) ? requestedAtStart : null);
+        requestedChat.current.handled?.();
+      }
     } catch (cause) { if (isCurrent()) report(cause); }
     finally { if (isCurrent()) setLoading(false); }
   }, [api, report]);
 
-  useEffect(() => { if (open) void refresh(); }, [open, refresh, refreshKey]);
+  useEffect(() => { if (requestedChatReservationId) setOpen(true); }, [requestedChatReservationId]);
+  const previousRefresh = useRef<{ run: typeof refresh; key: number; target: string | null; open: boolean } | null>(null);
+  useEffect(() => {
+    const previous = previousRefresh.current;
+    previousRefresh.current = { run: refresh, key: refreshKey, target: requestedChatReservationId, open };
+    if (open && (!previous || !previous.open || previous.run !== refresh || previous.key !== refreshKey
+      || (requestedChatReservationId && previous.target !== requestedChatReservationId))) void refresh();
+  }, [open, refresh, refreshKey, requestedChatReservationId]);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => { if (state === 'active' && open && !lock.current) void refresh(); });
     return () => subscription.remove();
@@ -150,7 +171,7 @@ function StaffCommerceSession({ api, initiallyOpen = false, onChanged, refreshKe
   return <Card style={commerceStyles.smallCard}>
     <Heading>取り置き・商品・タイムセール</Heading>
     <Button label={open ? '管理を閉じる' : '管理を開く'} variant="secondary" disabled={busy} onPress={() => {
-      if (open) { generation.current++; setLoading(false); }
+      if (open) { generation.current++; setLoading(false); setOpenChatId(null); }
       setOpen((value) => !value);
     }} />
     {open && <View style={commerceStyles.root}>
@@ -163,8 +184,13 @@ function StaffCommerceSession({ api, initiallyOpen = false, onChanged, refreshKe
         <Heading>取り置きの依頼</Heading>
         <Muted>お名前・電話番号・商品・受取希望日時を確認し、用意できる依頼を承認してください。承認すると取り置きが確定します。お支払いは受取時に店頭で受け付けます。</Muted>
         {!ordered.length && <Muted>現在、取り置きの依頼はありません。</Muted>}
+        {ordered.length > 0 && capabilities.chatEnabled !== true && <Muted>取り置きのチャットは準備中です。</Muted>}
         {ordered.map((reservation) => <View key={reservation.id} style={commerceStyles.inset}>
           <ReservationDetails reservation={reservation} staff />
+          <ReservationChat api={api} accountKey={accountKey} reservationId={reservation.id} staffView
+            enabled={capabilities.chatEnabled === true} open={openChatId === reservation.id}
+            onToggle={() => setOpenChatId(current => current === reservation.id ? null : reservation.id)}
+            refreshKey={refreshKey} onPermissionLost={report} />
           {reservation.status === 'requested' && <>
             <Button label="取り置きを承認する" disabled={!canDecide} onPress={() => { void run(() => decide(reservation, 'approve')); }} />
             <Button label="今回はお断りする" variant="secondary" disabled={!canDecide} onPress={() => { void run(() => decide(reservation, 'reject')); }} />

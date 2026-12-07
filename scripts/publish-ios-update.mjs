@@ -7,7 +7,7 @@ import { parseEnv } from 'node:util';
 
 export const UPDATE_VERSION = '1.1.0';
 export const UPDATE_METADATA_PATH = `deployment/store.update-${UPDATE_VERSION}.json`;
-export const COMMERCE_API_VERSION = 2;
+export const COMMERCE_API_VERSION = 3;
 export const PROJECT_ID = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
 export const BUNDLE_ID = 'jp.oneeight.tamaya.members';
 export const API_URL = 'https://tamayaapp.onrender.com';
@@ -86,7 +86,11 @@ export async function verifyBackend(expectedStore, request = requestJson) {
     if (health.status === 200 && health.data?.status === 'ok'
       && (health.data.features?.commerceApiVersion !== COMMERCE_API_VERSION
         || health.data.features?.commerceSchemaReady !== true)) {
-      throw fail('先にSupabaseへ004_commerce.sql、005_pickup_contacts.sqlを順に適用し、Renderへ1.1.0対応のサーバーを反映してください。名前・電話番号を登録する取り置きAPIとDBの互換性を確認するまでビルドは開始しません。');
+      throw fail('先にSupabaseへ004_commerce.sql、005_pickup_contacts.sql、006_pickup_messages.sqlを順に適用し、Renderへ1.1.0対応のサーバーを反映してください。取り置き・予約チャットのAPIとDBの互換性を確認するまでビルドは開始しません。');
+    }
+    if (health.status === 200 && health.data?.status === 'ok'
+      && health.data.features?.commerceChatReady !== true) {
+      throw fail('先にSupabaseへ006_pickup_messages.sqlを適用し、Renderへ予約チャット対応のサーバーを反映してください。チャット用DBの準備を確認するまでビルドは開始しません。');
     }
     const store = await request(`${API_URL}/v1/stores/tamaya`);
     const commerce = await request(`${API_URL}/v1/stores/tamaya/commerce/capabilities`);
@@ -109,6 +113,7 @@ export async function verifyBackend(expectedStore, request = requestJson) {
 function validCommerceCapabilities(value) {
   return object(value) && value.schemaReady === true
     && ['reservationsEnabled', 'pushEnabled'].every(key => typeof value[key] === 'boolean')
+    && value.chatEnabled === true
     && value.paymentMode === 'in_store'
     && !Object.hasOwn(value, 'paymentsReady') && !Object.hasOwn(value, 'paymentMethods')
     && (value.unavailableReason === null || typeof value.unavailableReason === 'string');
@@ -237,7 +242,7 @@ export async function publishUpdate({ root = process.cwd(), ref, inherited = pro
     if (Number.isFinite(readiness.responseMs) && readiness.responseMs >= 0) {
       log(`公開サーバーの応答確認：${(readiness.responseMs / 1000).toFixed(1)}秒（回線・サーバー起動待ちを含む）`);
     }
-    log(`取り置き受付：${readiness.commerce.reservationsEnabled ? '受付設定あり' : '準備中'}、お支払い：商品受取時に店頭、プッシュ通知：${readiness.commerce.pushEnabled ? '接続設定あり' : '無効'}。通知到達の確認結果ではありません。`);
+    log(`取り置き受付：${readiness.commerce.reservationsEnabled ? '受付設定あり' : '準備中'}、お支払い：商品受取時に店頭、プッシュ通知：${readiness.commerce.pushEnabled ? '接続設定あり' : '無効'}、予約チャット：対応API・DBあり。通知到達の確認結果ではありません。`);
     await verifyPublishedVersion(request);
     const childEnv = { ...inherited, ...publicValues, EAS_NO_VCS: '1', EAS_PROJECT_ROOT: stage.root };
     const context = { cwd: stage.root, env: childEnv };

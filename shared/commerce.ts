@@ -9,6 +9,8 @@ export interface CommerceCapabilities {
   reservationsEnabled: boolean;
   paymentMode: 'in_store';
   pushEnabled: boolean;
+  /** False until the reservation-message schema is available; pickup still works. */
+  chatEnabled: boolean;
   unavailableReason: string | null;
 }
 export interface PickupOffer {
@@ -55,6 +57,20 @@ export interface RequestPickupReservation {
   customerPhone: string;
 }
 export interface DecidePickupReservation { decision: 'approve' | 'reject'; expectedVersion: number }
+export interface PickupChatMessage {
+  id: string;
+  reservationId: string;
+  sequence: number;
+  senderRole: 'customer' | 'staff';
+  text: string;
+  createdAt: string;
+}
+export interface PickupChatPage {
+  /** Oldest first. The initial page contains the latest 50 messages. */
+  messages: PickupChatMessage[];
+  nextCursor: string | null;
+  canSend: boolean;
+}
 export interface CheckoutSession { id: string; url: string; expiresAt: string }
 export interface RegisterPushDevice {
   installationId: string;
@@ -77,6 +93,8 @@ export interface CommerceApi {
   listStaffReservations(): Promise<PickupReservation[]>;
   decideReservation(id: string, input: DecidePickupReservation): Promise<PickupReservation>;
   collectReservation(id: string, expectedVersion: number): Promise<PickupReservation>;
+  listReservationMessages(id: string, staffView?: boolean, before?: string): Promise<PickupChatPage>;
+  sendReservationMessage(id: string, text: string, staffView?: boolean): Promise<PickupChatMessage>;
   registerPushDevice(input: RegisterPushDevice): Promise<{ registered: true }>;
   unregisterPushDevice(installationId: string): Promise<{ removed: true }>;
   announceTimeSale(input: TimeSaleInput): Promise<TimeSaleResult>;

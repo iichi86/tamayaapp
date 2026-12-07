@@ -23,11 +23,13 @@ export interface PushNotificationSnapshot {
 }
 const NONE: PushPreferences = { bookingUpdates: false, marketing: false };
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
+// The server uses e.g. message:<uuid> and reservation:<uuid>:approved:2.
+const EVENT_ID = /^[A-Za-z0-9_:-]{1,128}$/;
 export function notificationTarget(raw: unknown, storeId: string): NotificationTarget | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const data = raw as Record<string, unknown>;
   if (data.storeId !== storeId || !['reservation', 'time_sale'].includes(String(data.type))
-    || typeof data.eventId !== 'string' || !ID.test(data.eventId)) return null;
+    || typeof data.eventId !== 'string' || !EVENT_ID.test(data.eventId)) return null;
   if (data.type === 'reservation' && (typeof data.reservationId !== 'string' || !ID.test(data.reservationId))) return null;
   return { type: data.type as NotificationTarget['type'], eventId: data.eventId,
     ...(data.type === 'reservation' ? { reservationId: data.reservationId as string } : {}) };

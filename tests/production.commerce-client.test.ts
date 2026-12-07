@@ -22,7 +22,7 @@ describe('commerce uses the existing authenticated, idempotent transport', () =>
     const fetcher = vi.fn(async () => json({ error: { code: 'NOT_FOUND', message: '旧サーバー' } }, 404)) as unknown as typeof fetch;
     const api = setup(fetcher).api.commerce!;
     await expect(api.getCapabilities()).resolves.toEqual({
-      schemaReady: false, reservationsEnabled: false, paymentMode: 'in_store', pushEnabled: false,
+      schemaReady: false, reservationsEnabled: false, paymentMode: 'in_store', pushEnabled: false, chatEnabled: false,
       unavailableReason: '取り置き・通知は準備中です。',
     });
     expect(fetcher).toHaveBeenCalledOnce();
@@ -92,5 +92,63 @@ describe('commerce uses the existing authenticated, idempotent transport', () =>
     ]);
     expect(calls.map(([, input]) => input?.method)).toEqual(['PUT', 'POST', 'POST', 'PUT', 'DELETE', 'POST']);
     for (const [, input] of calls) expect(input?.headers).toHaveProperty('Idempotency-Key');
+  });
+  it('keeps customer and staff message reads authenticated and encodes the only pagination parameter', async () => {
+    const fetcher = vi.fn(async () => json({ messages: [], nextCursor: null, canSend: true })) as unknown as typeof fetch;
+    const api = setup(fetcher).api.commerce!;
+    await api.listReservationMessages('reservation/a');
+    await api.listReservationMessages('reservation/a', true, 'cursor&staff=true');
+    const calls = vi.mocked(fetcher).mock.calls;
+    expect(String(calls[0][0])).toMatch(/\/commerce\/me\/reservations\/reservation%2Fa\/messages$/);
+    const staffUrl = new URL(String(calls[1][0]));
+    expect(staffUrl.pathname).toMatch(/\/commerce\/staff\/reservations\/reservation%2Fa\/messages$/);
+    expect([...staffUrl.searchParams.entries()]).toEqual([['before', 'cursor&staff=true']]);
+    for (const [, options] of calls) {
+      expect(options?.headers).toHaveProperty('Authorization', 'Bearer fixture-token');
+      expect(options?.method).toBe('GET');
+      expect(options?.body).toBeUndefined();
+    }
+  });
+  it('sends plain text only and leaves sender identity to the authenticated server', async () => {
+    const fetcher = vi.fn(async () => json({ id: 'message-a' })) as unknown as typeof fetch;
+    const api = setup(fetcher).api.commerce!;
+    const text = '受取時刻のご相談\n<b>こちらは文字です</b>';
+    await api.sendReservationMessage('reservation-a', text);
+    await api.sendReservationMessage('reservation-a', 'お待ちしております。', true);
+    const calls = vi.mocked(fetcher).mock.calls;
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ text });
+    expect(JSON.parse(String(calls[1][1]?.body))).toEqual({ text: 'お待ちしております。' });
+    expect(String(calls[0][0])).toMatch(/\/commerce\/me\/reservations\/reservation-a\/messages$/);
+    expect(String(calls[1][0])).toMatch(/\/commerce\/staff\/reservations\/reservation-a\/messages$/);
+    for (const [url, options] of calls) {
+      expect(options?.headers).toHaveProperty('Authorization', 'Bearer fixture-token');
+      expect(options?.headers).toHaveProperty('Idempotency-Key');
+      expect(options?.method).toBe('POST');
+      expect(String(url)).not.toContain('受取');
+      expect(String(options?.body)).not.toContain('senderRole');
+    }
+  });
+  it('retries an uncertain message with the same operation ID after a client restart', async () => {
+    let lost = true;
+    const keys: unknown[] = [];
+    const fetcher = vi.fn(async (_url, options) => {
+      keys.push((options?.headers as Record<string, string>)['Idempotency-Key']);
+      if (lost) { lost = false; throw new Error('response lost after saving'); }
+      return json({ id: 'saved-once', text: '15時に伺います。' });
+    }) as unknown as typeof fetch;
+    const s = setup(fetcher);
+    await expect(s.api.commerce!.sendReservationMessage('reservation-a', '15時に伺います。')).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    await createProductionApi(s.options).commerce!.sendReservationMessage('reservation-a', '15時に伺います。');
+    expect(keys).toEqual(['commerce-op-1', 'commerce-op-1']);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+  it.each(['list', 'send'])('discards a late private message %s result after the signed-in account changes', async mode => {
+    let done!: (response: Response) => void;
+    const fetcher = vi.fn(() => new Promise<Response>(resolve => { done = resolve; })) as unknown as typeof fetch;
+    const s = setup(fetcher);
+    const pending = mode === 'list' ? s.api.commerce!.listReservationMessages('reservation-a') : s.api.commerce!.sendReservationMessage('reservation-a', '私の予約への連絡');
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+    s.changeUser(); done(json(mode === 'list' ? { messages: [{ text: '旧会員だけの連絡' }], canSend: true, nextCursor: null } : { text: '旧会員だけの連絡' }));
+    await expect(pending).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
   });
 });

@@ -23,6 +23,8 @@ interface Props {
   onError?: (message: string) => void;
   commerceRequested?: boolean;
   commerceRefreshKey?: number;
+  requestedChatReservationId?: string | null;
+  onRequestedChatHandled?: () => void;
 }
 
 type Confirmation =
@@ -42,7 +44,7 @@ function dateTime(value: string): string {
 }
 
 /** Customer data and all role decisions come from authenticated server responses. */
-export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDeleted, onBack, onError, commerceRequested = false, commerceRefreshKey = 0 }: Props) {
+export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDeleted, onBack, onError, commerceRequested = false, commerceRefreshKey = 0, requestedChatReservationId, onRequestedChatHandled }: Props) {
   const [stats, setStats] = useState<StoreStats | null>(null);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<MemberSummary[]>([]);
@@ -231,7 +233,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
       ) : (
         <>
           {api.commerce && <CommerceStaffPanel key={staff.uid + ':' + String(commerceRequested)} api={api.commerce} accountKey={staff.uid}
-            initiallyOpen={commerceRequested} refreshKey={commerceRefreshKey} onChanged={onChanged} onPermissionLost={reportError} />}
+            initiallyOpen={commerceRequested} refreshKey={commerceRefreshKey} onChanged={onChanged} onPermissionLost={reportError} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedChatHandled} />}
           <View style={s.metrics}>
             {[
               ['会員数', stats?.members], ['本日の付与', stats?.stampsToday], ['本日の特典利用', stats?.redemptionsToday],

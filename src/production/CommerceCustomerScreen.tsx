@@ -5,6 +5,7 @@ import { normalizePickupName, normalizePickupPhone } from '../../shared/pickupCo
 import { Button, Card, Heading, Muted, styles } from '../ui';
 import { CommerceField, ReservationDetails, commerceStyles } from './CommerceUi';
 import { defaultPickupFields, isCommerceAccessError, mergeReservation, parsePickupDateTime, positiveWholeNumber, yen } from './commercePresentation';
+import { ReservationChat } from './ReservationChat';
 
 export interface CommerceCustomerScreenProps {
   api: CommerceApi;
@@ -15,6 +16,8 @@ export interface CommerceCustomerScreenProps {
   onBack?: () => void;
   /** Increment when a relevant push arrives while this screen is already open. */
   refreshKey?: number;
+  requestedChatReservationId?: string | null;
+  onRequestedChatHandled?: () => void;
 }
 
 /** Content component: its parent supplies the screen/sheet and scrolling. */
@@ -22,7 +25,7 @@ export function CommerceCustomerScreen(props: CommerceCustomerScreenProps) {
   return <CommerceCustomerSession key={`${props.accountKey ?? 'public'}:${props.canReserve ? 'member' : 'visitor'}`} {...props} />;
 }
 
-function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, onBack, refreshKey = 0 }: CommerceCustomerScreenProps) {
+function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, onBack, refreshKey = 0, requestedChatReservationId = null, onRequestedChatHandled }: CommerceCustomerScreenProps) {
   const [capabilities, setCapabilities] = useState<CommerceCapabilities | null>(null);
   const [offers, setOffers] = useState<PickupOffer[]>([]);
   const [privateRows, setPrivateRows] = useState<{ key: string | null; rows: PickupReservation[] }>({ key: null, rows: [] });
@@ -40,6 +43,9 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [openChatId, setOpenChatId] = useState<string | null>(null);
+  const requestedChat = useRef({ id: requestedChatReservationId, handled: onRequestedChatHandled });
+  requestedChat.current = { id: requestedChatReservationId, handled: onRequestedChatHandled };
   const alive = useRef(true);
   const generation = useRef(0);
   const lock = useRef(false);
@@ -60,6 +66,7 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
     setError(cause instanceof Error ? cause.message : '取り置きの情報を確認できませんでした。もう一度更新してください。');
     if (isCommerceAccessError(cause)) {
       setPrivateRows({ key: null, rows: [] });
+      setOpenChatId(null);
       clearSelection();
     }
   }, [clearSelection]);
@@ -68,6 +75,7 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
     if (lock.current) { refreshPending.current = true; return; }
     const version = ++generation.current;
     const scopeAtStart = scope;
+    const requestedAtStart = requestedChat.current.id;
     const isCurrent = () => alive.current && generation.current === version && currentScope.current === scopeAtStart;
     setLoading(true);
     setError(null);
@@ -75,7 +83,8 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
       const cap = await api.getCapabilities();
       if (!isCurrent()) return;
       setCapabilities(cap);
-      if (!cap.schemaReady) { setOffers([]); setPrivateRows({ key: accountKey, rows: [] }); return; }
+      if (cap.chatEnabled !== true) setOpenChatId(null);
+      if (!cap.schemaReady) { setOffers([]); setPrivateRows({ key: accountKey, rows: [] }); setOpenChatId(null); return; }
       const reads: Promise<void>[] = [api.listOffers().then((value) => {
         if (!isCurrent()) return;
         const publicOffers = value.filter((offer) => offer.published);
@@ -90,6 +99,11 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
       if (canReserve && accountKey) reads.push(api.listMyReservations().then((value) => {
         if (!isCurrent()) return;
         setPrivateRows({ key: accountKey, rows: value });
+        setOpenChatId(current => current && value.some(row => row.id === current) ? current : null);
+        if (requestedAtStart && requestedChat.current.id === requestedAtStart) {
+          setOpenChatId(cap.chatEnabled === true && value.some(row => row.id === requestedAtStart) ? requestedAtStart : null);
+          requestedChat.current.handled?.();
+        }
       }));
       const outcomes = await Promise.allSettled(reads);
       if (!isCurrent()) return;
@@ -99,9 +113,14 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
     finally { if (isCurrent()) setLoading(false); }
   }, [api, accountKey, canReserve, scope, report, clearSelection]);
 
+  const previousRefresh = useRef<{ run: typeof refresh; key: number; target: string | null } | null>(null);
   useEffect(() => {
-    void refresh();
-  }, [refresh, refreshKey]);
+    const previous = previousRefresh.current;
+    previousRefresh.current = { run: refresh, key: refreshKey, target: requestedChatReservationId };
+    // Consuming a notification target must not perform another read or reopen a closed thread.
+    if (!previous || previous.run !== refresh || previous.key !== refreshKey
+      || (requestedChatReservationId && previous.target !== requestedChatReservationId)) void refresh();
+  }, [refresh, refreshKey, requestedChatReservationId]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => { if (state === 'active' && !lock.current) void refresh(); });
@@ -184,8 +203,13 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
     {!canReserve && <Card style={commerceStyles.smallCard}><Muted>取り置きの依頼と履歴の確認には、会員登録・ログインが必要です。</Muted>{onRequireLogin && <Button label="会員ログインへ" variant="secondary" onPress={onRequireLogin} />}</Card>}
     {canReserve && <><Heading>あなたの取り置き</Heading>
       {!rows.length && !loading && !error && <Muted>現在、取り置きの依頼はありません。</Muted>}
+      {rows.length > 0 && capabilities && capabilities.chatEnabled !== true && <Muted>取り置きのチャットは準備中です。</Muted>}
       {rows.map((reservation) => <Card key={reservation.id} style={commerceStyles.smallCard}>
         <ReservationDetails reservation={reservation} />
+        {accountKey && <ReservationChat api={api} accountKey={accountKey} reservationId={reservation.id}
+          enabled={capabilities?.chatEnabled === true} open={openChatId === reservation.id}
+          onToggle={() => setOpenChatId(current => current === reservation.id ? null : reservation.id)}
+          refreshKey={refreshKey} onPermissionLost={report} />}
       </Card>)}
     </>}
   </View>;

@@ -40,7 +40,7 @@ function fixture(options: { supported?: boolean; permission?: NotificationPermis
     takeLastResponse: vi.fn(async () => null),
   } satisfies PushNotificationPort;
   const commerce = {
-    getCapabilities: vi.fn(async (): Promise<CommerceCapabilities> => ({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: true, unavailableReason: null })),
+    getCapabilities: vi.fn(async (): Promise<CommerceCapabilities> => ({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: true, chatEnabled: true, unavailableReason: null })),
     registerPushDevice: vi.fn(async () => ({ registered: true as const })),
     unregisterPushDevice: vi.fn(async () => ({ removed: true as const })),
   };
@@ -72,6 +72,21 @@ describe('push notification data and consent', () => {
     expect(notificationTarget({ type: 'url', storeId: 'tamaya', eventId: '1', url: 'https://other.example.invalid' }, 'tamaya')).toBeNull();
     expect(notificationTarget({ type: 'reservation', storeId: 'tamaya', eventId: 'event-1', reservationId: 'reservation-1', nickname: 'not-trusted' }, 'tamaya'))
       .toEqual({ type: 'reservation', eventId: 'event-1', reservationId: 'reservation-1' });
+  });
+  it('routes a chat notification by reservation ID under booking consent without forwarding message contents', () => {
+    const target = notificationTarget({ type: 'reservation', storeId: 'tamaya', eventId: 'message:message-1',
+      reservationId: 'reservation-1', text: 'private message body', customerPhone: '09012345678' }, 'tamaya');
+    expect(target).toEqual({ type: 'reservation', eventId: 'message:message-1', reservationId: 'reservation-1' });
+    expect(allowsNotification(target!, { bookingUpdates: true, marketing: false })).toBe(true);
+    expect(allowsNotification(target!, { bookingUpdates: false, marketing: true })).toBe(false);
+  });
+  it('accepts the server reservation-status event format while rejecting unsafe IDs and URL-like targets', () => {
+    const payload = { type: 'reservation', storeId: 'tamaya', eventId: 'reservation:3d593670-e4fb-4dc0-b83f-6086030a8107:approved:2', reservationId: '3d593670-e4fb-4dc0-b83f-6086030a8107' };
+    expect(notificationTarget(payload, 'tamaya')).toMatchObject({ eventId: payload.eventId, reservationId: payload.reservationId });
+    for (const eventId of ['message:<script>', 'message:../private', 'message:\nprivate', 'a'.repeat(129)]) {
+      expect(notificationTarget({ ...payload, eventId }, 'tamaya')).toBeNull();
+    }
+    expect(notificationTarget({ ...payload, reservationId: 'message:other-reservation' }, 'tamaya')).toBeNull();
   });
 });
 describe('notification preference lifecycle', () => {
@@ -181,7 +196,7 @@ describe('notification preference lifecycle', () => {
   });
   it('keeps setup unavailable rather than prompting or claiming a configured delivery', async () => {
     const f = fixture();
-    f.commerce.getCapabilities.mockResolvedValue({ schemaReady: true, reservationsEnabled: false, paymentMode: 'in_store', pushEnabled: false, unavailableReason: 'preparing' });
+    f.commerce.getCapabilities.mockResolvedValue({ schemaReady: true, reservationsEnabled: false, paymentMode: 'in_store', pushEnabled: false, chatEnabled: false, unavailableReason: 'preparing' });
     await f.controller.synchronize(); await f.controller.updatePreferences({ bookingUpdates: true, marketing: false });
     expect(f.port.requestPermission).not.toHaveBeenCalled();
     expect(f.controller.getSnapshot()).toMatchObject({ registered: false, error: '通知の配信準備中です。設定が完了すると利用できます。' });

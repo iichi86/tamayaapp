@@ -21,6 +21,7 @@ export function PushNotificationSettings({ controller, snapshot }: {
     {!snapshot.supported ? <Muted>プッシュ通知はiPhone・Androidアプリで利用できます。</Muted> : <>
       <Muted>受け取る通知を選べます。タイムセールのお知らせは、ご希望の方にだけお届けします。</Muted>
       {toggle('bookingUpdates', 'お取り置きの連絡を受け取る')}
+      <Muted>取り置きへの返答や、新しいチャットメッセージをお知らせします。</Muted>
       {toggle('marketing', 'タイムセールのお知らせを受け取る')}
       {snapshot.registered && <Muted>この端末の通知設定を保存しました。</Muted>}
       {snapshot.error && <Text accessibilityRole="alert" style={styles.error}>{snapshot.error}</Text>}
