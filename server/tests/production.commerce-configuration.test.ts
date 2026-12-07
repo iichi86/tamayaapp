@@ -24,7 +24,7 @@ describe('commerce runtime configuration', () => {
   it('preserves the exact webhook signing secret through runtime configuration', async () => {
     const secret = '  fixture-webhook-signing-secret  ';
     const config = commerceConfiguration({
-      RESERVATIONS_ENABLED: '1', KOMOJU_LIVE_APPROVED: '1', KOMOJU_SECRET_KEY: 'fixture-merchant-key',
+      RESERVATIONS_ENABLED: '1', PAYMENT_PROVIDER: 'komoju', KOMOJU_LIVE_APPROVED: '1', KOMOJU_SECRET_KEY: 'fixture-merchant-key',
       KOMOJU_WEBHOOK_SECRET: secret, KOMOJU_APPROVED_METHODS: 'card',
     }, context);
     expect(config.gateway.ready).toBe(true);
@@ -36,12 +36,29 @@ describe('commerce runtime configuration', () => {
     await expect(config.gateway.verifyWebhook(raw, { 'x-komoju-signature': altered })).rejects.toMatchObject({ code: 'PAYMENT_SIGNATURE_INVALID' });
   });
   it('does not convert test merchant keys or missing method approval to live payments', () => {
-    const base = { RESERVATIONS_ENABLED: '1', KOMOJU_LIVE_APPROVED: '1', KOMOJU_SECRET_KEY: 'sk_test_fixture', KOMOJU_WEBHOOK_SECRET: 'fixture-secret', KOMOJU_APPROVED_METHODS: 'card,paypay' };
+    const base = { RESERVATIONS_ENABLED: '1', PAYMENT_PROVIDER: 'komoju', KOMOJU_LIVE_APPROVED: '1', KOMOJU_SECRET_KEY: 'sk_test_fixture', KOMOJU_WEBHOOK_SECRET: 'fixture-secret', KOMOJU_APPROVED_METHODS: 'card,paypay' };
     expect(commerceConfiguration(base, context).gateway.ready).toBe(false);
     expect(commerceConfiguration({ ...base, KOMOJU_SECRET_KEY: 'sk_live_fixture', KOMOJU_APPROVED_METHODS: '' }, context).gateway.ready).toBe(false);
   });
   it('rejects ambiguous flags and unsupported payment methods without exposing their values', () => {
     expect(() => commerceConfiguration({ PUSH_ENABLED: 'secret-typo' }, context)).toThrow('PUSH_ENABLEDは0か1');
-    expect(() => commerceConfiguration({ KOMOJU_APPROVED_METHODS: 'private-value' }, context)).toThrow('承認済み');
+    expect(() => commerceConfiguration({ RESERVATIONS_ENABLED: '1', PAYMENT_PROVIDER: 'komoju', KOMOJU_APPROVED_METHODS: 'private-value' }, context)).toThrow('承認済み');
+    expect(() => commerceConfiguration({ PAYMENT_PROVIDER: 'private-value' }, context)).toThrow('PAYMENT_PROVIDER');
+  });
+  it.each([undefined, 'disabled', 'airpay'])('does not select a candidate merchant when the requested provider is %s', provider => {
+    const config = commerceConfiguration({
+      RESERVATIONS_ENABLED: '1', PAYMENT_PROVIDER: provider,
+      KOMOJU_LIVE_APPROVED: '1', KOMOJU_SECRET_KEY: 'fixture-merchant-key',
+      KOMOJU_WEBHOOK_SECRET: 'fixture-webhook-signing-secret', KOMOJU_APPROVED_METHODS: 'card,paypay',
+    }, context);
+    expect(config.gateway.ready).toBe(false);
+    expect(config.gateway.provider).toBe('disabled');
+    expect(config.reservationsEnabled).toBe(false);
+  });
+  it('keeps legacy operations and independent push configuration available with Airpay selected but unconnected', () => {
+    const config = commerceConfiguration({ PAYMENT_PROVIDER: 'airpay', RESERVATIONS_ENABLED: '1',
+      PUSH_ENABLED: '1', EXPO_PUSH_ACCESS_TOKEN: 'fixture-token', KOMOJU_APPROVED_METHODS: 'unused-other-provider-setting' }, context);
+    expect(config.reservationsEnabled).toBe(false);
+    expect(config.pushEnabled).toBe(true);
   });
 });
