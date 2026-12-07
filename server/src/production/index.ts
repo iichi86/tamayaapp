@@ -4,6 +4,9 @@ import { createFirebaseIdentityProvider } from './auth.js';
 import { loadProductionEnvironment, loadStoreConfiguration, productionConfig, ProductionConfigurationError } from './config.js';
 import { PostgresDatabase } from './database.js';
 import { startListeningWithMaintenance, type MaintenanceWorker } from './maintenanceWorker.js';
+import { PostgresCommerceDatabase } from './commerceDatabase.js';
+import { commerceConfiguration } from './commerceConfiguration.js';
+import { createExpoPushDispatcher, startPushWorker } from './pushDispatcher.js';
 
 async function main(): Promise<void> {
   loadProductionEnvironment();
@@ -15,8 +18,11 @@ async function main(): Promise<void> {
     statement_timeout: 15_000, query_timeout: 20_000, application_name: 'tamaya-management-api',
   });
   const db = new PostgresDatabase(pool);
+  const commerceDb = new PostgresCommerceDatabase(pool, { storeId: store.id });
+  const commerceConfig = commerceConfiguration(process.env, config);
   let app: Awaited<ReturnType<typeof createProductionApp>> | undefined;
   let worker: MaintenanceWorker | undefined;
+  let pushWorker: ReturnType<typeof startPushWorker> | undefined;
   try {
     await db.upsertStore(store, config.projectId);
     const verifier = createFirebaseIdentityProvider({ projectId: config.projectId, mode: config.authMode, emulatorHost: config.emulatorHost });
@@ -24,6 +30,11 @@ async function main(): Promise<void> {
       db, verifier, projectId: config.projectId, storeId: store.id, qrSecret: config.qrSecret,
       allowedOrigins: config.allowedOrigins, localOnly: config.environment === 'local',
       authMode: config.authMode, logger: true, trustProxyHops: config.trustProxyHops,
+      commerce: {
+        db: commerceDb, gateway: commerceConfig.gateway,
+        reservationsEnabled: commerceConfig.reservationsEnabled, pushEnabled: commerceConfig.pushEnabled,
+        returnOrigin: commerceConfig.returnOrigin, onQueued: () => pushWorker?.wake(),
+      },
     });
     let processing = false;
     let nextRetentionRun = 0;
@@ -35,6 +46,9 @@ async function main(): Promise<void> {
           const result = await processDeletionJobs(db, verifier, config.projectId);
           if (result.failed) app!.log.warn({ event: 'account_deletion_retry', count: result.failed }, '未完了の退会処理を次回再試行します。');
         } catch { app!.log.warn({ event: 'account_deletion_worker_failed' }, '退会処理の再試行を次回実行します。'); }
+        try {
+          if (await commerceDb.expireUnpaidReservations()) pushWorker?.wake();
+        } catch { app!.log.warn({ event: 'reservation_expiry_failed' }, '取り置きの期限確認を次回再試行します。'); }
         if (Date.now() >= nextRetentionRun) {
           nextRetentionRun = Date.now() + 60 * 60_000;
           try {
@@ -55,6 +69,11 @@ async function main(): Promise<void> {
       { onError: () => app!.log.warn({ event: 'maintenance_worker_failed' }, '定期処理を次回再試行します。') },
     );
     worker = listening.worker;
+    if (commerceConfig.pushEnabled) {
+      pushWorker = startPushWorker(createExpoPushDispatcher({
+        store: commerceDb, enabled: true, accessToken: commerceConfig.accessToken,
+      }), { onError: () => app!.log.warn({ event: 'push_worker_failed' }, '通知は送信待ちとして保持し、次回再試行します。') });
+    }
     const address = listening.address;
     console.log(`玉屋 会員サービスAPI: ${address}`);
     console.log(config.authMode === 'emulator' ? 'ローカル検証用です。認証・会員データは本番に引き継ぎません。' : 'Firebase認証・共有PostgreSQLを使用しています。');
@@ -65,9 +84,11 @@ async function main(): Promise<void> {
       if (closing) return;
       closing = true;
       const maintenanceStopped = worker?.stop();
+      const pushStopped = pushWorker?.stop();
       try { await app!.close(); }
       finally {
         await maintenanceStopped;
+        await pushStopped;
         await db.close();
       }
     };
@@ -81,9 +102,11 @@ async function main(): Promise<void> {
     process.once('SIGTERM', onShutdown);
   } catch (error) {
     const maintenanceStopped = worker?.stop();
+    const pushStopped = pushWorker?.stop();
     try { if (app) await app.close(); }
     finally {
       await maintenanceStopped;
+      await pushStopped;
       await db.close();
     }
     throw error;

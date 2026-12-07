@@ -1,0 +1,92 @@
+/** Physical goods only. Prices are integer JPY and are always computed by the server. */
+export type PaymentMethod = 'card' | 'paypay';
+export type ReservationStatus = 'requested' | 'awaiting_payment' | 'paid' | 'rejected'
+  | 'cancelled' | 'expired' | 'collected' | 'refund_required' | 'refunded';
+
+export interface CommerceCapabilities {
+  schemaReady: boolean;
+  reservationsEnabled: boolean;
+  paymentsReady: boolean;
+  pushEnabled: boolean;
+  paymentMethods: PaymentMethod[];
+  unavailableReason: string | null;
+}
+export interface PickupOffer {
+  id: string;
+  name: string;
+  description: string;
+  priceYen: number;
+  published: boolean;
+  version: number;
+  updatedAt: string;
+}
+export interface SavePickupOffer {
+  id?: string;
+  expectedVersion?: number;
+  name: string;
+  description: string;
+  priceYen: number;
+  published: boolean;
+}
+export interface PickupReservation {
+  id: string;
+  offerId: string;
+  productName: string;
+  unitPriceYen: number;
+  quantity: number;
+  totalAmountYen: number;
+  desiredPickupAt: string;
+  note: string;
+  status: ReservationStatus;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  paymentExpiresAt: string | null;
+  paidAt: string | null;
+  customer: { nickname: string; number: string } | null;
+}
+export interface RequestPickupReservation {
+  offerId: string;
+  expectedOfferVersion: number;
+  quantity: number;
+  desiredPickupAt: string;
+  note: string;
+}
+export interface DecidePickupReservation { decision: 'approve' | 'reject'; expectedVersion: number }
+export interface CheckoutSession { id: string; url: string; expiresAt: string }
+export interface RegisterPushDevice {
+  installationId: string;
+  token: string;
+  platform: 'ios' | 'android';
+  bookingUpdates: boolean;
+  marketing: boolean;
+}
+export interface TimeSaleInput { title: string; body: string }
+export interface TimeSaleResult { id: string; queued: boolean; recipients: number }
+
+/** All methods share the normal authenticated and idempotent production API transport. */
+export interface CommerceApi {
+  getCapabilities(): Promise<CommerceCapabilities>;
+  listOffers(): Promise<PickupOffer[]>;
+  listMyReservations(): Promise<PickupReservation[]>;
+  requestReservation(input: RequestPickupReservation): Promise<PickupReservation>;
+  checkout(id: string, method: PaymentMethod): Promise<CheckoutSession>;
+  listStaffOffers(): Promise<PickupOffer[]>;
+  saveOffer(input: SavePickupOffer): Promise<PickupOffer>;
+  listStaffReservations(): Promise<PickupReservation[]>;
+  decideReservation(id: string, input: DecidePickupReservation): Promise<PickupReservation>;
+  collectReservation(id: string, expectedVersion: number): Promise<PickupReservation>;
+  registerPushDevice(input: RegisterPushDevice): Promise<{ registered: true }>;
+  unregisterPushDevice(installationId: string): Promise<{ removed: true }>;
+  announceTimeSale(input: TimeSaleInput): Promise<TimeSaleResult>;
+}
+
+export const commerceRoutes = {
+  capabilities: '/commerce/capabilities',
+  offers: '/commerce/offers',
+  myReservations: '/commerce/me/reservations',
+  staffOffers: '/commerce/staff/offers',
+  staffReservations: '/commerce/staff/reservations',
+  pushDevices: '/commerce/me/push-devices',
+  timeSales: '/commerce/staff/time-sales',
+} as const;

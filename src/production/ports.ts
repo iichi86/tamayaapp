@@ -3,6 +3,7 @@ import type {
   MemberSummary, ServerMember, ServerNotice, StaffAccount, StaffRole, StampResult,
   StoreInfo, StoreStats,
 } from '../../shared/contracts';
+import type { CommerceApi } from '../../shared/commerce';
 
 export interface AuthUser { uid: string; email: string | null; emailVerified: boolean }
 export interface AuthSnapshot { loading: boolean; user: AuthUser | null }
@@ -19,6 +20,8 @@ export interface AuthPort {
   getIdToken(forceRefresh?: boolean): Promise<string | null>;
 }
 export interface ProductionApi {
+  /** Absent on legacy/local adapters; the production HTTP client supplies it. */
+  commerce?: CommerceApi;
   store(): Promise<StoreInfo>;
   notices(): Promise<ServerNotice[]>;
   me(): Promise<AccountSnapshot>;

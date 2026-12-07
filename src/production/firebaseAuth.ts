@@ -6,6 +6,7 @@ import {
   signInWithEmailAndPassword, signOut,
 } from 'firebase/auth';
 import { authPersistence } from './firebasePersistence';
+import { meetsPasswordMinimum, PASSWORD_REQUIREMENT_TEXT } from './passwordPolicy';
 import type { ClientConfiguration } from './config';
 import type { AuthPort, AuthSnapshot } from './ports';
 
@@ -13,7 +14,7 @@ function friendly(error: unknown): Error {
   const code = (error as { code?: string })?.code;
   const message = code === 'auth/invalid-email' ? 'メールアドレスを確認してください。'
     : code === 'auth/email-already-in-use' ? 'このメールアドレスでは登録できません。ログインまたはパスワードの再設定をお試しください。'
-    : code === 'auth/weak-password' || code === 'auth/password-does-not-meet-requirements' ? 'パスワードは12文字以上で、推測されにくいものを設定してください。'
+    : code === 'auth/weak-password' || code === 'auth/password-does-not-meet-requirements' ? PASSWORD_REQUIREMENT_TEXT
     : code === 'auth/too-many-requests' ? '操作が続いたため一時的に制限されています。少し時間をおいてください。'
     : code === 'auth/network-request-failed' ? '通信できません。インターネット接続を確認してください。'
     : code === 'auth/requires-recent-login' ? '安全のため、もう一度ログインしてください。'
@@ -40,7 +41,7 @@ export function createFirebaseAuth(config: ClientConfiguration): AuthPort {
     getSnapshot: () => snapshot,
     signIn: (email, password) => attempt(async () => { await signInWithEmailAndPassword(auth, email.trim(), password); await reload(auth.currentUser!); publish(); }),
     signUp: (email, password) => attempt(async () => {
-      if (password.length < 12) throw { code: 'auth/weak-password' };
+      if (!meetsPasswordMinimum(password)) throw { code: 'auth/weak-password' };
       await createUserWithEmailAndPassword(auth, email.trim(), password);
       publish();
     }),

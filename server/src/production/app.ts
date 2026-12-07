@@ -4,6 +4,7 @@ import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import { DomainError } from '../types.js';
 import { createMemberQr, createStableMemberQr, readMemberQr } from '../qr.js';
+import { registerCommerceRoutes, type CommerceRuntimeOptions } from './commerceRoutes.js';
 import type { StaffRole } from '../../../shared/contracts.js';
 import type {
   ProductionDatabasePort, ProductionIdentity, ProductionMutation, ProductionVerifier,
@@ -13,6 +14,7 @@ export interface ProductionAppOptions {
   db: ProductionDatabasePort; verifier: ProductionVerifier; projectId: string;
   storeId: string; qrSecret: string; allowedOrigins?: string[]; localOnly?: boolean;
   authMode?: 'firebase' | 'emulator'; now?: () => Date; logger?: boolean; trustProxyHops?: number;
+  commerce?: CommerceRuntimeOptions;
 }
 const base = '/v1/stores/:storeId';
 type Params = { storeId: string; memberId?: string; couponId?: string; id?: string; uid?: string };
@@ -145,6 +147,8 @@ export async function createProductionApp(options: ProductionAppOptions) {
       return { status: 'ok', authMode: options.authMode ?? 'firebase', features: {
         amountlessStampReady: await db.amountlessStampReady(),
         noticeDeletion: true, embeddedMemberQr: true, operationalAudit: false,
+        commerceApiVersion: 1,
+        commerceSchemaReady: Boolean(options.commerce && await options.commerce.db.schemaReady()),
       } };
     }
     catch { return reply.code(503).send({ status: 'unavailable' }); }
@@ -244,5 +248,6 @@ export async function createProductionApp(options: ProductionAppOptions) {
     return db.setStaff(params(request).storeId, params(request).uid!, body.role, body.active, mutation(request, actor));
   });
   app.get(`${base}/owner/audit`, { schema: { params: paramsSchema() } }, async (request) => db.audit(params(request).storeId, await staff(request, true)));
+  await registerCommerceRoutes(app, { runtime: options.commerce, storeId: options.storeId, configuredStore, identity, staff, mutation });
   return app;
 }

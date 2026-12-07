@@ -3,43 +3,60 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
-import { buildArguments, compareVersions, publicEnvironment, publishUpdate, verifyBackend, verifyPublishedVersion } from '../scripts/publish-ios-update.mjs';
+import { fileURLToPath } from 'node:url';
+import { buildArguments, compareVersions, publicEnvironment, publishUpdate, verifyBackend, verifyPublishedVersion, verifyStagedRelease } from '../scripts/publish-ios-update.mjs';
 
 const ref = 'a'.repeat(40);
 const project = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
 const bundle = 'jp.oneeight.tamaya.members';
 const buildId = '11111111-2222-4333-8444-555555555555';
 const api = 'https://tamayaapp.onrender.com';
-const app = { expo: { owner: 'oneight', slug: 'tamaya-members-demo', extra: { eas: { projectId: project } }, ios: { bundleIdentifier: bundle }, version: '1.0.2' } };
+const app = { expo: { owner: 'oneight', slug: 'tamaya-members-demo', extra: { eas: { projectId: project } }, ios: { bundleIdentifier: bundle }, version: '1.1.0' } };
 const legal = { termsVersion: '2026-11-04', privacyVersion: '2026-11-04', termsText: '正式な会員規約', privacyText: '正式な方針', supportText: '店舗へ連絡' };
 const store = { id: 'tamaya', legal };
 const envFile = `# Keep the complete original text.\r\nEXPO_PUBLIC_API_URL=${api}\r\nEXPO_PUBLIC_APP_MODE=production\r\nEXPO_PUBLIC_FIREBASE_PROJECT_ID=tamayaapp\r\nEXPO_PUBLIC_FIREBASE_API_KEY=public-firebase-key\r\nEXPO_PUBLIC_FIREBASE_AUTH_DOMAIN=tamayaapp.firebaseapp.com\r\nEXPO_PUBLIC_FIREBASE_APP_ID=fixture-app\r\nEXPO_IOS_BUNDLE_IDENTIFIER=${bundle}\r\nRELEASE_BUSINESS_APPROVED=1\r\nPRIVATE_DB_PASSWORD="must-never-be-copied-or-logged"\r\n`;
-const journalName = '.env.tamaya-update-1.0.2.json';
+const journalName = '.env.tamaya-update-1.1.0.json';
+const metadataPath = 'deployment/store.update-1.1.0.json';
+const healthFeatures = { amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true,
+  operationalAudit: false, commerceApiVersion: 1, commerceSchemaReady: true };
+const capabilities = { schemaReady: true, reservationsEnabled: false, paymentsReady: false,
+  pushEnabled: false, paymentMethods: [], unavailableReason: 'お取り置きは現在準備中です。' };
+const eas = {
+  build: { production: { distribution: 'store' } },
+  submit: { production: { ios: { ascAppId: '6830628549', bundleIdentifier: bundle } },
+    update: { extends: 'production', ios: { metadataPath } } },
+};
+const metadata = { configVersion: 0, apple: { version: '1.1.0', info: { ja: {
+  title: 'むさしの玉屋', releaseNotes: 'スタンプ表示を見やすくしました。' } } } };
 
 async function fixture(t) {
   const temporary = await mkdtemp(join(tmpdir(), 'tamaya-release-fixture-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));
   const root = join(temporary, 'original'), stage = join(temporary, 'staged');
   await mkdir(root); await mkdir(join(stage, 'server/config'), { recursive: true });
+  await mkdir(join(stage, 'deployment'));
   await writeFile(join(root, '.env'), envFile);
   await writeFile(join(root, 'app.json'), JSON.stringify({ ...app, expo: { ...app.expo, version: '1.0.0' } }));
   await writeFile(join(stage, 'app.json'), JSON.stringify(app));
-  await writeFile(join(stage, 'package.json'), JSON.stringify({ name: 'tamaya-members-demo' }));
+  await writeFile(join(stage, 'package.json'), JSON.stringify({ name: 'tamaya-members-demo', version: '1.1.0' }));
   await writeFile(join(stage, 'server/config/tamaya.json'), JSON.stringify(store));
+  await writeFile(join(stage, 'eas.json'), JSON.stringify(eas));
+  await writeFile(join(stage, metadataPath), JSON.stringify(metadata));
   const commands = [], logs = [];
   let stageCalls = 0;
   const request = async url => {
-    if (url === `${api}/health`) return { status: 200, data: { status: 'ok', authMode: 'firebase', features: { amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true, operationalAudit: false } } };
+    if (url === `${api}/health`) return { status: 200, data: { status: 'ok', authMode: 'firebase', features: healthFeatures } };
     if (url === `${api}/v1/stores/tamaya`) return { status: 200, data: store };
+    if (url === `${api}/v1/stores/tamaya/commerce/capabilities`) return { status: 200, data: capabilities };
     if (url.endsWith('?format=unknown')) return { status: 400, data: { error: { code: 'INVALID_REQUEST' } } };
     if (url.endsWith('?format=stable-v2')) return { status: 401, data: { error: { code: 'UNAUTHENTICATED' } } };
-    if (url.startsWith('https://itunes.apple.com/')) return { status: 200, data: { resultCount: 1, results: [{ trackId: 6830628549, bundleId: bundle, version: '1.0.0' }] } };
+    if (url.startsWith('https://itunes.apple.com/')) return { status: 200, data: { resultCount: 1, results: [{ trackId: 6830628549, bundleId: bundle, version: '1.0.2' }] } };
     assert.fail(`Unexpected test request: ${url}`);
   };
   const execute = async (action, context) => {
     commands.push({ action, context });
     if (action === 'project') return `fullName @oneight/tamaya-members-demo\nID ${project}`;
-    if (action === 'build') return JSON.stringify([{ id: buildId, project: { id: project }, appVersion: '1.0.2' }]);
+    if (action === 'build') return JSON.stringify([{ id: buildId, project: { id: project }, appVersion: '1.1.0' }]);
     return 'fixture';
   };
   return { root, stage, commands, logs, request, execute,
@@ -134,7 +151,7 @@ test('a staged project or version mismatch cannot run commands', async t => {
 });
 
 test('already published or unavailable App Store state cannot create a build', async t => {
-  for (const version of ['1.0.2', '1.1.0', null]) {
+  for (const version of ['1.1.0', '1.2.0', null]) {
     const f = await fixture(t);
     f.args.ports.request = async url => url.startsWith('https://itunes.apple.com/')
       ? { status: 200, data: version ? { resultCount: 1, results: [{ trackId: 6830628549, bundleId: bundle, version }] } : { resultCount: 0, results: [] } }
@@ -198,5 +215,116 @@ test('backend preflight rejects policy differences and never accepts HTML or a w
 test('the App Store lookup must match the exact app id and bundle', async t => {
   const f = await fixture(t);
   await assert.rejects(verifyPublishedVersion(async () => ({ status: 200, data: { resultCount: 1, results: [{ trackId: 6830628549, bundleId: 'other.app', version: '1.0.0' }] } })), /一般公開を確認できません/);
-  assert.equal(await verifyPublishedVersion(f.request), '1.0.0');
+  assert.equal(await verifyPublishedVersion(f.request), '1.0.2');
+});
+
+test('the actual 1.1.0 app, package, submit target and metadata agree', async () => {
+  await verifyStagedRelease(fileURLToPath(new URL('..', import.meta.url)));
+});
+
+test('missing commerce protocol or migration stops before installation and build reservation', async t => {
+  for (const changed of [
+    { commerceApiVersion: undefined }, { commerceApiVersion: 0 }, { commerceApiVersion: 2 },
+    { commerceSchemaReady: false }, { commerceSchemaReady: undefined },
+  ]) {
+    const f = await fixture(t);
+    f.args.ports.request = async url => url === `${api}/health`
+      ? { status: 200, data: { status: 'ok', authMode: 'firebase', features: { ...healthFeatures, ...changed } } }
+      : f.request(url);
+    await assert.rejects(publishUpdate(f.args), /004_commerce\.sql/);
+    assert.deepEqual(f.commands, []);
+    await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+  }
+});
+
+test('commerce capabilities must actually match the schema and payment-state contract', async t => {
+  for (const changed of [
+    { schemaReady: false }, { pushEnabled: undefined },
+    { paymentsReady: true, paymentMethods: [] },
+    { paymentsReady: false, paymentMethods: ['card'] },
+    { reservationsEnabled: true, paymentsReady: false },
+    { paymentsReady: true, paymentMethods: ['unsupported'] },
+    { paymentsReady: true, paymentMethods: ['card', 'card'] },
+  ]) {
+    const f = await fixture(t);
+    f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
+      ? { status: 200, data: { ...capabilities, ...changed } } : f.request(url);
+    await assert.rejects(publishUpdate(f.args), /先にRender/);
+    assert.deepEqual(f.commands, []);
+  }
+});
+
+test('a compatible backend can keep unconnected payments and push disabled without claiming a live test', async t => {
+  const f = await fixture(t);
+  await publishUpdate(f.args);
+  assert.match(f.logs.join('\n'), /取り置き受付：準備中、オンライン決済：未接続、プッシュ通知：無効/);
+  assert.match(f.logs.join('\n'), /実決済・通知到達の確認結果ではありません/);
+  assert.equal(f.commands.filter(command => command.action === 'build').length, 1);
+});
+
+test('configured connections are also reported as configuration rather than successful live delivery', async t => {
+  const f = await fixture(t);
+  f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
+    ? { status: 200, data: { ...capabilities, reservationsEnabled: true, paymentsReady: true,
+      pushEnabled: true, paymentMethods: ['card', 'paypay'], unavailableReason: null } } : f.request(url);
+  await publishUpdate(f.args);
+  assert.match(f.logs.join('\n'), /オンライン決済：接続設定あり、プッシュ通知：接続設定あり/);
+  assert.match(f.logs.join('\n'), /実決済・通知到達の確認結果ではありません/);
+});
+
+test('a stale package, metadata version or submit profile cannot queue the 1.1.0 update', async t => {
+  const mutations = [
+    ['package.json', { name: 'tamaya-members-demo', version: '1.0.2' }],
+    [metadataPath, { ...metadata, apple: { ...metadata.apple, version: '1.0.2' } }],
+    ['eas.json', { ...eas, submit: { ...eas.submit, update: { extends: 'production', ios: { metadataPath: 'deployment/store.update-1.0.2.json' } } } }],
+    ['eas.json', { ...eas, submit: { ...eas.submit, update: { extends: 'production', ios: { metadataPath, ascAppId: 'wrong-app' } } } }],
+    ['eas.json', { ...eas, submit: { ...eas.submit, update: { extends: 'production', ios: { metadataPath, bundleIdentifier: 'other.app' } } } }],
+    ['eas.json', { ...eas, build: { production: { distribution: 'internal' } } }],
+  ];
+  for (const [path, contents] of mutations) {
+    const f = await fixture(t);
+    await writeFile(join(f.stage, path), JSON.stringify(contents));
+    await assert.rejects(publishUpdate(f.args), /1\.1\.0/);
+    assert.deepEqual(f.commands, []);
+    await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+  }
+});
+
+test('an old 1.0.2 journal is preserved and does not replace the new update journal', async t => {
+  const f = await fixture(t);
+  const oldJournal = JSON.stringify({ state: 'queued', ref: 'b'.repeat(40), version: '1.0.2', buildId });
+  await writeFile(join(f.root, '.env.tamaya-update-1.0.2.json'), oldJournal);
+  await publishUpdate(f.args);
+  assert.equal(await readFile(join(f.root, '.env.tamaya-update-1.0.2.json'), 'utf8'), oldJournal);
+  assert.equal(JSON.parse(await readFile(join(f.root, journalName), 'utf8')).version, '1.1.0');
+});
+
+test('a mismatched journal version or different pinned source cannot be silently reused', async t => {
+  const wrongVersion = await fixture(t);
+  await writeFile(join(wrongVersion.root, journalName), JSON.stringify({ state: 'queued', ref, version: '1.0.2', buildId }));
+  await assert.rejects(publishUpdate(wrongVersion.args), /要求履歴/);
+  assert.equal(wrongVersion.stageCalls(), 0);
+  const differentRef = await fixture(t);
+  await publishUpdate(differentRef.args);
+  const commands = differentRef.commands.length;
+  await assert.rejects(publishUpdate({ ...differentRef.args, ref: 'b'.repeat(40) }), /別の更新ソース/);
+  assert.equal(differentRef.commands.length, commands);
+});
+
+test('a build response must prove the exact app version and project or retain its uncertain journal', async t => {
+  for (const record of [
+    { id: buildId, project: { id: project }, appVersion: '1.0.2' },
+    { id: buildId, project: { id: 'other-project' }, appVersion: '1.1.0' },
+    { id: buildId, appVersion: '1.1.0' },
+    { id: buildId, project: { id: project } },
+  ]) {
+    const f = await fixture(t);
+    f.args.ports.execute = async (action, context) => {
+      const output = await f.execute(action, context);
+      return action === 'build' ? JSON.stringify([record]) : output;
+    };
+    await assert.rejects(publishUpdate(f.args), /ビルド要求の結果を確認できません/);
+    assert.equal((await publishUpdate(f.args)).state, 'requesting');
+    assert.equal(f.commands.filter(command => command.action === 'build').length, 1);
+  }
 });

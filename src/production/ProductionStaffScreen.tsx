@@ -11,6 +11,7 @@ import { Scanner } from '../screens/Scanner';
 import { Button, Card, Heading, Muted, Tag, styles, theme } from '../ui';
 import type { ProductionApi } from './ports';
 import { scanStaffVisit } from './staffScan';
+import { CommerceStaffPanel } from './CommerceStaffPanel';
 
 interface Props {
   api: ProductionApi;
@@ -20,6 +21,8 @@ interface Props {
   onNoticeDeleted?: (id: string) => void;
   onBack: () => void;
   onError?: (message: string) => void;
+  commerceRequested?: boolean;
+  commerceRefreshKey?: number;
 }
 
 type Confirmation =
@@ -39,7 +42,7 @@ function dateTime(value: string): string {
 }
 
 /** Customer data and all role decisions come from authenticated server responses. */
-export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDeleted, onBack, onError }: Props) {
+export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDeleted, onBack, onError, commerceRequested = false, commerceRefreshKey = 0 }: Props) {
   const [stats, setStats] = useState<StoreStats | null>(null);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<MemberSummary[]>([]);
@@ -227,6 +230,8 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
         </Card>
       ) : (
         <>
+          {api.commerce && <CommerceStaffPanel key={staff.uid + ':' + String(commerceRequested)} api={api.commerce} accountKey={staff.uid}
+            initiallyOpen={commerceRequested} refreshKey={commerceRefreshKey} onChanged={onChanged} onPermissionLost={reportError} />}
           <View style={s.metrics}>
             {[
               ['会員数', stats?.members], ['本日の付与', stats?.stampsToday], ['本日の特典利用', stats?.redemptionsToday],

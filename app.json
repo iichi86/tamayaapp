@@ -3,15 +3,48 @@
     "name": "むさしの玉屋 会員アプリ",
     "slug": "tamaya-members-demo",
     "owner": "oneight",
-    "version": "1.0.2",
+    "version": "1.1.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "jp.oneeight.tamaya.members"
     },
-    "web": { "name": "むさしの玉屋 会員アプリ" },
-    "extra": { "eas": { "projectId": "b84c88d0-b923-4a2a-b144-9fe5f0528f8d" } },
-    "plugins": [["expo-camera", { "cameraPermission": "店頭スタッフが会員証のQRコードを読み取り、来店スタンプを付与するためにカメラを使用します。", "microphonePermission": false, "recordAudioAndroid": false }]]
+    "web": {
+      "name": "むさしの玉屋 会員アプリ"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "b84c88d0-b923-4a2a-b144-9fe5f0528f8d"
+      }
+    },
+    "android": {
+      "permissions": [
+        "POST_NOTIFICATIONS"
+      ],
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO"
+      ],
+      "package": "jp.oneeight.tamaya.members"
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "店頭スタッフが会員証のQRコードを読み取り、来店スタンプを付与するためにカメラを使用します。",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#8D3E55",
+          "defaultChannel": "reservations",
+          "enableBackgroundRemoteNotifications": false
+        }
+      ]
+    ],
+    "scheme": "tamaya-members"
   }
 }

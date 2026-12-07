@@ -5,7 +5,9 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 
-export const UPDATE_VERSION = '1.0.2';
+export const UPDATE_VERSION = '1.1.0';
+export const UPDATE_METADATA_PATH = `deployment/store.update-${UPDATE_VERSION}.json`;
+export const COMMERCE_API_VERSION = 1;
 export const PROJECT_ID = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
 export const BUNDLE_ID = 'jp.oneeight.tamaya.members';
 export const API_URL = 'https://tamayaapp.onrender.com';
@@ -81,19 +83,61 @@ export async function verifyBackend(expectedStore, request = requestJson) {
         || health.data.features?.embeddedMemberQr !== true || health.data.features?.operationalAudit !== false)) {
       throw fail('先にSupabaseのSQL Editorで003_staff_confirmed_visits.sqlを実行し、Renderで既存サービスのManual Deploy → Deploy latest commitを実行してください。更新設定を確認するまでビルドは開始しません。');
     }
+    if (health.status === 200 && health.data?.status === 'ok'
+      && (health.data.features?.commerceApiVersion !== COMMERCE_API_VERSION
+        || health.data.features?.commerceSchemaReady !== true)) {
+      throw fail('先にSupabaseへ004_commerce.sqlを適用し、Renderへ1.1.0対応のサーバーを反映してください。取り置きAPIとDBの互換性を確認するまでビルドは開始しません。');
+    }
     const store = await request(`${API_URL}/v1/stores/tamaya`);
+    const commerce = await request(`${API_URL}/v1/stores/tamaya/commerce/capabilities`);
     const invalid = await request(`${API_URL}/v1/stores/tamaya/me/qr?format=unknown`);
     const stable = await request(`${API_URL}/v1/stores/tamaya/me/qr?format=stable-v2`);
     if (health.status !== 200 || health.data?.status !== 'ok' || health.data.authMode !== 'firebase'
       || store.status !== 200 || store.data?.id !== 'tamaya'
+      || commerce.status !== 200 || !validCommerceCapabilities(commerce.data)
       || ['termsVersion', 'privacyVersion', 'termsText', 'privacyText', 'supportText'].some(key =>
         typeof expectedStore.legal?.[key] !== 'string' || store.data.legal?.[key] !== expectedStore.legal[key])
       || invalid.status !== 400 || invalid.data?.error?.code !== 'INVALID_REQUEST'
       || stable.status !== 401 || stable.data?.error?.code !== 'UNAUTHENTICATED') throw new Error();
-    return { responseMs: health.elapsedMs };
+    return { responseMs: health.elapsedMs, commerce: commerce.data };
   } catch (error) {
     if (error instanceof UpdatePreparationError) throw error;
     throw fail('先にRenderで既存の tamayaapp.onrender.com のサービスを開き、Manual Deploy → Deploy latest commit を実行してください。完了後にこのコマンドを再実行します。新しいサービスや署名キーの作成は不要です。');
+  }
+}
+
+function validCommerceCapabilities(value) {
+  return object(value) && value.schemaReady === true
+    && ['reservationsEnabled', 'paymentsReady', 'pushEnabled'].every(key => typeof value[key] === 'boolean')
+    && Array.isArray(value.paymentMethods) && value.paymentMethods.every(method => ['card', 'paypay'].includes(method))
+    && new Set(value.paymentMethods).size === value.paymentMethods.length
+    && (value.paymentsReady ? value.paymentMethods.length > 0 : value.paymentMethods.length === 0)
+    && (!value.reservationsEnabled || value.paymentsReady);
+}
+
+/** Reject an old app, package, submit profile, or metadata before any build work. */
+export async function verifyStagedRelease(root) {
+  const app = await jsonFile(join(root, 'app.json'));
+  const pkg = await jsonFile(join(root, 'package.json'));
+  if (!projectMatches(app) || app.expo.version !== UPDATE_VERSION
+    || pkg.name !== 'tamaya-members-demo' || pkg.version !== UPDATE_VERSION) {
+    throw fail('取得した更新ソースが今回の玉屋アプリ1.1.0と一致しません。');
+  }
+  const eas = await jsonFile(join(root, 'eas.json'));
+  const production = eas.submit?.production?.ios;
+  const update = eas.submit?.update;
+  if (eas.build?.production?.distribution !== 'store'
+    || production?.ascAppId !== APP_ID || production.bundleIdentifier !== BUNDLE_ID
+    || update?.extends !== 'production' || update.ios?.metadataPath !== UPDATE_METADATA_PATH
+    || (update.ios.ascAppId && update.ios.ascAppId !== APP_ID)
+    || (update.ios.bundleIdentifier && update.ios.bundleIdentifier !== BUNDLE_ID)) {
+    throw fail('1.1.0の提出先と掲載情報の設定が一致しません。ビルドは開始していません。');
+  }
+  const metadata = await jsonFile(join(root, UPDATE_METADATA_PATH));
+  if (metadata.configVersion !== 0 || metadata.apple?.version !== UPDATE_VERSION
+    || metadata.apple.info?.ja?.title !== 'むさしの玉屋'
+    || typeof metadata.apple.info.ja.releaseNotes !== 'string' || !metadata.apple.info.ja.releaseNotes.trim()) {
+    throw fail('1.1.0の掲載情報と更新内容を確認できません。旧版の提出を避けるため停止しました。');
   }
 }
 
@@ -160,7 +204,7 @@ async function journal(root) {
   const path = join(root, JOURNAL_FILE);
   if (!await regularFile(path, true)) return null;
   const value = await jsonFile(path);
-  if (!object(value) || !['requesting', 'queued'].includes(value.state) || !/^[a-f0-9]{40}$/.test(value.ref)
+  if (!object(value) || value.version !== UPDATE_VERSION || !['requesting', 'queued'].includes(value.state) || !/^[a-f0-9]{40}$/.test(value.ref)
     || (value.state === 'queued' && !uuid.test(value.buildId ?? ''))) throw fail('ビルド要求履歴を確認できません。新しいビルドは開始しません。');
   return value;
 }
@@ -172,6 +216,7 @@ export async function publishUpdate({ root = process.cwd(), ref, inherited = pro
   root = await realpath(root);
   const previous = await journal(root);
   if (previous) {
+    if (previous.ref !== ref) throw fail('同じバージョンの別の更新ソースで要求履歴が残っています。EASの履歴を担当者と確認してください。二重ビルドは開始しません。');
     log(previous.state === 'queued' ? `既にビルドを予約しています：https://expo.dev/accounts/oneight/projects/tamaya-members-demo/builds/${previous.buildId}`
       : 'ビルド要求の履歴が残っています。EASのビルド履歴を担当者と確認してください。二重作成を避けるため停止します。');
     return { state: previous.state, buildId: previous.buildId, reused: true };
@@ -186,15 +231,14 @@ export async function publishUpdate({ root = process.cwd(), ref, inherited = pro
   log('1/4 更新ソースを別フォルダーへ準備します。元のアプリと.envは変更しません。');
   const stage = await (ports.stage ?? stageRelease)(ref);
   try {
-    const app = await jsonFile(join(stage.root, 'app.json'));
-    const pkg = await jsonFile(join(stage.root, 'package.json'));
-    if (!projectMatches(app) || app.expo.version !== UPDATE_VERSION || pkg.name !== 'tamaya-members-demo') throw fail('取得した更新ソースが今回の玉屋アプリと一致しません。');
+    await verifyStagedRelease(stage.root);
     const expected = await jsonFile(join(stage.root, 'server/config/tamaya.json'));
-    log('2/4 公開サーバーの固定QR対応と、App Storeの現在のバージョンを確認します。');
+    log('2/4 公開サーバーの1.1.0互換性・DBと、App Storeの現在のバージョンを確認します。');
     const readiness = await verifyBackend(expected, request);
     if (Number.isFinite(readiness.responseMs) && readiness.responseMs >= 0) {
       log(`公開サーバーの応答確認：${(readiness.responseMs / 1000).toFixed(1)}秒（回線・サーバー起動待ちを含む）`);
     }
+    log(`取り置き受付：${readiness.commerce.reservationsEnabled ? '接続設定あり' : '準備中'}、オンライン決済：${readiness.commerce.paymentsReady ? '接続設定あり' : '未接続'}、プッシュ通知：${readiness.commerce.pushEnabled ? '接続設定あり' : '無効'}。実決済・通知到達の確認結果ではありません。`);
     await verifyPublishedVersion(request);
     const childEnv = { ...inherited, ...publicValues, EAS_NO_VCS: '1', EAS_PROJECT_ROOT: stage.root };
     const context = { cwd: stage.root, env: childEnv };
@@ -216,8 +260,8 @@ export async function publishUpdate({ root = process.cwd(), ref, inherited = pro
       const records = Array.isArray(parsed) ? parsed : [parsed];
       if (records.length !== 1) throw new Error();
       record = records[0];
-      if (!uuid.test(record?.id ?? '') || (record.project?.id && record.project.id !== PROJECT_ID)
-        || (record.appVersion && record.appVersion !== UPDATE_VERSION)) throw new Error();
+      if (!uuid.test(record?.id ?? '') || record.project?.id !== PROJECT_ID
+        || record.appVersion !== UPDATE_VERSION) throw new Error();
     } catch {
       throw fail('ビルド要求の結果を確認できませんでした。要求履歴を残しており、再実行しても新規作成しません。EASの履歴を担当者へ伝えてください。');
     }
