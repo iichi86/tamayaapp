@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CommerceApi, CommerceCapabilities } from '../shared/commerce';
+import type { CommerceApi, CommerceCapabilities, PushTestStatus } from '../shared/commerce';
 import type { AuthPort, AuthSnapshot } from '../src/production/ports';
 import {
-  allowsNotification, notificationTarget, PushNotificationController, readPushPreferences,
+  allowsNotification, notificationTarget, pushTestFailureMessage, PushNotificationController, readPushPreferences,
   type NotificationPermission, type NotificationTarget, type PushNotificationPort,
 } from '../src/production/pushNotificationCore';
 
@@ -11,6 +11,10 @@ const installationId = '3d593670-e4fb-4dc0-b83f-6086030a8107';
 const token = 'ExpoPushToken[synthetic-token-123456]';
 const prefKey = (uid: string) => 'tamaya.push.preferences.v1.' + encodeURIComponent(scope) + '.' + uid;
 const installationKey = 'tamaya.push.installation.v1.' + encodeURIComponent(scope);
+const testId = 'f9b4c085-06ab-49d4-96b8-b033e759117a';
+function pushTest(state: PushTestStatus['state'] = 'pending', category: PushTestStatus['category'] = 'booking'): PushTestStatus {
+  return { id: testId, category, state, errorCode: null, createdAt: '2026-12-07T12:00:00Z', updatedAt: '2026-12-07T12:00:00Z' };
+}
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(done => { resolve = done; });
@@ -40,9 +44,11 @@ function fixture(options: { supported?: boolean; permission?: NotificationPermis
     takeLastResponse: vi.fn(async () => null),
   } satisfies PushNotificationPort;
   const commerce = {
-    getCapabilities: vi.fn(async (): Promise<CommerceCapabilities> => ({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: true, chatEnabled: true, unavailableReason: null })),
+    getCapabilities: vi.fn(async (): Promise<CommerceCapabilities> => ({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: true, chatEnabled: true, pushTestEnabled: true, unavailableReason: null })),
     registerPushDevice: vi.fn(async () => ({ registered: true as const })),
     unregisterPushDevice: vi.fn(async () => ({ removed: true as const })),
+    queuePushTest: vi.fn(async (_installation: string, category: PushTestStatus['category']): Promise<PushTestStatus> => pushTest('pending', category)),
+    getPushTest: vi.fn(async (_id: string): Promise<PushTestStatus> => pushTest('accepted')),
   };
   const onEvent = vi.fn();
   const controller = new PushNotificationController({
@@ -87,6 +93,150 @@ describe('push notification data and consent', () => {
       expect(notificationTarget({ ...payload, eventId }, 'tamaya')).toBeNull();
     }
     expect(notificationTarget({ ...payload, reservationId: 'message:other-reservation' }, 'tamaya')).toBeNull();
+  });
+  it('accepts only scoped self-test categories and keeps booking and marketing consent independent', () => {
+    const payload = { type: 'test', storeId: 'tamaya', eventId: `push-test:${testId}`, category: 'booking', token: 'discard-this', privateText: 'discard-this' };
+    const target = notificationTarget(payload, 'tamaya');
+    expect(target).toEqual({ type: 'test', eventId: `push-test:${testId}`, category: 'booking' });
+    expect(allowsNotification(target!, { bookingUpdates: true, marketing: false })).toBe(true);
+    expect(allowsNotification(target!, { bookingUpdates: false, marketing: true })).toBe(false);
+    expect(allowsNotification({ ...target!, category: 'marketing' }, { bookingUpdates: true, marketing: false })).toBe(false);
+    expect(allowsNotification({ ...target!, category: 'marketing' }, { bookingUpdates: false, marketing: true })).toBe(true);
+    expect(notificationTarget({ ...payload, storeId: 'other' }, 'tamaya')).toBeNull();
+    expect(notificationTarget({ ...payload, category: 'all' }, 'tamaya')).toBeNull();
+    expect(notificationTarget({ ...payload, eventId: 'message:not-a-test' }, 'tamaya')).toBeNull();
+    expect(notificationTarget({ ...payload, eventId: 'push-test:../secret' }, 'tamaya')).toBeNull();
+  });
+  it('maps only safe known delivery failures to guidance without exposing provider text or device tokens', () => {
+    expect(pushTestFailureMessage('DEVICE_NOT_REGISTERED')).toContain('通知登録');
+    expect(pushTestFailureMessage('EXPO_INVALIDCREDENTIALS')).toContain('資格情報');
+    expect(pushTestFailureMessage('recipient_inactive')).toContain('受信設定');
+    expect(pushTestFailureMessage('raw private token error')).not.toContain('raw private token error');
+  });
+});
+
+describe('own-device notification confirmation', () => {
+  async function ready() {
+    const f = fixture({ permission: 'granted' });
+    await f.controller.synchronize();
+    await f.controller.updatePreferences({ bookingUpdates: true, marketing: false });
+    return f;
+  }
+  it('sends only the current installation and its selected consent without a customer audience', async () => {
+    const f = await ready();
+    await f.controller.testNotification('marketing');
+    expect(f.commerce.queuePushTest).not.toHaveBeenCalled();
+    await f.controller.testNotification('booking');
+    expect(f.commerce.queuePushTest).toHaveBeenCalledExactlyOnceWith(installationId, 'booking');
+    expect(f.controller.getSnapshot().test).toMatchObject({ id: testId, state: 'pending', deviceReceipt: null });
+    f.controller.dispose();
+  });
+  it('does not enable the test button when the older server lacks the self-test capability', async () => {
+    const f = fixture({ permission: 'granted' });
+    f.commerce.getCapabilities.mockResolvedValue({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: true, chatEnabled: true, unavailableReason: null });
+    await f.controller.synchronize(); await f.controller.updatePreferences({ bookingUpdates: true, marketing: false });
+    expect(f.controller.getSnapshot()).toMatchObject({ registered: true, testEnabled: false });
+    await f.controller.testNotification('booking');
+    expect(f.commerce.queuePushTest).not.toHaveBeenCalled();
+    f.controller.dispose();
+  });
+  it('never reports a provider ticket or receipt as physical device delivery', async () => {
+    vi.useFakeTimers();
+    const f = await ready(); f.controller.setTestMonitoring(true);
+    f.commerce.getPushTest.mockResolvedValueOnce(pushTest('accepted')).mockResolvedValueOnce(pushTest('delivered'));
+    await f.controller.testNotification('booking');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(f.controller.getSnapshot().test).toMatchObject({ state: 'accepted', deviceReceipt: null });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(f.controller.getSnapshot().test).toMatchObject({ state: 'delivered', deviceReceipt: null });
+    f.emit({ type: 'test', eventId: 'push-test:other-test', category: 'booking' }, 'received');
+    expect(f.controller.getSnapshot().test?.deviceReceipt).toBeNull();
+    f.emit({ type: 'test', eventId: `push-test:${testId}`, category: 'booking' }, 'received');
+    expect(f.controller.getSnapshot().test?.deviceReceipt).toBe('received');
+    f.emit({ type: 'test', eventId: `push-test:${testId}`, category: 'booking' }, 'response');
+    expect(f.controller.getSnapshot().test?.deviceReceipt).toBe('response');
+    f.controller.dispose();
+  });
+  it('matches a native event arriving before the HTTP response, and preserves it across app-active synchronization', async () => {
+    const f = await ready(); const pending = deferred<PushTestStatus>();
+    f.commerce.queuePushTest.mockImplementationOnce(() => pending.promise);
+    const queue = f.controller.testNotification('booking');
+    await vi.waitFor(() => expect(f.commerce.queuePushTest).toHaveBeenCalledOnce());
+    f.emit({ type: 'test', eventId: `push-test:${testId}`, category: 'booking' }, 'received');
+    pending.resolve(pushTest()); await queue;
+    expect(f.controller.getSnapshot().test?.deviceReceipt).toBe('received');
+    await f.controller.refresh();
+    expect(f.controller.getSnapshot().test?.deviceReceipt).toBe('received');
+    f.controller.dispose();
+  });
+  it('polls only while the settings view is mounted and foregrounded, then stops after a bounded attempt count', async () => {
+    vi.useFakeTimers(); const f = await ready();
+    await f.controller.testNotification('booking');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(f.commerce.getPushTest).not.toHaveBeenCalled();
+    f.controller.setTestMonitoring(true); f.controller.setAppActive(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(f.commerce.getPushTest).not.toHaveBeenCalled();
+    f.controller.setAppActive(true); await vi.advanceTimersByTimeAsync(2000);
+    expect(f.commerce.getPushTest).toHaveBeenCalledOnce();
+    f.controller.setTestMonitoring(false); await vi.advanceTimersByTimeAsync(10_000);
+    expect(f.commerce.getPushTest).toHaveBeenCalledOnce();
+    f.controller.setTestMonitoring(true); await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.commerce.getPushTest).toHaveBeenCalledTimes(22);
+    f.controller.dispose();
+  });
+  it('clears a test and discards a late queue response on account switch or sign-out', async () => {
+    const f = await ready(); const pending = deferred<PushTestStatus>();
+    f.commerce.queuePushTest.mockImplementationOnce(() => pending.promise);
+    const queue = f.controller.testNotification('booking');
+    await vi.waitFor(() => expect(f.commerce.queuePushTest).toHaveBeenCalledOnce());
+    f.setAuth({ loading: false, user: { uid: 'member-b', email: null, emailVerified: true } });
+    await f.controller.synchronize(); pending.resolve(pushTest()); await queue;
+    expect(f.controller.getSnapshot()).toMatchObject({ test: null, testBusy: false, testEnabled: false });
+    f.emit({ type: 'test', eventId: `push-test:${testId}`, category: 'booking' }, 'received');
+    expect(f.controller.getSnapshot().test).toBeNull();
+    await f.controller.updatePreferences({ bookingUpdates: true, marketing: false });
+    await f.controller.testNotification('booking');
+    expect(f.controller.getSnapshot().test).not.toBeNull();
+    await f.controller.beforeSignOut();
+    expect(f.controller.getSnapshot()).toMatchObject({ test: null, testBusy: false });
+    f.controller.dispose();
+  });
+  it('does not confuse another category with this test, and discards an in-flight status after consent is withdrawn', async () => {
+    vi.useFakeTimers(); const f = await ready();
+    await f.controller.updatePreferences({ bookingUpdates: true, marketing: true });
+    const pending = deferred<PushTestStatus>(); f.commerce.getPushTest.mockImplementationOnce(() => pending.promise);
+    f.controller.setTestMonitoring(true); await f.controller.testNotification('booking');
+    f.emit({ type: 'test', eventId: `push-test:${testId}`, category: 'marketing' }, 'received');
+    expect(f.controller.getSnapshot().test?.deviceReceipt).toBeNull();
+    await vi.advanceTimersByTimeAsync(2000);
+    await f.controller.updatePreferences({ bookingUpdates: false, marketing: true });
+    pending.resolve(pushTest('delivered')); await Promise.resolve(); await Promise.resolve();
+    expect(f.controller.getSnapshot().test).toBeNull();
+    f.controller.dispose();
+  });
+  it('discards a pending queue result when its consent is withdrawn before the server responds', async () => {
+    const f = await ready(); await f.controller.updatePreferences({ bookingUpdates: true, marketing: true });
+    const pending = deferred<PushTestStatus>(); f.commerce.queuePushTest.mockImplementationOnce(() => pending.promise);
+    const queue = f.controller.testNotification('booking');
+    await vi.waitFor(() => expect(f.commerce.queuePushTest).toHaveBeenCalledOnce());
+    await f.controller.updatePreferences({ bookingUpdates: false, marketing: true });
+    pending.resolve(pushTest('accepted')); await queue;
+    expect(f.controller.getSnapshot()).toMatchObject({ test: null, testBusy: false, preferences: { bookingUpdates: false, marketing: true } });
+    expect(f.commerce.getPushTest).not.toHaveBeenCalled();
+    f.controller.dispose();
+  });
+  it('allows one explicit status recheck after automatic polling ends without overlapping requests', async () => {
+    vi.useFakeTimers(); const f = await ready(); f.controller.setTestMonitoring(true);
+    await f.controller.testNotification('booking'); await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.commerce.getPushTest).toHaveBeenCalledTimes(22);
+    const pending = deferred<PushTestStatus>(); f.commerce.getPushTest.mockImplementationOnce(() => pending.promise);
+    const refresh = f.controller.refreshTestStatus(); await f.controller.refreshTestStatus();
+    expect(f.commerce.getPushTest).toHaveBeenCalledTimes(23);
+    expect(f.controller.getSnapshot().testChecking).toBe(true);
+    pending.resolve(pushTest('delivered')); await refresh;
+    expect(f.controller.getSnapshot()).toMatchObject({ testChecking: false, test: { state: 'delivered', deviceReceipt: null } });
+    f.controller.dispose();
   });
 });
 describe('notification preference lifecycle', () => {

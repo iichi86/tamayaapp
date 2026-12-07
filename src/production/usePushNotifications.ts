@@ -20,7 +20,11 @@ export function usePushNotifications(options: {
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   useEffect(() => controller.start(), [controller]);
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', state => { if (state === 'active') void controller.refresh(); });
+    controller.setAppActive(AppState.currentState === 'active');
+    const subscription = AppState.addEventListener('change', state => {
+      controller.setAppActive(state === 'active');
+      if (state === 'active') void controller.refresh();
+    });
     return () => subscription.remove();
   }, [controller]);
   return { controller, snapshot };

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type {
   DecidePickupReservation, PickupOffer, PickupReservation, PickupChatMessage, PickupChatPage,
-  RegisterPushDevice, RequestPickupReservation, SavePickupOffer, TimeSaleInput, TimeSaleResult,
+  RegisterPushDevice, RequestPickupReservation, SavePickupOffer, TimeSaleInput, TimeSaleResult, PushTestCategory, PushTestStatus,
 } from '../../../shared/commerce.js';
 import { DomainError } from '../types.js';
 import type { ProductionIdentity, ProductionMutation } from './types.js';
@@ -24,6 +24,7 @@ type ReservationRow = {
   created_at: Date; updated_at: Date; nickname?: string | null; number?: string | null;
 };
 type ChatRow = { id: string; reservation_id: string; sequence: number; sender_role: 'customer' | 'staff'; text: string; created_at: Date };
+type PushTestRow = { id: string; category: PushTestCategory; state: PushTestStatus['state']; error_code: string | null; created_at: Date; updated_at: Date };
 /** Physical-goods operations only. Card details are never stored by this API. */
 export class PostgresCommerceDatabase implements PushDeliveryStore {
   constructor(readonly pool: Pool, private readonly options: { now?: () => Date; storeId?: string } = {}) {}
@@ -289,6 +290,70 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
       await this.authorize(client, storeId, mutation.actor, Boolean(staff));
       await client.query('DELETE FROM tamaya.push_devices WHERE store_id=$1 AND installation_id=$2 AND uid=$3', [storeId, installationId, mutation.actor.uid]);
       return { removed: true };
+    });
+  }
+  private pushTestStatus(row: PushTestRow): PushTestStatus {
+    // A provider receipt is not proof that a handset displayed or received a banner.
+    const code = row.error_code;
+    const safeCode = code && (/^EXPO_HTTP_[1-5]\d\d$/.test(code) || [
+      'recipient_inactive', 'DEVICE_NOT_REGISTERED', 'EXPO_INVALIDCREDENTIALS', 'EXPO_DEVELOPERERROR',
+      'EXPO_PROVIDERERROR', 'EXPO_EXPOERROR', 'EXPO_MESSAGERATEEXCEEDED', 'EXPO_MESSAGETOOBIG',
+      'EXPO_PROVIDER_ERROR', 'EXPO_NETWORK_ERROR', 'EXPO_TIMEOUT', 'EXPO_RECEIPT_PENDING',
+      'EXPO_INVALID_RESPONSE', 'EXPO_REQUEST_FAILED', 'EXPO_INVALID_TICKET', 'INVALID_PUSH_JOB',
+      'INVALID_PUSH_MESSAGE', 'INVALID_PUSH_DATA', 'MESSAGE_TOO_BIG',
+    ].includes(code)) ? code : code ? 'PUSH_DELIVERY_ERROR' : null;
+    return { id: row.id, category: row.category, state: row.state, errorCode: safeCode, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at) };
+  }
+  private async ownPushTest(client: PoolClient, storeId: string, id: string, uid: string): Promise<PushTestStatus> {
+    if (!uuid.test(id)) fail('PUSH_TEST_NOT_FOUND', 404, 'テスト通知が見つかりません。');
+    const row = (await client.query<PushTestRow>('SELECT q.id,q.category,q.state,q.error_code,q.created_at,q.updated_at '
+      + 'FROM tamaya.push_deliveries q JOIN tamaya.push_devices d ON d.id=q.device_id '
+      + "WHERE q.store_id=$1 AND q.id=$2 AND q.recipient_uid=$3 AND q.event_key='device-test:' || q.id::text "
+      + "AND q.data->>'type'='test' AND d.uid=$3 AND d.store_id=q.store_id", [storeId, id, uid])).rows[0];
+    if (!row) fail('PUSH_TEST_NOT_FOUND', 404, 'テスト通知が見つかりません。');
+    return this.pushTestStatus(row);
+  }
+  async getPushTest(storeId: string, id: string, actor: ProductionIdentity): Promise<PushTestStatus> {
+    return this.tx(async client => {
+      const staff = (await client.query('SELECT 1 FROM tamaya.staff WHERE store_id=$1 AND uid=$2 AND active', [storeId, actor.uid])).rowCount;
+      await this.authorize(client, storeId, actor, Boolean(staff));
+      return this.ownPushTest(client, storeId, id, actor.uid);
+    });
+  }
+  /** Only the caller's selected installation can be targeted. The fixed ten-second
+   * delay lets them leave/lock the app; no customer broadcast or arbitrary timer is used. */
+  async queuePushTest(storeId: string, installationId: string, category: PushTestCategory, mutation: ProductionMutation): Promise<PushTestStatus> {
+    if (!uuid.test(installationId) || !['booking', 'marketing'].includes(category)) fail('INVALID_REQUEST', 400, '通知テストの設定を確認してください。');
+    if (!/^[A-Za-z0-9._:-]{8,128}$/.test(mutation.idempotencyKey) || !mutation.fingerprint || mutation.fingerprint.length > 256) fail('IDEMPOTENCY_KEY_REQUIRED', 400, '操作を識別できません。');
+    return this.tx(async (client, now) => {
+      const uid = mutation.actor.uid;
+      const staff = Boolean((await client.query('SELECT 1 FROM tamaya.staff WHERE store_id=$1 AND uid=$2 AND active', [storeId, uid])).rowCount);
+      const auth = await this.authorize(client, storeId, mutation.actor, staff);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['push-install:' + storeId + ':' + installationId]);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [storeId + ':' + uid + ':' + mutation.idempotencyKey]);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['push-test-rate:' + storeId + ':' + uid]);
+      const device = (await client.query<{ id: string; booking_updates: boolean; marketing: boolean }>(
+        'SELECT id,booking_updates,marketing FROM tamaya.push_devices WHERE store_id=$1 AND installation_id=$2 AND uid=$3 AND active FOR SHARE', [storeId, installationId, uid])).rows[0];
+      if (!device) fail('PUSH_DEVICE_NOT_REGISTERED', 409, 'この端末の通知登録を完了してください。');
+      if (!(category === 'marketing' ? device.marketing : device.booking_updates)) fail('PUSH_TEST_OPT_IN_REQUIRED', 409, 'テストする種類の通知をオンにしてください。');
+      const previous = (await client.query<{ fingerprint: string; response: { kind?: string; pushTestId?: string; installationId?: string; category?: string } }>(
+        'SELECT fingerprint,response FROM tamaya.idempotency WHERE store_id=$1 AND actor_uid=$2 AND key=$3', [storeId, uid, mutation.idempotencyKey])).rows[0];
+      if (previous) {
+        if (previous.fingerprint !== mutation.fingerprint || previous.response.kind !== 'push_test' || previous.response.installationId !== installationId
+          || previous.response.category !== category || !uuid.test(previous.response.pushTestId ?? '')) fail('IDEMPOTENCY_CONFLICT', 409, '前の操作と内容が異なります。');
+        return this.ownPushTest(client, storeId, previous.response.pushTestId!, uid);
+      }
+      const rate = (await client.query<{ count: number }>("SELECT count(*)::integer AS count FROM tamaya.push_deliveries WHERE store_id=$1 AND recipient_uid=$2 AND event_key LIKE 'device-test:%' AND created_at>$3",
+        [storeId, uid, new Date(now.getTime() - 60_000)])).rows[0].count;
+      if (rate >= 3) fail('PUSH_TEST_RATE_LIMITED', 429, '通知テストは1分に3回までです。少し待ってからお試しください。');
+      const id = randomUUID();
+      await client.query('INSERT INTO tamaya.push_deliveries(id,store_id,device_id,recipient_uid,event_key,category,audience,title,body,data,next_attempt_at,created_at,updated_at) '
+        + 'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)',
+        [id, storeId, device.id, uid, 'device-test:' + id, category, staff ? 'staff' : 'member', 'むさしの玉屋・通知テスト',
+          'この端末だけに送信したテスト通知です。', JSON.stringify({ type: 'test', storeId, eventId: 'push-test:' + id, category }), new Date(now.getTime() + 10_000), now]);
+      await client.query('INSERT INTO tamaya.idempotency(store_id,actor_uid,key,fingerprint,member_id,response,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)',
+        [storeId, uid, mutation.idempotencyKey, mutation.fingerprint, auth.member?.id ?? null, JSON.stringify({ kind: 'push_test', pushTestId: id, installationId, category }), now]);
+      return this.ownPushTest(client, storeId, id, uid);
     });
   }
   async announceTimeSale(storeId: string, input: TimeSaleInput, mutation: ProductionMutation): Promise<TimeSaleResult> {

@@ -1,9 +1,9 @@
-import type { CommerceApi } from '../../shared/commerce';
+import type { CommerceApi, PushTestCategory, PushTestStatus } from '../../shared/commerce';
 import type { AuthPort } from './ports';
 
 export type NotificationPermission = 'unsupported' | 'undetermined' | 'denied' | 'granted';
 export interface PushPreferences { bookingUpdates: boolean; marketing: boolean }
-export interface NotificationTarget { type: 'reservation' | 'time_sale'; eventId: string; reservationId?: string }
+export interface NotificationTarget { type: 'reservation' | 'time_sale' | 'test'; eventId: string; reservationId?: string; category?: PushTestCategory }
 export interface PushNotificationPort {
   readonly supported: boolean;
   getPermission(): Promise<NotificationPermission>;
@@ -20,6 +20,8 @@ export interface PushPreferenceStorage {
 export interface PushNotificationSnapshot {
   supported: boolean; loading: boolean; busy: boolean; permission: NotificationPermission;
   preferences: PushPreferences; registered: boolean; error: string | null;
+  testEnabled: boolean; testBusy: boolean; testChecking: boolean; testError: string | null;
+  test: (PushTestStatus & { deviceReceipt: 'received' | 'response' | null }) | null;
 }
 const NONE: PushPreferences = { bookingUpdates: false, marketing: false };
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -28,11 +30,14 @@ const EVENT_ID = /^[A-Za-z0-9_:-]{1,128}$/;
 export function notificationTarget(raw: unknown, storeId: string): NotificationTarget | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const data = raw as Record<string, unknown>;
-  if (data.storeId !== storeId || !['reservation', 'time_sale'].includes(String(data.type))
+  if (data.storeId !== storeId || !['reservation', 'time_sale', 'test'].includes(String(data.type))
     || typeof data.eventId !== 'string' || !EVENT_ID.test(data.eventId)) return null;
   if (data.type === 'reservation' && (typeof data.reservationId !== 'string' || !ID.test(data.reservationId))) return null;
+  if (data.type === 'test' && (!['booking', 'marketing'].includes(String(data.category))
+    || !/^push-test:[A-Za-z0-9_-]{1,100}$/.test(data.eventId))) return null;
   return { type: data.type as NotificationTarget['type'], eventId: data.eventId,
-    ...(data.type === 'reservation' ? { reservationId: data.reservationId as string } : {}) };
+    ...(data.type === 'reservation' ? { reservationId: data.reservationId as string } : {}),
+    ...(data.type === 'test' ? { category: data.category as PushTestCategory } : {}) };
 }
 export function readPushPreferences(text: string | null): PushPreferences {
   if (!text || text.length > 256) return { ...NONE };
@@ -46,7 +51,14 @@ export function readPushPreferences(text: string | null): PushPreferences {
 }
 function hasConsent(p: PushPreferences) { return p.bookingUpdates || p.marketing; }
 export function allowsNotification(target: NotificationTarget, p: PushPreferences) {
+  if (target.type === 'test') return target.category === 'booking' ? p.bookingUpdates : target.category === 'marketing' && p.marketing;
   return target.type === 'reservation' ? p.bookingUpdates : p.marketing;
+}
+export function pushTestFailureMessage(code: string | null) {
+  if (code === 'DEVICE_NOT_REGISTERED') return '端末の通知登録をやり直してください。';
+  if (code === 'EXPO_INVALIDCREDENTIALS') return 'Apple・Google側の通知配信の資格情報を確認してください。';
+  if (code === 'recipient_inactive') return '通知の受信設定を確認してください。';
+  return 'テスト通知を配信できませんでした。通知設定と配信サービスの設定を確認してください。';
 }
 class SessionChanged extends Error {}
 export class PushNotificationController {
@@ -62,13 +74,21 @@ export class PushNotificationController {
   private registration: Promise<void> | null = null;
   private disposed = false;
   private signingOutUid: string | null = null;
+  private testGeneration = 0;
+  private testMonitoring = false;
+  private appActive = true;
+  private testPollCount = 0;
+  private pendingTestCategory: PushTestCategory | null = null;
+  private testTimer?: ReturnType<typeof setTimeout>;
+  private testEvents = new Map<string, { category: PushTestCategory; source: 'received' | 'response' }>();
   constructor(private readonly options: {
     auth: AuthPort; commerce?: CommerceApi; scope: string; storeId: string;
     port: PushNotificationPort; storage: PushPreferenceStorage; randomId(): string;
     onEvent?(target: NotificationTarget, source: 'received' | 'response'): void;
   }) {
     this.snapshot = { supported: options.port.supported, loading: true, busy: false,
-      permission: options.port.supported ? 'undetermined' : 'unsupported', preferences: { ...NONE }, registered: false, error: null };
+      permission: options.port.supported ? 'undetermined' : 'unsupported', preferences: { ...NONE }, registered: false, error: null,
+      testEnabled: false, testBusy: false, testChecking: false, testError: null, test: null };
   }
   getSnapshot = () => this.snapshot;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
@@ -102,6 +122,16 @@ export class PushNotificationController {
       if (this.seenEvents.has(event)) return;
       this.seenEvents.add(event);
       if (this.seenEvents.size > 100) this.seenEvents.delete(this.seenEvents.values().next().value!);
+      if (target.type === 'test' && target.category) {
+        const observedSource = this.testEvents.get(target.eventId)?.source === 'response' ? 'response' : source;
+        this.testEvents.set(target.eventId, { category: target.category, source: observedSource });
+        if (this.testEvents.size > 30) this.testEvents.delete(this.testEvents.keys().next().value!);
+        const test = this.snapshot.test;
+        if (test && target.eventId === `push-test:${test.id}` && target.category === test.category) {
+          this.publish({ test: { ...test, deviceReceipt: observedSource } });
+          this.clearTestTimer();
+        }
+      }
       this.options.onEvent?.(target, source);
     };
     this.unsubscribeEvents = this.options.port.listen({ storeId: this.options.storeId, preferences }, receive);
@@ -127,9 +157,10 @@ export class PushNotificationController {
     if (this.snapshot.busy && nextKey === this.sessionKey) return;
     if (!force && nextKey === this.sessionKey) return;
     const previousUser = this.user;
+    if (previousUser !== uid) this.resetTest();
     this.sessionKey = nextKey; this.user = uid; const epoch = ++this.epoch;
     this.unsubscribeEvents?.(); this.unsubscribeEvents = undefined; this.seenEvents.clear();
-    this.publish({ loading: true, busy: false, registered: false, preferences: { ...NONE }, error: null });
+    this.publish({ loading: true, busy: false, registered: false, preferences: { ...NONE }, error: null, testEnabled: false });
     const nativeCleanup = previousUser && previousUser !== uid
       ? this.options.port.unregister().catch(() => undefined) : Promise.resolve();
     if (!uid || !this.options.scope || !this.options.commerce || !this.options.port.supported) {
@@ -163,6 +194,7 @@ export class PushNotificationController {
     }
     const capabilities = await commerce.getCapabilities();
     this.assert(epoch, uid);
+    this.publish({ testEnabled: capabilities.pushEnabled && capabilities.pushTestEnabled === true });
     if (!capabilities.pushEnabled) throw new Error('PUSH_NOT_READY');
     let permission = await this.options.port.getPermission();
     this.assert(epoch, uid);
@@ -187,6 +219,8 @@ export class PushNotificationController {
     this.signingOutUid = null;
     const epoch = ++this.epoch;
     const preferences = { bookingUpdates: input.bookingUpdates === true, marketing: input.marketing === true };
+    const testCategory = this.snapshot.test?.category ?? this.pendingTestCategory;
+    if (testCategory && !(testCategory === 'booking' ? preferences.bookingUpdates : preferences.marketing)) this.resetTest();
     this.publish({ preferences, busy: true, registered: false, error: null });
     this.listen(uid, epoch, preferences);
     try {
@@ -200,9 +234,91 @@ export class PushNotificationController {
     } finally { if (epoch === this.epoch) this.publish({ busy: false }); }
   }
   refresh = () => this.synchronize(true);
+  private clearTestTimer() {
+    if (this.testTimer) clearTimeout(this.testTimer);
+    this.testTimer = undefined;
+  }
+  private resetTest() {
+    ++this.testGeneration; this.clearTestTimer(); this.testEvents.clear(); this.testPollCount = 0; this.pendingTestCategory = null;
+    this.publish({ test: null, testBusy: false, testChecking: false, testError: null });
+  }
+  private testSessionValid(generation: number, uid: string) {
+    const current = this.options.auth.getSnapshot();
+    return !this.disposed && generation === this.testGeneration && !current.loading
+      && current.user?.uid === uid && current.user.emailVerified;
+  }
+  private scheduleTestPoll() {
+    this.clearTestTimer();
+    const test = this.snapshot.test;
+    if (!test || test.deviceReceipt || ['delivered', 'failed'].includes(test.state) || this.testPollCount >= 22
+      || !this.testMonitoring || !this.appActive || !this.user) return;
+    const generation = this.testGeneration; const uid = this.user;
+    this.testTimer = setTimeout(() => {
+      this.testTimer = undefined;
+      if (this.testSessionValid(generation, uid) && this.testMonitoring && this.appActive) void this.pollTest(generation, uid, test.id);
+    }, 2000);
+  }
+  private async pollTest(generation: number, uid: string, id: string) {
+    if (this.snapshot.testChecking) return;
+    this.publish({ testChecking: true });
+    this.testPollCount++;
+    try {
+      const result = await this.options.commerce!.getPushTest(id);
+      if (!this.testSessionValid(generation, uid) || this.snapshot.test?.id !== id) return;
+      const current = this.snapshot.test;
+      if (result.id !== id || result.category !== current.category) throw new Error('INVALID_TEST_RESPONSE');
+      this.publish({ test: { ...result, deviceReceipt: current.deviceReceipt }, testError: null });
+    } catch {
+      if (!this.testSessionValid(generation, uid)) return;
+      this.publish({ testError: '配信状況を確認できませんでした。通知が届いたか、端末で確認してください。' });
+    } finally {
+      if (this.testSessionValid(generation, uid)) this.publish({ testChecking: false });
+    }
+    this.scheduleTestPoll();
+  }
+  setTestMonitoring(active: boolean) {
+    this.testMonitoring = active;
+    if (active) this.scheduleTestPoll(); else this.clearTestTimer();
+  }
+  setAppActive(active: boolean) {
+    this.appActive = active;
+    if (active) this.scheduleTestPoll(); else this.clearTestTimer();
+  }
+  async refreshTestStatus(): Promise<void> {
+    const test = this.snapshot.test; const uid = this.user;
+    if (!test || !uid || !this.testMonitoring || !this.appActive || this.snapshot.testBusy
+      || !this.testSessionValid(this.testGeneration, uid)) return;
+    this.clearTestTimer();
+    await this.pollTest(this.testGeneration, uid, test.id);
+  }
+  /** Sends only to this authenticated account's current installation, never a customer audience. */
+  async testNotification(category: PushTestCategory): Promise<void> {
+    const current = this.options.auth.getSnapshot(); const uid = current.user?.uid;
+    const consent = category === 'booking' ? this.snapshot.preferences.bookingUpdates : category === 'marketing' && this.snapshot.preferences.marketing;
+    if (!uid || current.loading || !current.user?.emailVerified || !consent || !this.snapshot.registered
+      || !this.snapshot.testEnabled || this.snapshot.testBusy || !this.options.commerce) return;
+    const generation = ++this.testGeneration;
+    this.clearTestTimer(); this.testPollCount = 0; this.pendingTestCategory = category;
+    this.publish({ test: null, testBusy: true, testChecking: false, testError: null });
+    try {
+      const installationId = await this.installationId();
+      if (!this.testSessionValid(generation, uid)) return;
+      const result = await this.options.commerce.queuePushTest(installationId, category);
+      if (!this.testSessionValid(generation, uid)) return;
+      if (!ID.test(result.id) || result.category !== category) throw new Error('INVALID_TEST_RESPONSE');
+      const observed = this.testEvents.get(`push-test:${result.id}`);
+      this.publish({ test: { ...result, deviceReceipt: observed?.category === category ? observed.source : null } });
+      this.scheduleTestPoll();
+    } catch {
+      if (this.testSessionValid(generation, uid)) this.publish({ testError: 'この端末へのテスト通知を送信できませんでした。通知設定と通信を確認して、再試行してください。' });
+    } finally {
+      if (this.testSessionValid(generation, uid)) { this.pendingTestCategory = null; this.publish({ testBusy: false }); }
+    }
+  }
   /** Called while the old identity still exists. Failed network cleanup never prevents logout. */
   async beforeSignOut(): Promise<void> {
     ++this.epoch; this.unsubscribeEvents?.(); this.unsubscribeEvents = undefined;
+    this.resetTest();
     const uid = this.user; this.user = null; this.sessionKey = null;
     this.signingOutUid = uid;
     this.publish({ registered: false, busy: false, preferences: { ...NONE }, error: null });
@@ -219,6 +335,7 @@ export class PushNotificationController {
     finally { if (timer) clearTimeout(timer); }
   }
   dispose() {
+    this.resetTest();
     this.disposed = true; ++this.epoch; this.unsubscribeAuth?.(); this.unsubscribeEvents?.();
     this.unsubscribeAuth = undefined; this.unsubscribeEvents = undefined; this.listeners.clear();
   }

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildArguments, compareVersions, publicEnvironment, publishUpdate, verifyBackend, verifyPublishedVersion, verifyStagedRelease } from '../scripts/publish-ios-update.mjs';
+import { buildArguments, compareVersions, notificationCredentialArguments, parseUpdateArguments, publicEnvironment, publishUpdate, verifyBackend, verifyPublishedVersion, verifyStagedRelease } from '../scripts/publish-ios-update.mjs';
 
 const ref = 'a'.repeat(40);
 const project = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
@@ -21,6 +21,9 @@ const healthFeatures = { amountlessStampReady: true, noticeDeletion: true, embed
   operationalAudit: false, commerceApiVersion: 3, commerceSchemaReady: true, commerceChatReady: true };
 const capabilities = { schemaReady: true, reservationsEnabled: false, paymentMode: 'in_store',
   pushEnabled: false, chatEnabled: true, unavailableReason: 'お取り置きは現在準備中です。' };
+const readyNotificationCapabilities = { ...capabilities, reservationsEnabled: true, pushEnabled: true,
+  pushTestEnabled: true, unavailableReason: null };
+const buildRecord = { id: buildId, app: { id: project }, platform: 'IOS', appIdentifier: bundle, appVersion: '1.1.0' };
 const eas = {
   build: { production: { distribution: 'store' } },
   submit: { production: { ios: { ascAppId: '6830628549', bundleIdentifier: bundle } },
@@ -56,7 +59,7 @@ async function fixture(t) {
   const execute = async (action, context) => {
     commands.push({ action, context });
     if (action === 'project') return `fullName @oneight/tamaya-members-demo\nID ${project}`;
-    if (action === 'build') return JSON.stringify([{ id: buildId, project: { id: project }, appVersion: '1.1.0' }]);
+    if (action === 'build') return JSON.stringify([buildRecord]);
     return 'fixture';
   };
   return { root, stage, commands, logs, request, execute,
@@ -334,10 +337,13 @@ test('a mismatched journal version or different pinned source cannot be silently
 
 test('a build response must prove the exact app version and project or retain its uncertain journal', async t => {
   for (const record of [
-    { id: buildId, project: { id: project }, appVersion: '1.0.2' },
-    { id: buildId, project: { id: 'other-project' }, appVersion: '1.1.0' },
-    { id: buildId, appVersion: '1.1.0' },
-    { id: buildId, project: { id: project } },
+    { ...buildRecord, appVersion: '1.0.2' },
+    { ...buildRecord, app: { id: 'other-project' } },
+    { ...buildRecord, app: undefined },
+    { ...buildRecord, appVersion: undefined },
+    { ...buildRecord, platform: 'ANDROID' },
+    { ...buildRecord, appIdentifier: 'other.app' },
+    { ...buildRecord, app: undefined, project: { id: project } },
   ]) {
     const f = await fixture(t);
     f.args.ports.execute = async (action, context) => {
@@ -347,5 +353,87 @@ test('a build response must prove the exact app version and project or retain it
     await assert.rejects(publishUpdate(f.args), /ビルド要求の結果を確認できません/);
     assert.equal((await publishUpdate(f.args)).state, 'requesting');
     assert.equal(f.commands.filter(command => command.action === 'build').length, 1);
+  }
+});
+
+test('notification-test requires actual enabled capabilities before npm or interactive credentials', async t => {
+  for (const changed of [
+    { reservationsEnabled: false }, { pushEnabled: false }, { pushTestEnabled: false },
+    { pushTestEnabled: undefined }, { pushTestEnabled: 'true' },
+  ]) {
+    const f = await fixture(t);
+    f.args.notificationTest = true;
+    f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
+      ? { status: 200, data: { ...readyNotificationCapabilities, ...changed } } : f.request(url);
+    await assert.rejects(publishUpdate(f.args), /実機通知テストには/);
+    assert.deepEqual(f.commands, []);
+    await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+  }
+});
+
+test('notification-test stages both interactive credential steps before its frozen build and preserves source', async t => {
+  const f = await fixture(t);
+  const originalApp = await readFile(join(f.root, 'app.json'));
+  f.args.notificationTest = true;
+  f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
+    ? { status: 200, data: readyNotificationCapabilities } : f.request(url);
+  f.args.ports.execute = async (action, context) => {
+    if (action.startsWith('configure-notification-')) {
+      await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+      assert.equal(context.cwd, f.stage);
+      assert.equal(context.env.EXPO_PUBLIC_API_URL, api);
+      assert.equal(context.env.PRIVATE_DB_PASSWORD, undefined);
+    }
+    return f.execute(action, context);
+  };
+  assert.deepEqual(await publishUpdate(f.args), { state: 'queued', buildId, reused: false });
+  assert.deepEqual(f.commands.map(command => command.action), [
+    'install', 'check', 'whoami', 'project', 'configure-notification-build', 'configure-notification-push', 'build',
+  ]);
+  assert.deepEqual(await readFile(join(f.root, 'app.json')), originalApp);
+  assert.equal(await readFile(join(f.root, '.env'), 'utf8'), envFile);
+  assert.match(f.logs.join('\n'), /削除・失効は行いません/);
+  assert.match(f.logs.join('\n'), /実際の受信は、TestFlightの実機テストで確認/);
+  const count = f.commands.length;
+  assert.equal((await publishUpdate(f.args)).reused, true);
+  assert.equal(f.commands.length, count);
+  assert.equal(f.stageCalls(), 1);
+});
+
+test('failed interactive credential setup never creates a build-request journal', async t => {
+  for (const failed of ['configure-notification-build', 'configure-notification-push']) {
+    const f = await fixture(t);
+    f.args.notificationTest = true;
+    f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
+      ? { status: 200, data: readyNotificationCapabilities } : f.request(url);
+    f.args.ports.execute = async (action, context) => {
+      if (action === failed) throw new Error('fixture cancelled');
+      return f.execute(action, context);
+    };
+    await assert.rejects(publishUpdate(f.args), /fixture cancelled/);
+    assert.equal(f.commands.some(command => command.action === 'build'), false);
+    await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+    assert.equal(await readFile(join(f.root, '.env'), 'utf8'), envFile);
+  }
+});
+
+test('notification setup uses supported EAS interactive commands and keeps noninteractive build frozen', () => {
+  assert.deepEqual(notificationCredentialArguments['configure-notification-build'],
+    ['credentials:configure-build', '--platform', 'ios', '--profile', 'production']);
+  assert.deepEqual(notificationCredentialArguments['configure-notification-push'], ['credentials', '--platform', 'ios']);
+  for (const args of Object.values(notificationCredentialArguments)) {
+    assert.equal(args.includes('--non-interactive'), false);
+    assert.equal(args.includes('--json'), false);
+  }
+  assert.ok(buildArguments.includes('--freeze-credentials'));
+  assert.ok(buildArguments.includes('--non-interactive'));
+});
+
+test('the CLI accepts only a pinned reference and the explicit optional notification-test flag', () => {
+  assert.deepEqual(parseUpdateArguments(['--ref', ref]), { ref, notificationTest: false });
+  assert.deepEqual(parseUpdateArguments(['--ref', ref, '--notification-test']), { ref, notificationTest: true });
+  for (const args of [[], ['--ref', 'main'], ['--ref', ref, '--unknown'],
+    ['--ref', ref, '--notification-test', '--notification-test'], ['--notification-test', '--ref', ref]]) {
+    assert.throws(() => parseUpdateArguments(args), /40桁/);
   }
 });

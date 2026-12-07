@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type {
   CommerceCapabilities, DecidePickupReservation, RegisterPushDevice,
-  RequestPickupReservation, SavePickupOffer, TimeSaleInput,
+  RequestPickupReservation, SavePickupOffer, TimeSaleInput, PushTestCategory,
 } from '../../../shared/commerce.js';
 import { commerceRoutes } from '../../../shared/commerce.js';
 import { DomainError } from '../types.js';
@@ -11,7 +11,7 @@ import type { ProductionIdentity, ProductionMutation } from './types.js';
 type Repository = Pick<PostgresCommerceDatabase,
   'schemaReady' | 'listOffers' | 'saveOffer' | 'requestReservation' | 'listReservations'
   | 'decideReservation' | 'collectReservation' | 'registerPushDevice' | 'unregisterPushDevice' | 'announceTimeSale'
-  | 'chatSchemaReady' | 'listReservationMessages' | 'sendReservationMessage'>;
+  | 'chatSchemaReady' | 'listReservationMessages' | 'sendReservationMessage' | 'queuePushTest' | 'getPushTest'>;
 export interface CommerceRuntimeOptions {
   db: Repository;
   reservationsEnabled?: boolean;
@@ -46,6 +46,7 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
     return {
       schemaReady, reservationsEnabled, paymentMode: 'in_store',
       pushEnabled: schemaReady && runtime?.pushEnabled === true,
+      pushTestEnabled: schemaReady && runtime?.pushEnabled === true,
       chatEnabled: schemaReady && Boolean(await runtime?.db.chatSchemaReady()),
       unavailableReason: reservationsEnabled ? null : 'お取り置きは現在準備中です。',
     };
@@ -157,6 +158,20 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
     const actor = await options.staff(request);
     const result = await runtime!.db.announceTimeSale(options.storeId, request.body as TimeSaleInput, options.mutation(request, actor));
     wakePush(); return result;
+  });
+  app.post(base + commerceRoutes.pushTests, {
+    schema: { params: params(), body: object({ installationId: identifier, category: { type: 'string', enum: ['booking', 'marketing'] } }) },
+  }, async request => {
+    if (!(await capabilities(request)).pushTestEnabled) throw new DomainError('PUSH_NOT_CONFIGURED', 503, '通知配信は現在準備中です。');
+    const actor = await options.identity(request);
+    const input = request.body as { installationId: string; category: PushTestCategory };
+    const result = await runtime!.db.queuePushTest(options.storeId, input.installationId, input.category, options.mutation(request, actor));
+    wakePush(); return result;
+  });
+  app.get(base + commerceRoutes.pushTests + '/:id', { schema: { params: params({ id: identifier }) } }, async request => {
+    // Status and opt-out remain readable during an incident that disables new sends.
+    const db = await database(request);
+    return db.getPushTest(options.storeId, pathParams(request).id, await options.identity(request));
   });
 
 }

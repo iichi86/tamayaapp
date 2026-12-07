@@ -63,6 +63,28 @@ describe('Expo push dispatch', () => {
     expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toEqual({ ids: ['receipt-a'] });
     expect(db.completePushJob).toHaveBeenCalledExactlyOnceWith(job().id, 'lease-a');
   });
+  it.each([['booking', 'reservations'], ['marketing', 'time-sales']])('sends a private %s test through the correct channel without a business target', async (category, channelId) => {
+    const testJob = job({ data: { type: 'test', storeId: 'tamaya', eventId: 'push-test:' + job().id, category } });
+    const db = store([testJob]);
+    const send = vi.fn<typeof fetch>().mockResolvedValue(response([{ status: 'ok', id: 'test-ticket' }]));
+    const result = await createExpoPushDispatcher({ store: db, enabled: true, fetchImpl: send }).flush();
+    expect(result).toMatchObject({ accepted: 1, delivered: 0 });
+    expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toEqual([expect.objectContaining({ to: token, channelId, data: testJob.data })]);
+    expect(db.completePushJob).not.toHaveBeenCalled();
+  });
+  it.each([
+    { type: 'test', storeId: 'tamaya', eventId: 'push-test:' + job().id },
+    { type: 'test', storeId: 'tamaya', eventId: 'push-test:' + job().id, category: 'everyone' },
+    { type: 'test', storeId: 'tamaya', eventId: 'wrong-test-id', category: 'booking' },
+    { type: 'test', storeId: 'tamaya', eventId: 'push-test:' + job().id, category: 'booking', reservationId: 'business-target' },
+    { type: 'reservation', storeId: 'tamaya', eventId: 'event-1', category: 'marketing' },
+  ])('rejects ambiguous test payload and channel overrides: %j', async data => {
+    const db = store([job({ data })]);
+    const send = vi.fn<typeof fetch>();
+    await createExpoPushDispatcher({ store: db, enabled: true, fetchImpl: send }).flush();
+    expect(send).not.toHaveBeenCalled();
+    expect(db.failPushJob).toHaveBeenCalledExactlyOnceWith(job().id, 'lease-a', 'INVALID_PUSH_DATA');
+  });
   it.each([false, true])('disables a device rejected in a %s receipt path and never retries it', async receipt => {
     const db = store([job({ ticketId: receipt ? 'receipt-a' : null })]);
     const error = { status: 'error', details: { error: 'DeviceNotRegistered' }, message: 'do-not-log-device-details' };

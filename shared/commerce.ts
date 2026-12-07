@@ -11,6 +11,8 @@ export interface CommerceCapabilities {
   pushEnabled: boolean;
   /** False until the reservation-message schema is available; pickup still works. */
   chatEnabled: boolean;
+  /** Optional for compatibility with servers published before the own-device test API. */
+  pushTestEnabled?: boolean;
   unavailableReason: string | null;
 }
 export interface PickupOffer {
@@ -81,6 +83,15 @@ export interface RegisterPushDevice {
 }
 export interface TimeSaleInput { title: string; body: string }
 export interface TimeSaleResult { id: string; queued: boolean; recipients: number }
+export type PushTestCategory = 'booking' | 'marketing';
+export interface PushTestStatus {
+  id: string;
+  category: PushTestCategory;
+  state: 'pending' | 'leased' | 'accepted' | 'delivered' | 'failed';
+  errorCode: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
 
 /** All methods share the normal authenticated and idempotent production API transport. */
 export interface CommerceApi {
@@ -98,6 +109,8 @@ export interface CommerceApi {
   registerPushDevice(input: RegisterPushDevice): Promise<{ registered: true }>;
   unregisterPushDevice(installationId: string): Promise<{ removed: true }>;
   announceTimeSale(input: TimeSaleInput): Promise<TimeSaleResult>;
+  queuePushTest(installationId: string, category: PushTestCategory): Promise<PushTestStatus>;
+  getPushTest(id: string): Promise<PushTestStatus>;
 }
 
 export const commerceRoutes = {
@@ -108,4 +121,5 @@ export const commerceRoutes = {
   staffReservations: '/commerce/staff/reservations',
   pushDevices: '/commerce/me/push-devices',
   timeSales: '/commerce/staff/time-sales',
+  pushTests: '/commerce/me/push-tests',
 } as const;

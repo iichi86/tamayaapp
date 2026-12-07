@@ -255,6 +255,8 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const onPushEvent = useCallback((target: NotificationTarget, source: 'received' | 'response') => {
     const current = auth.getSnapshot();
     if (current.loading || !current.user?.emailVerified) return;
+    // Own-device diagnostics never open a reservation or refresh customer data.
+    if (target.type === 'test') return;
     if (target.type === 'time_sale') {
       void refresh({ quiet: true });
       if (source === 'response') { setTab('ホーム'); setStaffMode(false); setCommerceOpen(false); setRequestedChatReservationId(null); }

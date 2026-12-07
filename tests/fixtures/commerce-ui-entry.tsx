@@ -106,6 +106,8 @@ const api: CommerceApi = {
   registerPushDevice: async () => ({ registered: true }),
   unregisterPushDevice: async () => ({ removed: true }),
   announceTimeSale: async (input) => { staffCheck(); calls.push({ name: 'announce', input: clone(input) }); return { id: 'sale-fixture', queued: true, recipients: 3 }; },
+  queuePushTest: async () => { throw new Error('Native self-test is outside this isolated commerce fixture'); },
+  getPushTest: async () => { throw new Error('Native self-test is outside this isolated commerce fixture'); },
 };
 
 const controls = {

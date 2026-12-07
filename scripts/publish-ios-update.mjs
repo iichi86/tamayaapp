@@ -170,18 +170,23 @@ function processResult(command, args, { cwd, env, inherit = false } = {}) {
 }
 export const buildArguments = ['build', '--platform', 'ios', '--profile', 'production', '--auto-submit-with-profile', 'update',
   '--freeze-credentials', '--non-interactive', '--no-wait', '--json'];
+export const notificationCredentialArguments = {
+  'configure-notification-build': ['credentials:configure-build', '--platform', 'ios', '--profile', 'production'],
+  'configure-notification-push': ['credentials', '--platform', 'ios'],
+};
 
 async function execute(action, context) {
   if (action === 'check') return processResult(process.execPath, ['scripts/release-check.mjs'], context);
   const args = action === 'install' ? ['ci', '--no-audit', '--no-fund']
     : ['--yes', EAS, ...(action === 'whoami' ? ['whoami'] : action === 'login' ? ['login', '--browser']
-      : action === 'project' ? ['project:info'] : buildArguments)];
+      : action === 'project' ? ['project:info'] : notificationCredentialArguments[action] ?? buildArguments)];
   const program = action === 'install' ? 'npm' : 'npx';
+  const inherit = action === 'login' || Object.hasOwn(notificationCredentialArguments, action);
   // Every command argument here is fixed by this script; paths and secrets are
   // passed via cwd/env, never interpolated into Windows command text.
   return process.platform === 'win32'
-    ? processResult('cmd.exe', ['/d', '/s', '/c', `${program} ${args.join(' ')}`], { ...context, inherit: action === 'login' })
-    : processResult(program, args, { ...context, inherit: action === 'login' });
+    ? processResult('cmd.exe', ['/d', '/s', '/c', `${program} ${args.join(' ')}`], { ...context, inherit })
+    : processResult(program, args, { ...context, inherit });
 }
 
 async function stageRelease(ref) {
@@ -214,7 +219,7 @@ async function journal(root) {
 }
 
 /** No source-file writes. Only a private, exclusive build-request journal is stored. */
-export async function publishUpdate({ root = process.cwd(), ref, inherited = process.env, log = console.log, ports = {} } = {}) {
+export async function publishUpdate({ root = process.cwd(), ref, notificationTest = false, inherited = process.env, log = console.log, ports = {} } = {}) {
   if (compareVersions(process.versions.node, '24.3.0') < 0) throw fail('この更新にはNode.js 24.3.0以上が必要です。ビルドは開始していません。');
   if (!/^[a-f0-9]{40}$/.test(ref ?? '')) throw fail('今回案内された40桁の更新コミットを指定してください。');
   root = await realpath(root);
@@ -243,6 +248,10 @@ export async function publishUpdate({ root = process.cwd(), ref, inherited = pro
       log(`公開サーバーの応答確認：${(readiness.responseMs / 1000).toFixed(1)}秒（回線・サーバー起動待ちを含む）`);
     }
     log(`取り置き受付：${readiness.commerce.reservationsEnabled ? '受付設定あり' : '準備中'}、お支払い：商品受取時に店頭、プッシュ通知：${readiness.commerce.pushEnabled ? '接続設定あり' : '無効'}、予約チャット：対応API・DBあり。通知到達の確認結果ではありません。`);
+    if (notificationTest && (readiness.commerce.reservationsEnabled !== true
+      || readiness.commerce.pushEnabled !== true || readiness.commerce.pushTestEnabled !== true)) {
+      throw fail('実機通知テストには、Renderの既存サービスで取り置き・プッシュ通知と自分の端末だけへのテスト通知APIを有効にする必要があります。接続設定を確認するまでビルドは開始しません。');
+    }
     await verifyPublishedVersion(request);
     const childEnv = { ...inherited, ...publicValues, EAS_NO_VCS: '1', EAS_PROJECT_ROOT: stage.root };
     const context = { cwd: stage.root, env: childEnv };
@@ -253,6 +262,15 @@ export async function publishUpdate({ root = process.cwd(), ref, inherited = pro
     catch { await run('login', context); await run('whoami', context); }
     const project = await run('project', context);
     if (typeof project !== 'string' || !project.includes(PROJECT_ID) || !project.includes('oneight/tamaya-members-demo')) throw fail('ログイン先のExpoプロジェクトを確認できません。ビルドは開始していません。');
+    if (notificationTest) {
+      log('実機通知の署名設定を確認します。Appleへのログイン・2段階認証は、このパソコンのEAS画面で入力してください。');
+      await run('configure-notification-build', context);
+      log('次のEAS画面では production → Push Notifications: Manage your Apple Push Notifications Key → Set up your project to use Push Notifications を選びます。既存キーが使える場合は再利用し、削除・失効は行いません。設定確認後は Go back → Exit で戻ります。');
+      await run('configure-notification-push', context);
+      // The interactive command can also exit without setup. Successful exit is
+      // not APNs readiness or handset-delivery proof; the own-device test follows.
+      log('EASの通知設定操作を終えました。配信設定と実際の受信は、TestFlightの実機テストで確認します。');
+    }
     if (await readFile(join(root, '.env'), 'utf8') !== originalEnv) throw fail('実行中に元の.envが変わったため、ビルドを開始せず停止しました。');
     const history = { state: 'requesting', ref, version: UPDATE_VERSION };
     try { await writeFile(join(root, JOURNAL_FILE), `${JSON.stringify(history)}\n`, { flag: 'wx', mode: 0o600 }); }
@@ -264,7 +282,10 @@ export async function publishUpdate({ root = process.cwd(), ref, inherited = pro
       const records = Array.isArray(parsed) ? parsed : [parsed];
       if (records.length !== 1) throw new Error();
       record = records[0];
-      if (!uuid.test(record?.id ?? '') || record.project?.id !== PROJECT_ID
+      // EAS 25.3.0 emits BuildFragment (also when --auto-submit is used):
+      // its linked EAS project is `app.id`, not `project.id`.
+      if (!uuid.test(record?.id ?? '') || record.app?.id !== PROJECT_ID
+        || record.platform !== 'IOS' || record.appIdentifier !== BUNDLE_ID
         || record.appVersion !== UPDATE_VERSION) throw new Error();
     } catch {
       throw fail('ビルド要求の結果を確認できませんでした。要求履歴を残しており、再実行しても新規作成しません。EASの履歴を担当者へ伝えてください。');
@@ -278,10 +299,16 @@ export async function publishUpdate({ root = process.cwd(), ref, inherited = pro
   } finally { await stage.cleanup?.(); }
 }
 
+export function parseUpdateArguments(args) {
+  if (args[0] !== '--ref' || !/^[a-f0-9]{40}$/.test(args[1] ?? '')
+    || !((args.length === 2) || (args.length === 3 && args[2] === '--notification-test'))) {
+    throw fail('案内された --ref と40桁の更新コミットを指定してください。実機通知の準備には --notification-test を追加します。');
+  }
+  return { ref: args[1], notificationTest: args.length === 3 };
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const args = process.argv.slice(2);
-  const ref = args.length === 2 && args[0] === '--ref' ? args[1] : undefined;
-  publishUpdate({ ref }).catch(error => {
+  Promise.resolve().then(() => publishUpdate(parseUpdateArguments(process.argv.slice(2)))).catch(error => {
     console.error(error instanceof UpdatePreparationError ? error.message : '更新準備で停止しました。秘密情報は表示していません。担当者へこの状態をお知らせください。');
     process.exitCode = 1;
   });

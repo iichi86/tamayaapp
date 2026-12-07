@@ -31,5 +31,7 @@ export function createCommerceClient(request: CommerceTransport): CommerceApi {
     registerPushDevice: (input) => request(commerceRoutes.pushDevices, 'PUT', input),
     unregisterPushDevice: (id) => request(`${commerceRoutes.pushDevices}/${encodeURIComponent(id)}`, 'DELETE'),
     announceTimeSale: (input) => request(commerceRoutes.timeSales, 'POST', input),
+    queuePushTest: (installationId, category) => request(commerceRoutes.pushTests, 'POST', { installationId, category }),
+    getPushTest: (id) => request(`${commerceRoutes.pushTests}/${encodeURIComponent(id)}`),
   };
 }

@@ -57,6 +57,20 @@ describe('commerce uses the existing authenticated, idempotent transport', () =>
     expect(String(url)).not.toContain('09012345678');
     expect(s.api.commerce).not.toHaveProperty('checkout');
   });
+  it('authenticates own-device tests and sends only installation and category, never arbitrary recipients or message data', async () => {
+    const fetcher = vi.fn(async () => json({})) as unknown as typeof fetch;
+    const api = setup(fetcher).api.commerce!;
+    await api.queuePushTest('install-a', 'booking');
+    await api.getPushTest('test/a');
+    const calls = vi.mocked(fetcher).mock.calls;
+    expect(String(calls[0][0])).toMatch(/\/commerce\/me\/push-tests$/);
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ installationId: 'install-a', category: 'booking' });
+    expect(calls[0][1]?.headers).toHaveProperty('Idempotency-Key');
+    expect(String(calls[1][0])).toMatch(/\/commerce\/me\/push-tests\/test%2Fa$/);
+    expect(calls[1][1]?.method).toBe('GET');
+    expect(calls[1][1]?.body).toBeUndefined();
+    for (const [, input] of calls) expect(input?.headers).toHaveProperty('Authorization', 'Bearer fixture-token');
+  });
   it('reuses a reservation operation after an uncertain connection loss and a client restart', async () => {
     const keys: unknown[] = []; let fail = true;
     const fetcher = vi.fn(async (_url, input) => { keys.push((input?.headers as Record<string, string>)['Idempotency-Key']); if (fail) { fail = false; throw new Error('response lost'); } return json({ id: 'reservation-a' }); }) as unknown as typeof fetch;

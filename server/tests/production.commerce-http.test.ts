@@ -63,6 +63,8 @@ async function setup(input: { runtime?: boolean; ready?: boolean; chatReady?: bo
     sendReservationMessage: vi.fn<Repository['sendReservationMessage']>(async (_store, _id, text, _mutation, staffView = false) => ({ ...chatMessage, text, senderRole: staffView ? 'staff' : 'customer' })),
     registerPushDevice: vi.fn<Repository['registerPushDevice']>(async () => ({ registered: true })),
     unregisterPushDevice: vi.fn<Repository['unregisterPushDevice']>(async () => ({ removed: true })),
+    queuePushTest: vi.fn<Repository['queuePushTest']>(async (_store, _installation, category) => ({ id: messageId, category, state: 'pending', errorCode: null, createdAt: instant, updatedAt: instant })),
+    getPushTest: vi.fn<Repository['getPushTest']>(async () => ({ id: messageId, category: 'booking', state: 'accepted', errorCode: null, createdAt: instant, updatedAt: instant })),
     announceTimeSale: vi.fn<Repository['announceTimeSale']>(async () => ({ id: 'sale-fixture', queued: true, recipients: 2 })),
   } satisfies Repository;
   const verifier: ProductionVerifier = { verify: vi.fn(async () => actor), deleteUser: vi.fn(), verifyStaffUid: vi.fn() };
@@ -94,7 +96,7 @@ describe('in-store pickup HTTP readiness', () => {
   it('accepts pickup without any payment gateway or push configuration', async () => {
     const { app, commerceDb } = await setup({ commerce: { pushEnabled: false } });
     const capabilities = (await app.inject({ url: base + '/capabilities' })).json();
-    expect(capabilities).toEqual({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: false, chatEnabled: true, unavailableReason: null });
+    expect(capabilities).toEqual({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: false, pushTestEnabled: false, chatEnabled: true, unavailableReason: null });
     expect(capabilities).not.toHaveProperty('paymentsReady');
     expect(capabilities).not.toHaveProperty('paymentMethods');
     const response = await app.inject({ method: 'POST', url: memberPath, headers, payload: requestBody });
@@ -114,6 +116,79 @@ describe('in-store pickup HTTP readiness', () => {
     expect(db.getMe).toHaveBeenCalledWith('tamaya', actor);
     expect(commerceDb.listOffers).not.toHaveBeenCalled();
     expect(commerceDb.listReservations).not.toHaveBeenCalled();
+  });
+});
+
+describe('own-device push test HTTP contract', () => {
+  const path = base + '/me/push-tests';
+  const payload = { installationId, category: 'booking' };
+  it('queues only the authenticated installation request and wakes the existing worker', async () => {
+    const { app, commerceDb, onQueued } = await setup();
+    const response = await app.inject({ method: 'POST', url: path, headers, payload });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ id: messageId, state: 'pending', category: 'booking' });
+    expect(commerceDb.queuePushTest).toHaveBeenCalledExactlyOnceWith('tamaya', installationId, 'booking', {
+      actor, idempotencyKey: headers['idempotency-key'], fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(onQueued).toHaveBeenCalledOnce();
+    expect(commerceDb.announceTimeSale).not.toHaveBeenCalled();
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect((await app.inject({ url: '/health' })).json().features.pushTestVersion).toBe(1);
+  });
+  it.each([
+    { ...payload, token: 'ExpoPushToken[other-device-token]' }, { ...payload, uid: 'another-user' },
+    { ...payload, storeId: 'another-store' }, { ...payload, title: 'custom title' },
+    { ...payload, body: 'custom content' }, { ...payload, recipients: ['anyone'] },
+    { ...payload, delaySeconds: 0 },
+    { ...payload, category: 'all' }, { ...payload, installationId: 'not-a-uuid' },
+    { category: 'booking' }, { installationId },
+  ])('rejects arbitrary recipients/content and incomplete input: %j', async input => {
+    const { app, commerceDb, onQueued } = await setup();
+    const response = await app.inject({ method: 'POST', url: path, headers, payload: input });
+    expect(response.statusCode).toBe(400);
+    expect(commerceDb.queuePushTest).not.toHaveBeenCalled();
+    expect(onQueued).not.toHaveBeenCalled();
+  });
+  it('requires a verified expected-project actor and an operation key', async () => {
+    const { app, commerceDb, verifier } = await setup();
+    expect((await app.inject({ method: 'POST', url: path, payload })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: path, payload, headers: { authorization: headers.authorization } })).statusCode).toBe(400);
+    vi.mocked(verifier.verify).mockResolvedValue({ ...actor, projectId: 'other-project' });
+    expect((await app.inject({ method: 'POST', url: path, headers, payload })).statusCode).toBe(401);
+    vi.mocked(verifier.verify).mockResolvedValue({ ...actor, emailVerified: false });
+    expect((await app.inject({ method: 'POST', url: path, headers, payload })).statusCode).toBe(403);
+    expect(commerceDb.queuePushTest).not.toHaveBeenCalled();
+  });
+  it('blocks another store before database or identity access', async () => {
+    const { app, commerceDb, verifier } = await setup();
+    for (const [method, url, body] of [
+      ['POST', path, payload], ['GET', path + '/' + messageId, undefined],
+    ] as const) expect((await app.inject({ method, url: url.replace('/stores/tamaya/', '/stores/other/'), headers, payload: body })).statusCode).toBe(404);
+    expect(commerceDb.schemaReady).not.toHaveBeenCalled();
+    expect(verifier.verify).not.toHaveBeenCalled();
+  });
+  it('fails closed without configured delivery while retaining authenticated status reads', async () => {
+    const { app, commerceDb, onQueued } = await setup({ commerce: { pushEnabled: false } });
+    expect((await app.inject({ url: base + '/capabilities' })).json().pushTestEnabled).toBe(false);
+    const blocked = await app.inject({ method: 'POST', url: path, headers, payload });
+    expect(blocked.statusCode).toBe(503);
+    expect(blocked.json().error.code).toBe('PUSH_NOT_CONFIGURED');
+    expect(commerceDb.queuePushTest).not.toHaveBeenCalled();
+    expect(onQueued).not.toHaveBeenCalled();
+    const response = await app.inject({ url: path + '/' + messageId, headers });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().state).toBe('accepted');
+    expect(commerceDb.getPushTest).toHaveBeenCalledExactlyOnceWith('tamaya', messageId, actor);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect((await app.inject({ url: path + '/' + messageId })).statusCode).toBe(401);
+  });
+  it('keeps provider and database failure details private without waking delivery', async () => {
+    const { app, commerceDb, onQueued } = await setup();
+    commerceDb.queuePushTest.mockRejectedValue(new Error('secret-token provider raw content'));
+    const response = await app.inject({ method: 'POST', url: path, headers, payload });
+    expect(response.statusCode).toBe(500);
+    expect(response.body).not.toContain('secret-token');
+    expect(onQueued).not.toHaveBeenCalled();
   });
 });
 
