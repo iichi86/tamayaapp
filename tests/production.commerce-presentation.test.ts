@@ -1,13 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { CommerceCapabilities, PickupReservation } from '../shared/commerce';
-import { canPayReservation, checkoutNavigationUrl, defaultPickupFields, isCommerceAccessError, mergeReservation, parsePickupDateTime, positiveWholeNumber, reservationStatusLabel } from '../src/production/commercePresentation';
+import type { PickupReservation } from '../shared/commerce';
+import { defaultPickupFields, isCommerceAccessError, mergeReservation, parsePickupDateTime, positiveWholeNumber, reservationStatusLabel } from '../src/production/commercePresentation';
 
-const capabilities: CommerceCapabilities = { schemaReady: true, reservationsEnabled: true, paymentsReady: true, pushEnabled: false, paymentMethods: ['card', 'paypay'], unavailableReason: null };
 const reservation = (overrides: Partial<PickupReservation> = {}): PickupReservation => ({
   id: 'reservation-a', offerId: 'offer-a', productName: 'いちご大福', unitPriceYen: 300, quantity: 2, totalAmountYen: 600,
-  desiredPickupAt: '2026-12-12T03:00:00.000Z', note: '', status: 'awaiting_payment', version: 2,
+  desiredPickupAt: '2026-12-12T03:00:00.000Z', note: '', customerName: 'テストのお客様', customerPhone: '09012345678', status: 'approved', version: 2,
   createdAt: '2026-12-11T01:00:00.000Z', updatedAt: '2026-12-11T01:01:00.000Z',
-  paymentExpiresAt: '2026-12-11T01:31:00.000Z', paidAt: null, customer: null, ...overrides,
+  customer: null, ...overrides,
 });
 
 describe('pickup presentation and boundaries', () => {
@@ -29,32 +28,16 @@ describe('pickup presentation and boundaries', () => {
     expect(positiveWholeNumber(' １２ ', '数量', 99)).toBe(12);
     for (const value of ['0', '-1', '1.2', '1e2', '100', 'Infinity', '']) expect(() => positiveWholeNumber(value, '数量', 99)).toThrow();
   });
-  it('only offers payment after approval and before the server deadline when the real payment capability is ready', () => {
-    const now = Date.parse('2026-12-11T01:10:00Z');
-    expect(canPayReservation(reservation(), capabilities, now)).toBe(true);
-    for (const status of ['requested', 'paid', 'rejected', 'refunded', 'refund_required', 'collected'] as const) {
-      expect(canPayReservation(reservation({ status }), capabilities, now)).toBe(false);
-    }
-    expect(canPayReservation(reservation(), { ...capabilities, paymentsReady: false }, now)).toBe(false);
-    expect(canPayReservation(reservation(), { ...capabilities, reservationsEnabled: false }, now)).toBe(false);
-    expect(canPayReservation(reservation(), { ...capabilities, paymentMethods: [] }, now)).toBe(false);
-    expect(canPayReservation(reservation({ paymentExpiresAt: '2026-12-11T01:10:00Z' }), capabilities, now)).toBe(false);
-    expect(canPayReservation(reservation({ paymentExpiresAt: 'not-a-date' }), capabilities, now)).toBe(false);
-    expect(canPayReservation(reservation({ totalAmountYen: 0 }), capabilities, now)).toBe(false);
+  it('only labels a new approved pickup as confirmed and treats historical payment states as needing staff help', () => {
+    expect(reservationStatusLabel('requested')).toBe('お店の確認待ち');
+    expect(reservationStatusLabel('approved')).toBe('取り置き確定');
+    for (const status of ['awaiting_payment', 'paid', 'refund_required', 'refunded'] as const) expect(reservationStatusLabel(status)).toBe('店舗にご確認ください');
+    expect(reservationStatusLabel('expired')).toBe('受付期限切れ');
   });
-  it('rejects browser-return and credential-bearing navigation tricks instead of treating them as payment', () => {
-    expect(checkoutNavigationUrl({ id: 'one', url: 'https://checkout.example.test/session/one', expiresAt: '' })).toBe('https://checkout.example.test/session/one');
-    for (const url of ['javascript:alert(1)', 'http://checkout.example.test', '//checkout.example.test', 'https://user:password@checkout.example.test', 'https://checkout.example.test:8080/session']) {
-      expect(() => checkoutNavigationUrl({ id: 'one', url, expiresAt: '' })).toThrow();
-    }
-    expect(reservationStatusLabel('awaiting_payment')).not.toContain('決済済み');
-    expect(reservationStatusLabel('refund_required')).not.toContain('確定');
-    expect(reservationStatusLabel('refunded')).toBe('返金済み');
-  });
-  it('does not overwrite a newer paid reservation with a stale approval response', () => {
-    const paid = reservation({ status: 'paid', version: 4 });
-    expect(mergeReservation([paid], reservation({ version: 2 }))).toEqual([paid]);
-    expect(mergeReservation([paid], reservation({ status: 'collected', version: 5 }))[0].status).toBe('collected');
+  it('does not overwrite a newer collected reservation with a stale approval response', () => {
+    const collected = reservation({ status: 'collected', version: 4 });
+    expect(mergeReservation([collected], reservation({ version: 2 }))).toEqual([collected]);
+    expect(mergeReservation([reservation()], collected)[0].status).toBe('collected');
   });
   it('recognizes permission and identity losses for immediate private-view removal', () => {
     expect(isCommerceAccessError({ status: 403 })).toBe(true);

@@ -1,24 +1,20 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type {
-  CommerceCapabilities, DecidePickupReservation, PaymentMethod, RegisterPushDevice,
+  CommerceCapabilities, DecidePickupReservation, RegisterPushDevice,
   RequestPickupReservation, SavePickupOffer, TimeSaleInput,
 } from '../../../shared/commerce.js';
 import { commerceRoutes } from '../../../shared/commerce.js';
 import { DomainError } from '../types.js';
 import type { PostgresCommerceDatabase } from './commerceDatabase.js';
-import { disabledPaymentGateway, type PaymentGateway } from './paymentGateway.js';
 import type { ProductionIdentity, ProductionMutation } from './types.js';
 
 type Repository = Pick<PostgresCommerceDatabase,
   'schemaReady' | 'listOffers' | 'saveOffer' | 'requestReservation' | 'listReservations'
-  | 'decideReservation' | 'collectReservation' | 'prepareCheckout' | 'attachCheckout'
-  | 'markCheckoutUnknown' | 'applyPaymentEvent' | 'registerPushDevice' | 'unregisterPushDevice' | 'announceTimeSale'>;
+  | 'decideReservation' | 'collectReservation' | 'registerPushDevice' | 'unregisterPushDevice' | 'announceTimeSale'>;
 export interface CommerceRuntimeOptions {
   db: Repository;
-  gateway?: PaymentGateway;
   reservationsEnabled?: boolean;
   pushEnabled?: boolean;
-  returnOrigin?: string;
   onQueued?: () => void | Promise<void>;
 }
 interface RouteOptions {
@@ -42,24 +38,13 @@ const pathParams = (request: FastifyRequest) => request.params as { storeId: str
 /** Existing Firebase identity/staff/idempotency checks are reused, never bypassed. */
 export async function registerCommerceRoutes(app: FastifyInstance, options: RouteOptions): Promise<void> {
   const runtime = options.runtime;
-  const gateway = runtime?.gateway ?? disabledPaymentGateway();
-  let returnOrigin: string | null = null;
-  try {
-    if (runtime?.returnOrigin) {
-      const url = new URL(runtime.returnOrigin);
-      if (url.protocol === 'https:' && !url.username && !url.password && url.origin === runtime.returnOrigin) returnOrigin = url.origin;
-    }
-  } catch { /* A missing or invalid payment return origin keeps checkout closed. */ }
   async function capabilities(request: FastifyRequest): Promise<CommerceCapabilities> {
     options.configuredStore(request);
     const schemaReady = Boolean(runtime && await runtime.db.schemaReady());
-    const methods = gateway.ready ? [...new Set(gateway.methods)].filter(method => method === 'card' || method === 'paypay') : [];
-    const paymentsReady = schemaReady && gateway.ready && methods.length > 0 && Boolean(returnOrigin);
-    const reservationsEnabled = schemaReady && runtime?.reservationsEnabled === true && paymentsReady;
+    const reservationsEnabled = schemaReady && runtime?.reservationsEnabled === true;
     return {
-      schemaReady, reservationsEnabled, paymentsReady,
+      schemaReady, reservationsEnabled, paymentMode: 'in_store',
       pushEnabled: schemaReady && runtime?.pushEnabled === true,
-      paymentMethods: paymentsReady ? methods : [],
       unavailableReason: reservationsEnabled ? null : 'お取り置きは現在準備中です。',
     };
   }
@@ -89,32 +74,12 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
   app.post(base + commerceRoutes.myReservations, {
     schema: { params: params(), body: object({
       offerId: identifier, expectedOfferVersion: integer, quantity: { type: 'integer', minimum: 1, maximum: 99 },
-      desiredPickupAt: str(40, 20), note: str(500),
+      desiredPickupAt: str(40, 20), note: str(500), customerName: str(80, 1), customerPhone: str(64, 1),
     }) },
   }, async request => {
     const db = await orders(request), actor = await options.identity(request);
     const result = await db.requestReservation(options.storeId, request.body as RequestPickupReservation, options.mutation(request, actor));
     wakePush(); return result;
-  });
-  app.post(base + commerceRoutes.myReservations + '/:id/checkout', {
-    schema: { params: params({ id: identifier }), body: object({ method: { type: 'string', enum: ['card', 'paypay'] } }) },
-  }, async request => {
-    const db = await orders(request), actor = await options.identity(request), method = (request.body as { method: PaymentMethod }).method;
-    if (!gateway.methods.includes(method)) throw new DomainError('PAYMENT_METHOD_UNAVAILABLE', 400, 'この支払い方法は現在利用できません。');
-    const prepared = await db.prepareCheckout(options.storeId, pathParams(request).id, method, options.mutation(request, actor), gateway.provider);
-    if ('existing' in prepared) return prepared.existing;
-    try {
-      const session = await gateway.createCheckout({
-        reservationId: prepared.reservationId, storeId: options.storeId, amountYen: prepared.amountYen, method,
-        returnUrl: returnOrigin! + '/payments/return', expiresAt: prepared.expiresAt, idempotencyKey: prepared.idempotencyKey,
-      });
-      return await db.attachCheckout(options.storeId, prepared.attemptId, prepared.leaseId, session, gateway.provider);
-    } catch (error) {
-      // The provider might have created a session even when the HTTP result is
-      // unknown. Retrying this POST could create a second charge opportunity.
-      try { await db.markCheckoutUnknown(options.storeId, prepared.attemptId, prepared.leaseId); } catch { /* The persisted initial attempt still prevents another POST. */ }
-      throw error;
-    }
   });
   app.get(base + commerceRoutes.staffOffers, { schema: { params: params() } }, async request => {
     const db = await database(request);
@@ -170,25 +135,4 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
     wakePush(); return result;
   });
 
-  // Encapsulated parser preserves the exact signed bytes without changing the
-  // existing application's JSON handling.
-  await app.register(async webhook => {
-    webhook.removeContentTypeParser('application/json');
-    webhook.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
-    webhook.post(base + '/commerce/payments/webhook', { schema: { params: params() }, bodyLimit: 128 * 1024 }, async request => {
-      const db = await database(request);
-      if (!gateway.ready) throw new DomainError('PAYMENTS_NOT_CONFIGURED', 503, 'オンライン先払いは現在準備中です。');
-      if (!Buffer.isBuffer(request.body)) throw new DomainError('INVALID_PAYMENT_EVENT', 400, '決済通知を確認できません。');
-      const event = await gateway.verifyWebhook(request.body, request.headers);
-      if (!event) return { received: true, processed: false };
-      if (event.storeId !== options.storeId || event.provider !== gateway.provider) throw new DomainError('PAYMENT_MISMATCH', 400, '決済通知の対象が一致しません。');
-      const result = await db.applyPaymentEvent(event);
-      wakePush(); return { received: true, ...result };
-    });
-  });
-  app.get('/payments/return', async (_request, reply) => reply.type('text/html; charset=utf-8').send(
-    '<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-    + '<title>むさしの玉屋 お支払いの確認</title><body><h1>アプリで決済状況をご確認ください</h1>'
-    + '<p>この画面だけではお支払いの完了は確定しません。玉屋アプリへ戻り、お取り置き一覧を更新してください。</p>'
-    + '<p><a href="tamaya-members://pickup">玉屋アプリへ戻る</a></p></body></html>'));
 }

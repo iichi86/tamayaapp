@@ -179,6 +179,7 @@ async function main() {
     XDG_CACHE_HOME: resolve(localRoot, 'cache'),
     FIREBASE_EMULATORS_PATH: resolve(localRoot, 'cache/firebase-emulators'),
     APP_ENV: 'local', NODE_ENV: 'development', AUTH_MODE: 'emulator',
+    RESERVATIONS_ENABLED: '1',
     ALLOW_LOCAL_TEST_AUTH: '1', FIREBASE_PROJECT_ID: projectId,
     FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099',
     DATABASE_URL: databaseUrl, DATABASE_MIGRATION_URL: databaseUrl,

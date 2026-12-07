@@ -18,16 +18,16 @@ export function CommerceField({ label, value, onChange, editable = true, multili
 
 export function ReservationDetails({ reservation, staff = false }: { reservation: PickupReservation; staff?: boolean }) {
   return <View style={{ gap: 9 }}>
-    <Tag tone={reservation.status === 'requested' || reservation.status === 'awaiting_payment' ? 'gold'
-      : reservation.status === 'paid' ? 'green' : 'muted'}>{reservationStatusLabel(reservation.status)}</Tag>
+    <Tag tone={reservation.status === 'requested' ? 'gold'
+      : reservation.status === 'approved' ? 'green' : 'muted'}>{reservationStatusLabel(reservation.status)}</Tag>
     <Text style={commerceStyles.productTitle}>{reservation.productName}</Text>
     {staff && reservation.customer && <Text style={styles.body}>{reservation.customer.nickname} さん（会員番号 {reservation.customer.number}）</Text>}
+    <Text selectable style={styles.body}>お名前：{reservation.customerName || '連絡先未登録'}</Text>
+    <Text selectable style={styles.body}>電話番号：{reservation.customerPhone || '連絡先未登録'}</Text>
     <Text style={styles.body}>{reservation.quantity}個 ・ 合計 {yen(reservation.totalAmountYen)}（税込）</Text>
     <Muted>受取希望：{pickupDateTime(reservation.desiredPickupAt)}</Muted>
     {reservation.note ? <Muted>ご連絡：{reservation.note}</Muted> : null}
-    {reservation.status === 'awaiting_payment' && reservation.paymentExpiresAt && <Muted>支払期限：{pickupDateTime(reservation.paymentExpiresAt)}</Muted>}
-    {reservation.status === 'paid' && <Muted>お店でこの画面をご提示ください。</Muted>}
-    {reservation.status === 'refund_required' && <Text style={styles.error}>お支払いについて店舗での確認が必要です。取り置き確定として受け取らず、お店へお問い合わせください。</Text>}
+    {reservation.status === 'approved' && <Muted>お受け取りの際にこの画面をご提示ください。お支払いは店頭でお願いします。</Muted>}
   </View>;
 }
 

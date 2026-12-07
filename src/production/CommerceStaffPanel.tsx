@@ -123,7 +123,7 @@ function StaffCommerceSession({ api, initiallyOpen = false, onChanged, refreshKe
     const updated = await api.decideReservation(reservation.id, { decision, expectedVersion: reservation.version });
     if (!alive.current) return;
     setReservations((current) => mergeReservation(current, updated));
-    setMessage(decision === 'approve' ? '取り置きを承認しました。お客様のお支払いをお待ちください。' : '取り置きの依頼をお断りしました。');
+    setMessage(decision === 'approve' ? '取り置きを承認し、確定しました。お支払いは受取時に店頭でお願いします。' : '取り置きの依頼をお断りしました。');
   }
 
   async function collect(reservation: PickupReservation) {
@@ -143,7 +143,8 @@ function StaffCommerceSession({ api, initiallyOpen = false, onChanged, refreshKe
   }
 
   const canEdit = capabilities?.schemaReady === true && !blocked && !busy;
-  const priority = (row: PickupReservation) => row.status === 'requested' ? 0 : row.status === 'paid' ? 1 : row.status === 'awaiting_payment' ? 2 : 3;
+  const canDecide = canEdit && capabilities?.reservationsEnabled === true && capabilities.paymentMode === 'in_store';
+  const priority = (row: PickupReservation) => row.status === 'requested' ? 0 : row.status === 'approved' ? 1 : 3;
   const ordered = [...reservations].sort((a, b) => priority(a) - priority(b) || a.desiredPickupAt.localeCompare(b.desiredPickupAt));
 
   return <Card style={commerceStyles.smallCard}>
@@ -160,15 +161,15 @@ function StaffCommerceSession({ api, initiallyOpen = false, onChanged, refreshKe
       {capabilities?.schemaReady && !blocked && <>
         {!capabilities.reservationsEnabled && <Muted>{capabilities.unavailableReason ?? 'お客様からの取り置き受付は準備中です。'}</Muted>}
         <Heading>取り置きの依頼</Heading>
-        <Muted>商品と受取希望日時を確認し、用意できる依頼を承認してください。承認後のお支払いが確認されると確定します。</Muted>
+        <Muted>お名前・電話番号・商品・受取希望日時を確認し、用意できる依頼を承認してください。承認すると取り置きが確定します。お支払いは受取時に店頭で受け付けます。</Muted>
         {!ordered.length && <Muted>現在、取り置きの依頼はありません。</Muted>}
         {ordered.map((reservation) => <View key={reservation.id} style={commerceStyles.inset}>
           <ReservationDetails reservation={reservation} staff />
           {reservation.status === 'requested' && <>
-            <Button label="取り置きを承認する" disabled={busy} onPress={() => { void run(() => decide(reservation, 'approve')); }} />
-            <Button label="今回はお断りする" variant="secondary" disabled={busy} onPress={() => { void run(() => decide(reservation, 'reject')); }} />
+            <Button label="取り置きを承認する" disabled={!canDecide} onPress={() => { void run(() => decide(reservation, 'approve')); }} />
+            <Button label="今回はお断りする" variant="secondary" disabled={!canDecide} onPress={() => { void run(() => decide(reservation, 'reject')); }} />
           </>}
-          {reservation.status === 'paid' && <Button label="お渡し完了にする" disabled={busy} onPress={() => { void run(() => collect(reservation)); }} />}
+          {reservation.status === 'approved' && capabilities.paymentMode === 'in_store' && <Button label="お渡し完了にする" disabled={busy} onPress={() => { void run(() => collect(reservation)); }} />}
         </View>)}
 
         <Heading>取り置きの商品</Heading>

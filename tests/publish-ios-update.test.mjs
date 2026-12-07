@@ -18,9 +18,9 @@ const envFile = `# Keep the complete original text.\r\nEXPO_PUBLIC_API_URL=${api
 const journalName = '.env.tamaya-update-1.1.0.json';
 const metadataPath = 'deployment/store.update-1.1.0.json';
 const healthFeatures = { amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true,
-  operationalAudit: false, commerceApiVersion: 1, commerceSchemaReady: true };
-const capabilities = { schemaReady: true, reservationsEnabled: false, paymentsReady: false,
-  pushEnabled: false, paymentMethods: [], unavailableReason: 'お取り置きは現在準備中です。' };
+  operationalAudit: false, commerceApiVersion: 2, commerceSchemaReady: true };
+const capabilities = { schemaReady: true, reservationsEnabled: false, paymentMode: 'in_store',
+  pushEnabled: false, unavailableReason: 'お取り置きは現在準備中です。' };
 const eas = {
   build: { production: { distribution: 'store' } },
   submit: { production: { ios: { ascAppId: '6830628549', bundleIdentifier: bundle } },
@@ -224,27 +224,25 @@ test('the actual 1.1.0 app, package, submit target and metadata agree', async ()
 
 test('missing commerce protocol or migration stops before installation and build reservation', async t => {
   for (const changed of [
-    { commerceApiVersion: undefined }, { commerceApiVersion: 0 }, { commerceApiVersion: 2 },
+    { commerceApiVersion: undefined }, { commerceApiVersion: 0 }, { commerceApiVersion: 1 }, { commerceApiVersion: 3 },
     { commerceSchemaReady: false }, { commerceSchemaReady: undefined },
   ]) {
     const f = await fixture(t);
     f.args.ports.request = async url => url === `${api}/health`
       ? { status: 200, data: { status: 'ok', authMode: 'firebase', features: { ...healthFeatures, ...changed } } }
       : f.request(url);
-    await assert.rejects(publishUpdate(f.args), /004_commerce\.sql/);
+    await assert.rejects(publishUpdate(f.args), /005_pickup_contacts\.sql/);
     assert.deepEqual(f.commands, []);
     await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
   }
 });
 
-test('commerce capabilities must actually match the schema and payment-state contract', async t => {
+test('commerce capabilities must match the contact-enabled pickup and in-store payment contract', async t => {
   for (const changed of [
-    { schemaReady: false }, { pushEnabled: undefined },
-    { paymentsReady: true, paymentMethods: [] },
-    { paymentsReady: false, paymentMethods: ['card'] },
-    { reservationsEnabled: true, paymentsReady: false },
-    { paymentsReady: true, paymentMethods: ['unsupported'] },
-    { paymentsReady: true, paymentMethods: ['card', 'card'] },
+    { schemaReady: false }, { pushEnabled: undefined }, { reservationsEnabled: undefined },
+    { paymentMode: undefined }, { paymentMode: 'online' }, { paymentMode: 'card' },
+    { paymentsReady: true }, { paymentsReady: false }, { paymentMethods: ['card'] }, { paymentMethods: [] },
+    { unavailableReason: { private: 'must-not-be-accepted' } },
   ]) {
     const f = await fixture(t);
     f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
@@ -254,22 +252,31 @@ test('commerce capabilities must actually match the schema and payment-state con
   }
 });
 
-test('a compatible backend can keep unconnected payments and push disabled without claiming a live test', async t => {
+test('a compatible backend can keep pickup and push disabled without requiring online payment settings', async t => {
   const f = await fixture(t);
   await publishUpdate(f.args);
-  assert.match(f.logs.join('\n'), /取り置き受付：準備中、オンライン決済：未接続、プッシュ通知：無効/);
-  assert.match(f.logs.join('\n'), /実決済・通知到達の確認結果ではありません/);
+  assert.match(f.logs.join('\n'), /取り置き受付：準備中、お支払い：商品受取時に店頭、プッシュ通知：無効/);
+  assert.match(f.logs.join('\n'), /通知到達の確認結果ではありません/);
   assert.equal(f.commands.filter(command => command.action === 'build').length, 1);
 });
 
-test('configured connections are also reported as configuration rather than successful live delivery', async t => {
+test('pickup can be enabled independently of online payments and push delivery', async t => {
   const f = await fixture(t);
   f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
-    ? { status: 200, data: { ...capabilities, reservationsEnabled: true, paymentsReady: true,
-      pushEnabled: true, paymentMethods: ['card', 'paypay'], unavailableReason: null } } : f.request(url);
+    ? { status: 200, data: { ...capabilities, reservationsEnabled: true, unavailableReason: null } } : f.request(url);
   await publishUpdate(f.args);
-  assert.match(f.logs.join('\n'), /オンライン決済：接続設定あり、プッシュ通知：接続設定あり/);
-  assert.match(f.logs.join('\n'), /実決済・通知到達の確認結果ではありません/);
+  assert.match(f.logs.join('\n'), /取り置き受付：受付設定あり、お支払い：商品受取時に店頭、プッシュ通知：無効/);
+  assert.equal(f.commands.filter(command => command.action === 'build').length, 1);
+});
+
+test('configured push is reported as configuration rather than successful live delivery', async t => {
+  const f = await fixture(t);
+  f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
+    ? { status: 200, data: { ...capabilities, reservationsEnabled: true,
+      pushEnabled: true, unavailableReason: null } } : f.request(url);
+  await publishUpdate(f.args);
+  assert.match(f.logs.join('\n'), /お支払い：商品受取時に店頭、プッシュ通知：接続設定あり/);
+  assert.match(f.logs.join('\n'), /通知到達の確認結果ではありません/);
 });
 
 test('a stale package, metadata version or submit profile cannot queue the 1.1.0 update', async t => {

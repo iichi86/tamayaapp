@@ -13,15 +13,14 @@ export function createCommerceClient(request: CommerceTransport): CommerceApi {
         // This compatibility fallback is deliberately limited to this one route/status.
         if (typeof cause !== 'object' || cause === null || !('status' in cause) || cause.status !== 404) throw cause;
         return {
-          schemaReady: false, reservationsEnabled: false, paymentsReady: false, pushEnabled: false,
-          paymentMethods: [], unavailableReason: '取り置き・オンライン決済・通知は準備中です。',
+          schemaReady: false, reservationsEnabled: false, paymentMode: 'in_store', pushEnabled: false,
+          unavailableReason: '取り置き・通知は準備中です。',
         };
       }
     },
     listOffers: () => request(commerceRoutes.offers, 'GET', undefined, true),
     listMyReservations: () => request(commerceRoutes.myReservations),
     requestReservation: (input) => request(commerceRoutes.myReservations, 'POST', input),
-    checkout: (id, method) => request(`${commerceRoutes.myReservations}/${encodeURIComponent(id)}/checkout`, 'POST', { method }),
     listStaffOffers: () => request(commerceRoutes.staffOffers),
     saveOffer: ({ id, ...input }) => request(`${commerceRoutes.staffOffers}${id ? `/${encodeURIComponent(id)}` : ''}`, id ? 'PUT' : 'POST', input),
     listStaffReservations: () => request(commerceRoutes.staffReservations),

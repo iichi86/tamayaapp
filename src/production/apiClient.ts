@@ -103,20 +103,7 @@ export function createProductionApi(options: ApiClientOptions): ProductionApi {
         assertIdentity();
         // HTTP status remains meaningful when a proxy returns HTML instead of JSON.
         if (!response.ok && mutation && [400, 404, 409, 422].includes(response.status)) await options.journal.remove(journalKey);
-        if (!response.ok && retryableStatuses.has(response.status)) {
-          // Preserve this one actionable checkout state. A proxy's HTML/other
-          // 5xx remains the generic service error, and the operation ID is kept.
-          if (mutation && response.status === 503 && /^\/commerce\/me\/reservations\/[^/]+\/checkout$/.test(path)
-            && response.headers.get('content-type')?.includes('application/json')) {
-            let detail: ApiErrorBody | null = null;
-            try { detail = await response.json() as ApiErrorBody; } catch { /* A proxy body is not a payment result. */ }
-            if (detail?.error?.code === 'PAYMENT_RESULT_UNKNOWN') {
-              throw new ApiError('PAYMENT_RESULT_UNKNOWN', 503,
-                '決済結果を確認中です。別の支払いを始めず、最新状態に更新してください。解消しない場合はお店へお問い合わせください。');
-            }
-          }
-          throw unavailable(response.status);
-        }
+        if (!response.ok && retryableStatuses.has(response.status)) throw unavailable(response.status);
         let payload: T | ApiErrorBody;
         try { payload = await response.json() as T | ApiErrorBody; }
         catch { throw new ApiError('INVALID_RESPONSE', response.status, 'サーバーからの応答を読み取れませんでした。少し待ってから更新してください。'); }

@@ -22,8 +22,8 @@ describe('commerce uses the existing authenticated, idempotent transport', () =>
     const fetcher = vi.fn(async () => json({ error: { code: 'NOT_FOUND', message: '旧サーバー' } }, 404)) as unknown as typeof fetch;
     const api = setup(fetcher).api.commerce!;
     await expect(api.getCapabilities()).resolves.toEqual({
-      schemaReady: false, reservationsEnabled: false, paymentsReady: false, pushEnabled: false,
-      paymentMethods: [], unavailableReason: '取り置き・オンライン決済・通知は準備中です。',
+      schemaReady: false, reservationsEnabled: false, paymentMode: 'in_store', pushEnabled: false,
+      unavailableReason: '取り置き・通知は準備中です。',
     });
     expect(fetcher).toHaveBeenCalledOnce();
     await expect(api.listOffers()).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' });
@@ -43,25 +43,30 @@ describe('commerce uses the existing authenticated, idempotent transport', () =>
     for (const [, input] of calls.slice(2)) expect(input?.headers).toHaveProperty('Authorization', 'Bearer fixture-token');
     expect(calls.every(([url]) => !String(url).includes('fixture-token'))).toBe(true);
   });
-  it('sends offer version and pickup details, never a client-supplied charge amount', async () => {
+  it('sends required private contact with the offer version, never a client-supplied total or payment flag', async () => {
     const fetcher = vi.fn(async () => json({ id: 'reservation' })) as unknown as typeof fetch;
     const s = setup(fetcher);
-    await s.api.commerce!.requestReservation({ offerId: 'offer-a', expectedOfferVersion: 3, quantity: 2, desiredPickupAt: '2026-12-12T03:00:00Z', note: '連絡' });
+    const reservationInput = { offerId: 'offer-a', expectedOfferVersion: 3, quantity: 2, desiredPickupAt: '2026-12-12T03:00:00Z', note: '連絡', customerName: 'テストのお客様', customerPhone: '09012345678' };
+    await s.api.commerce!.requestReservation(reservationInput);
     const [url, input] = vi.mocked(fetcher).mock.calls[0];
     expect(String(url)).toMatch(/\/commerce\/me\/reservations$/);
-    expect(JSON.parse(String(input?.body))).toEqual({ offerId: 'offer-a', expectedOfferVersion: 3, quantity: 2, desiredPickupAt: '2026-12-12T03:00:00Z', note: '連絡' });
+    expect(JSON.parse(String(input?.body))).toEqual({ offerId: 'offer-a', expectedOfferVersion: 3, quantity: 2, desiredPickupAt: '2026-12-12T03:00:00Z', note: '連絡', customerName: 'テストのお客様', customerPhone: '09012345678' });
     expect(input?.headers).toHaveProperty('Idempotency-Key');
     expect(String(input?.body)).not.toContain('totalAmount');
+    expect(input?.headers).toHaveProperty('Authorization', 'Bearer fixture-token');
+    expect(String(url)).not.toContain('09012345678');
+    expect(s.api.commerce).not.toHaveProperty('checkout');
   });
-  it('reuses a checkout operation after an uncertain connection loss and a client restart', async () => {
+  it('reuses a reservation operation after an uncertain connection loss and a client restart', async () => {
     const keys: unknown[] = []; let fail = true;
-    const fetcher = vi.fn(async (_url, input) => { keys.push((input?.headers as Record<string, string>)['Idempotency-Key']); if (fail) { fail = false; throw new Error('response lost'); } return json({ id: 'checkout', url: 'https://checkout.example.test/one', expiresAt: '' }); }) as unknown as typeof fetch;
+    const fetcher = vi.fn(async (_url, input) => { keys.push((input?.headers as Record<string, string>)['Idempotency-Key']); if (fail) { fail = false; throw new Error('response lost'); } return json({ id: 'reservation-a' }); }) as unknown as typeof fetch;
     const s = setup(fetcher);
-    await expect(s.api.commerce!.checkout('reservation/a', 'paypay')).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
-    await createProductionApi(s.options).commerce!.checkout('reservation/a', 'paypay');
+    const input = { offerId: 'offer-a', expectedOfferVersion: 3, quantity: 2, desiredPickupAt: '2026-12-12T03:00:00Z', note: '', customerName: 'テストのお客様', customerPhone: '09012345678' };
+    await expect(s.api.commerce!.requestReservation(input)).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    await createProductionApi(s.options).commerce!.requestReservation(input);
     expect(keys).toEqual(['commerce-op-1', 'commerce-op-1']);
-    expect(String(vi.mocked(fetcher).mock.calls[0][0])).toMatch(/reservation%2Fa\/checkout$/);
-    expect(JSON.parse(String(vi.mocked(fetcher).mock.calls[0][1]?.body))).toEqual({ method: 'paypay' });
+    expect(String(vi.mocked(fetcher).mock.calls[0][0])).toMatch(/\/commerce\/me\/reservations$/);
+    expect(JSON.parse(String(vi.mocked(fetcher).mock.calls[0][1]?.body))).toEqual(input);
   });
   it('rejects a late private response after an account switch', async () => {
     let done!: (response: Response) => void;
@@ -70,22 +75,6 @@ describe('commerce uses the existing authenticated, idempotent transport', () =>
     await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
     s.changeUser(); done(json([{ id: 'old-private-order' }]));
     await expect(pending).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
-  });
-  it('preserves an unknown payment result and its operation across restart without leaking upstream details', async () => {
-    const keys: unknown[] = [];
-    let first = true;
-    const fetcher = vi.fn(async (_url, input) => {
-      keys.push((input?.headers as Record<string, string>)['Idempotency-Key']);
-      if (first) { first = false; return json({ error: { code: 'PAYMENT_RESULT_UNKNOWN', message: 'private-provider-detail' } }, 503); }
-      return json({ id: 'checkout', url: 'https://checkout.example.test/one', expiresAt: '' });
-    }) as unknown as typeof fetch;
-    const s = setup(fetcher);
-    await expect(s.api.commerce!.checkout('reservation-a', 'card')).rejects.toMatchObject({
-      code: 'PAYMENT_RESULT_UNKNOWN', status: 503, message: expect.stringContaining('別の支払いを始めず'),
-    });
-    expect(fetcher).toHaveBeenCalledTimes(1);
-    await createProductionApi(s.options).commerce!.checkout('reservation-a', 'card');
-    expect(keys).toEqual(['commerce-op-1', 'commerce-op-1']);
   });
   it('routes store mutations, device preferences and time sales with the same operation protection', async () => {
     const fetcher = vi.fn(async () => json({})) as unknown as typeof fetch;

@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type {
-  CheckoutSession, DecidePickupReservation, PaymentMethod, PickupOffer, PickupReservation,
+  DecidePickupReservation, PickupOffer, PickupReservation,
   RegisterPushDevice, RequestPickupReservation, SavePickupOffer, TimeSaleInput, TimeSaleResult,
 } from '../../../shared/commerce.js';
 import { DomainError } from '../types.js';
 import type { ProductionIdentity, ProductionMutation } from './types.js';
-import { assertVerifiedPaymentEvent, type VerifiedPaymentEvent } from './paymentGateway.js';
+import { normalizePickupName, normalizePickupPhone } from '../../../shared/pickupContact.js';
 import { isExpoPushToken, type PushDeliveryJob, type PushDeliveryStore } from './pushDispatcher.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -19,18 +19,10 @@ type Context = { client: PoolClient; store: Store; now: Date; member: Member | n
 type OfferRow = { id: string; name: string; description: string; price_yen: number; published: boolean; version: number; updated_at: Date };
 type ReservationRow = {
   id: string; store_id: string; member_id: string | null; offer_id: string; product_name: string; unit_price_yen: number;
-  quantity: number; total_amount_yen: number; desired_pickup_at: Date; note: string;
+  quantity: number; total_amount_yen: number; desired_pickup_at: Date; note: string; customer_name: string; customer_phone: string;
   status: PickupReservation['status']; version: number; payment_expires_at: Date | null; paid_at: Date | null;
   created_at: Date; updated_at: Date; nickname?: string | null; number?: string | null;
 };
-type AttemptRow = {
-  id: string; store_id: string; reservation_id: string; provider: string; method: PaymentMethod; idempotency_key: string;
-  lease_id: string; lease_until: Date; session_id: string | null; session_url: string | null; expires_at: Date; result_unknown: boolean;
-};
-export type PreparedCheckout = { existing: CheckoutSession } | {
-  attemptId: string; leaseId: string; reservationId: string; amountYen: number; expiresAt: string; idempotencyKey: string;
-};
-
 /** Physical-goods operations only. Card details are never stored by this API. */
 export class PostgresCommerceDatabase implements PushDeliveryStore {
   constructor(readonly pool: Pool, private readonly options: { now?: () => Date; storeId?: string } = {}) {}
@@ -38,9 +30,10 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
   async schemaReady(): Promise<boolean> {
     const result = await this.pool.query<{ ready: boolean }>("SELECT "
       + "to_regclass('tamaya.pickup_offers') IS NOT NULL AND to_regclass('tamaya.pickup_reservations') IS NOT NULL "
-      + "AND to_regclass('tamaya.pickup_checkouts') IS NOT NULL AND to_regclass('tamaya.pickup_payment_events') IS NOT NULL "
       + "AND to_regclass('tamaya.push_devices') IS NOT NULL AND to_regclass('tamaya.push_deliveries') IS NOT NULL "
-      + "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='tamaya' AND table_name='pickup_checkouts' AND column_name='result_unknown' AND is_nullable='NO') AS ready");
+      + "AND EXISTS(SELECT 1 FROM tamaya.schema_migrations WHERE version=5) "
+      + "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='tamaya' AND table_name='pickup_reservations' AND column_name='customer_name' AND is_nullable='NO') "
+      + "AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='tamaya' AND table_name='pickup_reservations' AND column_name='customer_phone' AND is_nullable='NO') AS ready");
     return result.rows[0]?.ready === true;
   }
   private async tx<T>(work: (client: PoolClient, now: Date) => Promise<T>): Promise<T> {
@@ -86,12 +79,11 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
     return { id: row.id, name: row.name, description: row.description, priceYen: row.price_yen, published: row.published, version: row.version, updatedAt: iso(row.updated_at) };
   }
   private reservation(row: ReservationRow, now: Date, exposeCustomer = false): PickupReservation {
-    const status = row.status === 'awaiting_payment' && row.payment_expires_at && row.payment_expires_at <= now ? 'expired'
-      : row.status === 'requested' && row.desired_pickup_at <= now ? 'expired' : row.status;
+    const status = row.status === 'requested' && row.desired_pickup_at <= now ? 'expired' : row.status;
     return { id: row.id, offerId: row.offer_id, productName: row.product_name, unitPriceYen: row.unit_price_yen,
       quantity: row.quantity, totalAmountYen: row.total_amount_yen, desiredPickupAt: iso(row.desired_pickup_at), note: row.note,
       status, version: row.version, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at),
-      paymentExpiresAt: row.payment_expires_at ? iso(row.payment_expires_at) : null, paidAt: row.paid_at ? iso(row.paid_at) : null,
+      customerName: row.customer_name, customerPhone: row.customer_phone,
       customer: exposeCustomer && row.nickname && row.number ? { nickname: row.nickname, number: row.number } : null };
   }
   private async reservationRow(client: PoolClient, storeId: string, id: string, lock = false): Promise<ReservationRow> {
@@ -145,6 +137,9 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
     });
   }
   async requestReservation(storeId: string, input: RequestPickupReservation, mutation: ProductionMutation): Promise<PickupReservation> {
+    const customerName = normalizePickupName(input?.customerName);
+    const customerPhone = normalizePickupPhone(input?.customerPhone);
+    if (!customerName || !customerPhone) fail('INVALID_CONTACT', 400, 'お名前と電話番号を確認してください。');
     if (!input || !uuid.test(input.offerId) || !Number.isSafeInteger(input.expectedOfferVersion)
       || !Number.isSafeInteger(input.quantity) || input.quantity < 1 || input.quantity > 99 || typeof input.note !== 'string' || input.note.length > 500
       || typeof input.desiredPickupAt !== 'string' || !Number.isFinite(new Date(input.desiredPickupAt).getTime())) fail('INVALID_REQUEST', 400, '商品、数量、受取日時を確認してください。');
@@ -156,12 +151,12 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
       if (offer.version !== input.expectedOfferVersion) fail('OFFER_CHANGED', 409, '価格や商品情報が変わりました。最新の表示を確認してください。');
       const total = offer.price_yen * input.quantity;
       if (!Number.isSafeInteger(total) || total > 100_000_000) fail('INVALID_REQUEST', 400, '数量を確認してください。');
-      const count = (await client.query<{ count: string }>("SELECT count(*) AS count FROM tamaya.pickup_reservations WHERE store_id=$1 AND member_id=$2 AND status IN ('requested','awaiting_payment') AND desired_pickup_at>$3", [storeId, member!.id, now])).rows[0];
+      const count = (await client.query<{ count: string }>("SELECT count(*) AS count FROM tamaya.pickup_reservations WHERE store_id=$1 AND member_id=$2 AND status IN ('requested','approved') AND desired_pickup_at>$3", [storeId, member!.id, now])).rows[0];
       if (Number(count.count) >= 10) fail('TOO_MANY_RESERVATIONS', 409, '受付中のお取り置きが多いため、店舗へお問い合わせください。');
       const row = (await client.query<ReservationRow>(
-        'INSERT INTO tamaya.pickup_reservations (id,store_id,member_id,offer_id,product_name,unit_price_yen,quantity,total_amount_yen,desired_pickup_at,note,status,created_at,updated_at) '
-        + "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'requested',$11,$11) RETURNING *",
-        [randomUUID(), storeId, member!.id, offer.id, offer.name, offer.price_yen, input.quantity, total, pickup, input.note.trim(), now])).rows[0];
+        'INSERT INTO tamaya.pickup_reservations (id,store_id,member_id,offer_id,product_name,unit_price_yen,quantity,total_amount_yen,desired_pickup_at,note,customer_name,customer_phone,status,created_at,updated_at) '
+        + "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'requested',$13,$13) RETURNING *",
+        [randomUUID(), storeId, member!.id, offer.id, offer.name, offer.price_yen, input.quantity, total, pickup, input.note.trim(), customerName, customerPhone, now])).rows[0];
       row.nickname = member!.nickname; row.number = member!.number;
       await this.reservationNotice(client, storeId, row, now, true, false);
       return { result: this.reservation(row, now), memberId: member!.id };
@@ -182,9 +177,8 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
       const row = await this.reservationRow(client, storeId, id, true);
       if (row.version !== input.expectedVersion || row.status !== 'requested' || row.desired_pickup_at <= now || !row.member_id) fail('RESERVATION_CHANGED', 409, '取り置きの状態が変わりました。更新してご確認ください。');
       if (!(await client.query("SELECT 1 FROM tamaya.members m JOIN tamaya.stores s ON s.id=m.store_id WHERE m.store_id=$1 AND m.id=$2 AND m.state='active' AND NOT EXISTS(SELECT 1 FROM tamaya.deletion_jobs j WHERE j.firebase_project_id=s.firebase_project_id AND j.uid=m.uid AND j.state='pending')", [storeId, row.member_id])).rowCount) fail('RESERVATION_CHANGED', 409, 'この会員の取り置きは受付できません。');
-      const expires = input.decision === 'approve' ? new Date(Math.min(now.getTime() + 30 * 60_000, row.desired_pickup_at.getTime())) : null;
-      const result = (await client.query<ReservationRow>('UPDATE tamaya.pickup_reservations SET status=$3,payment_expires_at=$4,version=version+1,updated_at=$5 WHERE store_id=$1 AND id=$2 RETURNING *',
-        [storeId, id, input.decision === 'approve' ? 'awaiting_payment' : 'rejected', expires, now])).rows[0];
+      const result = (await client.query<ReservationRow>('UPDATE tamaya.pickup_reservations SET status=$3,payment_expires_at=NULL,version=version+1,updated_at=$4 WHERE store_id=$1 AND id=$2 RETURNING *',
+        [storeId, id, input.decision === 'approve' ? 'approved' : 'rejected', now])).rows[0];
       result.nickname = row.nickname; result.number = row.number;
       await this.reservationNotice(client, storeId, result, now, false, true);
       return { result: this.reservation(result, now, true), memberId: row.member_id };
@@ -193,84 +187,10 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
   async collectReservation(storeId: string, id: string, expectedVersion: number, mutation: ProductionMutation): Promise<PickupReservation> {
     return this.mutate(storeId, mutation, true, async ({ client, now }) => {
       const row = await this.reservationRow(client, storeId, id, true);
-      if (!Number.isSafeInteger(expectedVersion) || row.version !== expectedVersion || row.status !== 'paid') fail('RESERVATION_CHANGED', 409, '決済済みの取り置きだけお渡し済みにできます。');
+      if (!Number.isSafeInteger(expectedVersion) || row.version !== expectedVersion || row.status !== 'approved') fail('RESERVATION_CHANGED', 409, '承認済みの取り置きだけお渡し済みにできます。');
       const result = (await client.query<ReservationRow>("UPDATE tamaya.pickup_reservations SET status='collected',collected_at=$3,version=version+1,updated_at=$3 WHERE store_id=$1 AND id=$2 RETURNING *", [storeId, id, now])).rows[0];
       result.nickname = row.nickname; result.number = row.number;
       return { result: this.reservation(result, now, true), memberId: row.member_id };
-    });
-  }
-
-  async prepareCheckout(storeId: string, id: string, method: PaymentMethod, mutation: ProductionMutation, provider: string): Promise<PreparedCheckout> {
-    if (!['card', 'paypay'].includes(method) || !/^[a-z][a-z0-9_-]{0,31}$/.test(provider)) fail('INVALID_PAYMENT_REQUEST', 400, '支払い方法を確認してください。');
-    return this.tx(async (client, now) => {
-      const { member } = await this.authorize(client, storeId, mutation.actor);
-      const row = await this.reservationRow(client, storeId, id, true);
-      if (row.member_id !== member!.id) fail('RESERVATION_NOT_FOUND', 404, '取り置きが見つかりません。');
-      if (row.status !== 'awaiting_payment' || !row.payment_expires_at || row.payment_expires_at <= now) fail('RESERVATION_NOT_PAYABLE', 409, '現在この取り置きはお支払いできません。');
-      const old = (await client.query<AttemptRow>('SELECT * FROM tamaya.pickup_checkouts WHERE store_id=$1 AND reservation_id=$2 FOR UPDATE', [storeId, id])).rows[0];
-      if (old) {
-        if (old.provider !== provider || old.method !== method) fail('CHECKOUT_ALREADY_STARTED', 409, '先に選んだ支払い方法で決済を開始しています。');
-        if (old.session_id && old.session_url && old.expires_at > now) return { existing: { id: old.session_id, url: old.session_url, expiresAt: iso(old.expires_at) } };
-        if (old.result_unknown || old.lease_until <= now) fail('PAYMENT_RESULT_UNKNOWN', 503, '決済画面の作成結果を確認中です。重複作成せず、店舗へお問い合わせください。');
-        fail('CHECKOUT_PROCESSING', 409, '決済画面を準備しています。少し待ってから確認してください。');
-      }
-      const attemptId = randomUUID(), leaseId = randomUUID();
-      await client.query('INSERT INTO tamaya.pickup_checkouts(id,store_id,reservation_id,provider,method,idempotency_key,lease_id,lease_until,expires_at,created_at,updated_at) '
-        + 'VALUES($1,$2,$3,$4,$5,$10,$6,$7,$8,$9,$9)', [attemptId, storeId, id, provider, method, leaseId, new Date(now.getTime() + 60_000), row.payment_expires_at, now, attemptId]);
-      return { attemptId, leaseId, reservationId: row.id, amountYen: row.total_amount_yen, expiresAt: iso(row.payment_expires_at!), idempotencyKey: attemptId };
-    });
-  }
-  async attachCheckout(storeId: string, attemptId: string, leaseId: string, session: CheckoutSession, provider: string): Promise<CheckoutSession> {
-    if (!session || typeof session.id !== 'string' || session.id.length > 200 || !session.id || !Number.isFinite(new Date(session.expiresAt).getTime())) fail('INVALID_PAYMENT_RESPONSE', 502, '決済画面を確認できませんでした。');
-    let url: URL;
-    try { url = new URL(session.url); } catch { return fail('INVALID_PAYMENT_RESPONSE', 502, '決済画面を確認できませんでした。'); }
-    if (url.protocol !== 'https:' || url.username || url.password || session.url.length > 2048) fail('INVALID_PAYMENT_RESPONSE', 502, '決済画面を確認できませんでした。');
-    return this.tx(async (client, now) => {
-      const lookup = (await client.query<AttemptRow>('SELECT * FROM tamaya.pickup_checkouts WHERE store_id=$1 AND id=$2', [storeId, attemptId])).rows[0];
-      if (!lookup) fail('PAYMENT_RESULT_UNKNOWN', 409, '決済画面の状態を確認できません。');
-      const row = await this.reservationRow(client, storeId, lookup.reservation_id, true);
-      const attempt = (await client.query<AttemptRow>('SELECT * FROM tamaya.pickup_checkouts WHERE store_id=$1 AND id=$2 FOR UPDATE', [storeId, attemptId])).rows[0];
-      if (attempt.lease_id !== leaseId || attempt.provider !== provider || attempt.result_unknown) fail('PAYMENT_RESULT_UNKNOWN', 409, '決済画面の状態を確認できません。');
-      if (row.status !== 'awaiting_payment' || !row.payment_expires_at || row.payment_expires_at <= now || new Date(session.expiresAt) > row.payment_expires_at || new Date(session.expiresAt) <= now) fail('RESERVATION_NOT_PAYABLE', 409, 'お支払いの受付期限を過ぎています。');
-      await client.query('UPDATE tamaya.pickup_checkouts SET session_id=$3,session_url=$4,expires_at=$5,updated_at=$6 WHERE store_id=$1 AND id=$2', [storeId, attemptId, session.id, session.url, session.expiresAt, now]);
-      return { id: session.id, url: session.url, expiresAt: session.expiresAt };
-    });
-  }
-  async markCheckoutUnknown(storeId: string, attemptId: string, leaseId: string): Promise<void> {
-    await this.pool.query('UPDATE tamaya.pickup_checkouts SET result_unknown=true,updated_at=clock_timestamp() WHERE store_id=$1 AND id=$2 AND lease_id=$3 AND session_id IS NULL', [storeId, attemptId, leaseId]);
-  }
-  async applyPaymentEvent(event: VerifiedPaymentEvent): Promise<{ processed: true }> {
-    assertVerifiedPaymentEvent(event);
-    return this.tx(async (client, now) => {
-      const fingerprint = hash(JSON.stringify([event.storeId, event.reservationId, event.sessionId, event.status, event.amountYen, event.currency, event.occurredAt, event.attemptId ?? null, event.method ?? null]));
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['payment-event:' + event.provider + ':' + event.eventId]);
-      const old = (await client.query<{ fingerprint: string }>('SELECT fingerprint FROM tamaya.pickup_payment_events WHERE provider=$1 AND event_id=$2', [event.provider, event.eventId])).rows[0];
-      if (old) {
-        if (old.fingerprint !== fingerprint) fail('PAYMENT_EVENT_CONFLICT', 409, '決済通知の内容が一致しません。');
-        return { processed: true };
-      }
-      const row = await this.reservationRow(client, event.storeId, event.reservationId, true);
-      const attempt = (await client.query<AttemptRow>('SELECT * FROM tamaya.pickup_checkouts WHERE store_id=$1 AND reservation_id=$2 FOR UPDATE', [event.storeId, event.reservationId])).rows[0];
-      if (!attempt || attempt.provider !== event.provider || event.amountYen !== row.total_amount_yen || event.currency !== 'JPY'
-        || (event.method && event.method !== attempt.method)
-        || (attempt.session_id ? attempt.session_id !== event.sessionId : event.attemptId !== attempt.id)) fail('PAYMENT_MISMATCH', 400, '決済通知が取り置きと一致しません。');
-      if (new Date(event.occurredAt).getTime() > now.getTime() + 300_000) fail('PAYMENT_MISMATCH', 400, '決済通知の日時を確認できません。');
-      await client.query('INSERT INTO tamaya.pickup_payment_events(provider,event_id,store_id,reservation_id,session_id,fingerprint,status,amount_yen,occurred_at,processed_at) '
-        + 'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [event.provider, event.eventId, event.storeId, event.reservationId, event.sessionId, fingerprint, event.status, event.amountYen, event.occurredAt, now]);
-      if (!attempt.session_id) await client.query('UPDATE tamaya.pickup_checkouts SET session_id=$3,result_unknown=false,updated_at=$4 WHERE store_id=$1 AND id=$2', [event.storeId, attempt.id, event.sessionId, now]);
-      let next = row.status;
-      if (event.status === 'paid' && !['paid', 'collected', 'refunded', 'refund_required'].includes(row.status)) {
-        const active = row.member_id && (await client.query("SELECT 1 FROM tamaya.members m JOIN tamaya.stores s ON s.id=m.store_id WHERE m.store_id=$1 AND m.id=$2 AND m.state='active' "
-          + "AND NOT EXISTS(SELECT 1 FROM tamaya.deletion_jobs j WHERE j.firebase_project_id=s.firebase_project_id AND j.uid=m.uid AND j.state='pending')", [event.storeId, row.member_id])).rowCount;
-        next = ['awaiting_payment', 'expired'].includes(row.status) && row.payment_expires_at && new Date(event.occurredAt) <= row.payment_expires_at && active ? 'paid' : 'refund_required';
-      } else if (event.status === 'refunded') next = 'refunded';
-      else if (event.status === 'expired' && row.status === 'awaiting_payment') next = 'expired';
-      if (next !== row.status) {
-        const updated = (await client.query<ReservationRow>("UPDATE tamaya.pickup_reservations SET status=$3,paid_at=CASE WHEN $4 THEN COALESCE(paid_at,$5) ELSE paid_at END,version=version+1,updated_at=$6 WHERE store_id=$1 AND id=$2 RETURNING *",
-          [event.storeId, row.id, next, event.status === 'paid', event.occurredAt, now])).rows[0];
-        await this.reservationNotice(client, event.storeId, updated, now);
-      }
-      return { processed: true };
     });
   }
 
@@ -310,13 +230,34 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
       return { result: { id, queued: recipients > 0, recipients } };
     });
   }
-  async expireUnpaidReservations(): Promise<number> {
+  async expirePendingReservations(): Promise<number> {
     if (!await this.schemaReady()) return 0;
     return this.tx(async (client, now) => {
       const rows = (await client.query<ReservationRow>("UPDATE tamaya.pickup_reservations SET status='expired',version=version+1,updated_at=$1 "
-        + "WHERE ($2::text IS NULL OR store_id=$2) AND ((status='requested' AND desired_pickup_at<=$1) OR (status='awaiting_payment' AND payment_expires_at<=$1)) RETURNING *", [now, this.options.storeId ?? null])).rows;
+        + "WHERE ($2::text IS NULL OR store_id=$2) AND status='requested' AND desired_pickup_at<=$1 RETURNING *", [now, this.options.storeId ?? null])).rows;
       for (const row of rows) await this.reservationNotice(client, row.store_id, row, now);
       return rows.length;
+    });
+  }
+
+  /** Contact details and their cached mutation receipts have the same retention. */
+  async purgeOldReservationContacts(): Promise<number> {
+    if (!await this.schemaReady()) return 0;
+    return this.tx(async (client, now) => {
+      // Deletion locks stores before members/receipts/orders. Use that same
+      // outer lock order so receipt scrubbing cannot deadlock with withdrawal.
+      await client.query('SELECT id FROM tamaya.stores WHERE ($1::text IS NULL OR id=$1) ORDER BY id FOR SHARE', [this.options.storeId ?? null]);
+      const cutoff = new Date(now.getTime() - 90 * 86_400_000);
+      const old = (await client.query<{ id: string; store_id: string }>(
+        "SELECT r.id,r.store_id FROM tamaya.pickup_reservations r WHERE ($2::text IS NULL OR r.store_id=$2) AND desired_pickup_at<=$1 "
+        + "AND (customer_name<>'' OR customer_phone<>'' OR note<>'' OR EXISTS (SELECT 1 FROM tamaya.idempotency i WHERE i.store_id=r.store_id AND i.response->>'id'=r.id::text "
+        + "AND (COALESCE(i.response->>'customerName','')<>'' OR COALESCE(i.response->>'customerPhone','')<>'' OR COALESCE(i.response->>'note','')<>'' OR (i.response ? 'customer' AND i.response->'customer' IS DISTINCT FROM 'null'::jsonb)))) FOR UPDATE OF r", [cutoff, this.options.storeId ?? null])).rows;
+      if (!old.length) return 0;
+      const ids = old.map(row => row.id);
+      await client.query("UPDATE tamaya.idempotency i SET response=i.response || '{\"customerName\":\"\",\"customerPhone\":\"\",\"note\":\"\",\"customer\":null}'::jsonb "
+        + "FROM tamaya.pickup_reservations r WHERE r.id=ANY($1::uuid[]) AND i.store_id=r.store_id AND i.response->>'id'=r.id::text", [ids]);
+      await client.query("UPDATE tamaya.pickup_reservations SET customer_name='',customer_phone='',note='' WHERE id=ANY($1::uuid[])", [ids]);
+      return old.length;
     });
   }
 

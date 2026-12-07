@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Pool } from 'pg';
 import type { StoreInfo } from '../../shared/contracts.js';
@@ -6,7 +7,6 @@ import type { PickupOffer, PickupReservation, RequestPickupReservation } from '.
 import { PostgresDatabase } from '../src/production/database.js';
 import { PostgresCommerceDatabase } from '../src/production/commerceDatabase.js';
 import type { ProductionIdentity, ProductionMutation } from '../src/production/types.js';
-import type { VerifiedPaymentEvent } from '../src/production/paymentGateway.js';
 
 // These tests use only an explicitly supplied disposable PostgreSQL database.
 // No Firebase, payment provider, Expo service, or production resource is called.
@@ -55,7 +55,7 @@ suite('PostgreSQL pickup and push transactions (real database, independent conne
     return db.saveOffer(f.id, { name: '検証用どら焼き', description: '検証用・税込価格', priceYen: 350, published }, mutation(f.staff, 'create-offer'));
   }
   function reservationInput(product: PickupOffer): RequestPickupReservation {
-    return { offerId: product.id, expectedOfferVersion: product.version, quantity: 2, desiredPickupAt: new Date(clock.getTime() + 2 * 3_600_000).toISOString(), note: '検証用メモ' };
+    return { offerId: product.id, expectedOfferVersion: product.version, quantity: 2, desiredPickupAt: new Date(clock.getTime() + 2 * 3_600_000).toISOString(), note: '検証用メモ', customerName: '架空 太郎', customerPhone: '０９０－１２３４－５６７８' };
   }
   async function requested(f: Fixture) {
     const product = await offer(f);
@@ -65,18 +65,6 @@ suite('PostgreSQL pickup and push transactions (real database, independent conne
     const reservation = await requested(f);
     return db.decideReservation(f.id, reservation.id, { decision: 'approve', expectedVersion: reservation.version }, mutation(f.staff, 'approve-pickup'));
   }
-  async function savedPaymentSession(f: Fixture, booking: PickupReservation): Promise<VerifiedPaymentEvent> {
-    const sessionId = `test-session-${randomUUID()}`;
-    // Seed the server's persisted checkout result, not a browser return URL or
-    // an arbitrary client claim. Gateway signature tests live in its own suite.
-    await admin.query(`INSERT INTO tamaya.pickup_checkouts
-      (id,store_id,reservation_id,provider,method,idempotency_key,lease_id,lease_until,session_id,session_url,expires_at,created_at,updated_at)
-      VALUES($1,$2,$3,'test_gateway','card',$4,$5,$6,$7,'https://checkout.example.invalid/test',$8,$9,$9)`,
-    [randomUUID(), f.id, booking.id, randomUUID(), randomUUID(), new Date(clock.getTime() + 60_000), sessionId, booking.paymentExpiresAt, clock]);
-    return { provider: 'test_gateway', eventId: `test-event-${randomUUID()}`, reservationId: booking.id, storeId: f.id, sessionId,
-      status: 'paid', amountYen: booking.totalAmountYen, currency: 'JPY', occurredAt: clock.toISOString() };
-  }
-
   it('publishes only selected products and keeps product editing restricted to active staff', async () => {
     const f = await fixture();
     const visible = await offer(f), hidden = await offer(f, false);
@@ -164,7 +152,7 @@ suite('PostgreSQL pickup and push transactions (real database, independent conne
     expect((await db.listReservations(f.id, f.customer))[0].totalAmountYen).toBe(700);
   });
 
-  it('serializes staff approve/reject races and does not allow unpaid collection', async () => {
+  it('serializes staff approve/reject races and confirms directly without any online payment', async () => {
     const f = await fixture(), booking = await requested(f);
     const attempts = await Promise.allSettled([
       db.decideReservation(f.id, booking.id, { decision: 'approve', expectedVersion: booking.version }, mutation(f.staff, 'race-approve')),
@@ -174,59 +162,28 @@ suite('PostgreSQL pickup and push transactions (real database, independent conne
     expect(attempts.find(result => result.status === 'rejected')).toMatchObject({ reason: { statusCode: 409 } });
     const changed = (await db.listReservations(f.id, f.staff, true))[0];
     expect(changed.version).toBe(booking.version + 1);
-    expect(['awaiting_payment', 'rejected']).toContain(changed.status);
-    await expect(db.collectReservation(f.id, booking.id, changed.version, mutation(f.staff, 'unpaid-collection'))).rejects.toMatchObject({ statusCode: 409 });
+    expect(['approved', 'rejected']).toContain(changed.status);
+    expect(changed).not.toHaveProperty('paymentExpiresAt');
+    expect(changed).not.toHaveProperty('paidAt');
+    expect((await admin.query('SELECT 1 FROM tamaya.pickup_checkouts WHERE reservation_id=$1', [booking.id])).rowCount).toBe(0);
   });
 
-  it('rechecks revoked staff before replaying an approval and limits the payment window', async () => {
+  it('rechecks revoked staff before replaying an approval', async () => {
     const f = await fixture(), booking = await requested(f);
     const decision = { decision: 'approve' as const, expectedVersion: booking.version };
     const request = mutation(f.staff, 'idempotent-approval');
     const first = await db.decideReservation(f.id, booking.id, decision, request);
-    expect(first.status).toBe('awaiting_payment');
-    expect(first.paymentExpiresAt).toBe(new Date(clock.getTime() + 30 * 60_000).toISOString());
+    expect(first.status).toBe('approved');
     expect((await other.decideReservation(f.id, booking.id, decision, request)).id).toBe(first.id);
     await membership.setStaff(f.id, f.staff.uid, 'staff', false, mutation(f.owner, 'revoke-approver'));
     await expect(other.decideReservation(f.id, booking.id, decision, request)).rejects.toMatchObject({ statusCode: 403 });
   });
 
-  it('never leaves a payment link valid beyond the requested pickup time', async () => {
-    const f = await fixture(), product = await offer(f);
-    const desiredPickupAt = new Date(clock.getTime() + 5 * 60_000).toISOString();
-    const booking = await db.requestReservation(f.id, { ...reservationInput(product), desiredPickupAt }, mutation(f.customer, 'near-pickup-request'));
-    const result = await db.decideReservation(f.id, booking.id, { decision: 'approve', expectedVersion: booking.version }, mutation(f.staff, 'near-pickup-approve'));
-    expect(result.paymentExpiresAt).toBe(desiredPickupAt);
-  });
-
-  it('requires a saved matching provider, session, store, integer JPY amount and currency before marking paid', async () => {
-    const f = await fixture(), booking = await approved(f), event = await savedPaymentSession(f, booking);
-    const elsewhere = await fixture();
-    for (const changed of [
-      { amountYen: event.amountYen - 1 },
-      { sessionId: 'a-different-provider-session' },
-      { provider: 'another_gateway' },
-      { currency: 'USD' as 'JPY' },
-      { storeId: elsewhere.id },
-      { reservationId: randomUUID() },
-    ]) {
-      await expect(db.applyPaymentEvent({ ...event, ...changed, eventId: `bad-${randomUUID()}` })).rejects.toBeDefined();
-      expect((await db.listReservations(f.id, f.customer))[0].status).toBe('awaiting_payment');
-    }
-    expect((await admin.query('SELECT 1 FROM tamaya.pickup_payment_events WHERE store_id=$1', [f.id])).rowCount).toBe(0);
-    await db.applyPaymentEvent(event);
-    expect((await db.listReservations(f.id, f.customer))[0]).toMatchObject({ status: 'paid', totalAmountYen: 700, paidAt: event.occurredAt });
-  });
-
-  it('processes a verified payment once across concurrent workers, rejects changed event replay, and collects once', async () => {
-    const f = await fixture(), booking = await approved(f), event = await savedPaymentSession(f, booking);
-    await Promise.all([db.applyPaymentEvent(event), other.applyPaymentEvent(event)]);
-    expect((await admin.query('SELECT 1 FROM tamaya.pickup_payment_events WHERE provider=$1 AND event_id=$2', [event.provider, event.eventId])).rowCount).toBe(1);
-    await expect(other.applyPaymentEvent({ ...event, amountYen: event.amountYen + 1 })).rejects.toMatchObject({ statusCode: 409 });
-    const paid = (await db.listReservations(f.id, f.staff, true))[0];
-    expect(paid.status).toBe('paid');
+  it('collects an approved booking once and never awards stamps automatically', async () => {
+    const f = await fixture(), booking = await approved(f);
     const attempts = await Promise.allSettled([
-      db.collectReservation(f.id, paid.id, paid.version, mutation(f.staff, 'collect-a')),
-      other.collectReservation(f.id, paid.id, paid.version, mutation(f.staff, 'collect-b')),
+      db.collectReservation(f.id, booking.id, booking.version, mutation(f.staff, 'collect-a')),
+      other.collectReservation(f.id, booking.id, booking.version, mutation(f.staff, 'collect-b')),
     ]);
     expect(attempts.filter(result => result.status === 'fulfilled')).toHaveLength(1);
     expect(attempts.find(result => result.status === 'rejected')).toMatchObject({ reason: { statusCode: 409 } });
@@ -234,53 +191,111 @@ suite('PostgreSQL pickup and push transactions (real database, independent conne
     expect((await membership.getMe(f.id, f.customer)).member?.stamps).toBe(0);
   });
 
-  it('records a late verified charge as refund required instead of confirming an expired pickup', async () => {
-    const f = await fixture(), booking = await approved(f), event = await savedPaymentSession(f, booking);
-    clock = new Date(new Date(booking.paymentExpiresAt!).getTime() + 1);
-    await db.applyPaymentEvent({ ...event, occurredAt: clock.toISOString() });
-    const late = (await db.listReservations(f.id, f.staff, true))[0];
-    expect(late.status).toBe('refund_required');
-    await expect(db.collectReservation(f.id, late.id, late.version, mutation(f.staff, 'cannot-collect-late'))).rejects.toMatchObject({ statusCode: 409 });
-    await db.applyPaymentEvent({ ...event, eventId: `refund-${randomUUID()}`, status: 'refunded', occurredAt: clock.toISOString() });
-    expect((await db.listReservations(f.id, f.customer))[0].status).toBe('refunded');
+  it.each(['requested', 'rejected', 'cancelled', 'expired', 'paid', 'awaiting_payment', 'refund_required', 'refunded'])(
+    'does not collect an unapproved or legacy %s booking', async status => {
+      const f = await fixture(), booking = await requested(f);
+      await admin.query('UPDATE tamaya.pickup_reservations SET status=$2 WHERE id=$1', [booking.id, status]);
+      await expect(db.collectReservation(f.id, booking.id, booking.version, mutation(f.staff, 'cannot-collect'))).rejects.toMatchObject({ statusCode: 409 });
+    },
+  );
+
+  it('normalizes required contact details independently of the member nickname and rejects invalid details', async () => {
+    const f = await fixture(), product = await offer(f), input = reservationInput(product);
+    const booking = await db.requestReservation(f.id, { ...input, customerName: '  架空 花子  ' }, mutation(f.customer, 'normalized-contact'));
+    expect(booking).toMatchObject({ customerName: '架空 花子', customerPhone: '09012345678' });
+    expect((await membership.getMe(f.id, f.customer)).member?.nickname).toBe('架空会員');
+    for (const changed of [
+      { customerName: '' }, { customerName: '   ' }, { customerName: 'x'.repeat(81) }, { customerName: 'a\nb' },
+      { customerPhone: '' }, { customerPhone: '123' }, { customerPhone: '090-abcd-5678' },
+      { customerName: undefined }, { customerPhone: undefined },
+    ]) {
+      await expect(db.requestReservation(f.id, { ...input, ...changed } as RequestPickupReservation, mutation(f.customer, 'invalid-contact'))).rejects.toMatchObject({ code: 'INVALID_CONTACT' });
+    }
+    expect(await db.listReservations(f.id, f.customer)).toHaveLength(1);
+    const foreign = await db.listReservations(f.id, f.secondCustomer);
+    expect(foreign).toEqual([]);
+    expect(JSON.stringify(await db.listOffers(f.id))).not.toContain('09012345678');
   });
 
-  it('does not accept a paid event for an order that never received shop approval or a saved checkout', async () => {
+  it('expires only pending requests, without expiring an approved pickup at its arrival time', async () => {
+    const f = await fixture(), approvedBooking = await approved(f), pendingBooking = await requested(f);
+    clock = new Date(new Date(approvedBooking.desiredPickupAt).getTime() + 1);
+    const scoped = new PostgresCommerceDatabase(admin, { now: () => clock, storeId: f.id });
+    expect(await scoped.expirePendingReservations()).toBe(1);
+    const bookings = await db.listReservations(f.id, f.customer);
+    expect(bookings.find(row => row.id === approvedBooking.id)?.status).toBe('approved');
+    expect(bookings.find(row => row.id === pendingBooking.id)?.status).toBe('expired');
+    expect((await db.collectReservation(f.id, approvedBooking.id, approvedBooking.version, mutation(f.staff, 'arrival-after-time'))).status).toBe('collected');
+  });
+
+  it('sends generic booking notifications without customer names, phones or notes', async () => {
+    const f = await fixture();
+    for (const [actor, label] of [[f.staff, 'staff'], [f.customer, 'member']] as const) {
+      await db.registerPushDevice(f.id, { installationId: randomUUID(), token: 'ExpoPushToken[' + randomUUID().replaceAll('-', '') + ']', platform: 'ios', bookingUpdates: true, marketing: false }, mutation(actor, 'register-' + label));
+    }
+    await approved(f);
+    const rows = (await admin.query('SELECT title,body,data FROM tamaya.push_deliveries WHERE store_id=$1', [f.id])).rows;
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    for (const value of ['架空 太郎', '09012345678', '検証用メモ']) expect(JSON.stringify(rows)).not.toContain(value);
+  });
+
+  it('retains contacts through 90 days and then clears both order and cached mutation receipts within the store', async () => {
+    const f = await fixture(), elsewhere = await fixture();
+    const booking = await approved(f), anotherStore = await approved(elsewhere);
+    const scoped = new PostgresCommerceDatabase(admin, { now: () => clock, storeId: f.id });
+    clock = new Date(new Date(booking.desiredPickupAt).getTime() + 90 * 86_400_000 - 1);
+    expect(await scoped.purgeOldReservationContacts()).toBe(0);
+    expect((await db.listReservations(f.id, f.customer))[0].customerPhone).toBe('09012345678');
+    clock = new Date(clock.getTime() + 1);
+    expect(await scoped.purgeOldReservationContacts()).toBe(1);
+    const scrubbed = (await db.listReservations(f.id, f.customer))[0];
+    expect(scrubbed).toMatchObject({ customerName: '', customerPhone: '', note: '', status: 'approved' });
+    const receipts = (await admin.query("SELECT response FROM tamaya.idempotency WHERE store_id=$1 AND response->>'id'=$2", [f.id, booking.id])).rows;
+    expect(receipts).toHaveLength(2);
+    for (const receipt of receipts) expect(receipt.response).toMatchObject({ customerName: '', customerPhone: '', note: '' });
+    expect((await db.listReservations(elsewhere.id, elsewhere.customer))[0]).toMatchObject({ id: anotherStore.id, customerPhone: '09012345678' });
+    expect(await scoped.purgeOldReservationContacts()).toBe(0);
+  });
+
+  it('purges legacy cached notes even when the current order contacts were already erased', async () => {
+    const f = await fixture(), booking = await approved(f);
+    await admin.query("UPDATE tamaya.pickup_reservations SET customer_name='',customer_phone='',note='' WHERE id=$1", [booking.id]);
+    await admin.query("UPDATE tamaya.idempotency SET response=response-'customerName'-'customerPhone' WHERE store_id=$1 AND response->>'id'=$2", [f.id, booking.id]);
+    clock = new Date(new Date(booking.desiredPickupAt).getTime() + 90 * 86_400_000);
+    const scoped = new PostgresCommerceDatabase(admin, { now: () => clock, storeId: f.id });
+    expect(await scoped.purgeOldReservationContacts()).toBe(1);
+    const receipts = (await admin.query("SELECT response FROM tamaya.idempotency WHERE store_id=$1 AND response->>'id'=$2", [f.id, booking.id])).rows;
+    expect(receipts).toHaveLength(2);
+    for (const receipt of receipts) expect(receipt.response).toMatchObject({ customerName: '', customerPhone: '', note: '', customer: null });
+    expect(await scoped.purgeOldReservationContacts()).toBe(0);
+  });
+
+  it('scrubs existing detached legacy receipts during migration without deleting their noncontact fields', async () => {
+    const f = await fixture(), booking = await approved(f);
+    await admin.query('UPDATE tamaya.pickup_reservations SET member_id=NULL WHERE id=$1', [booking.id]);
+    await admin.query("UPDATE tamaya.idempotency SET member_id=NULL,response=response-'customerName'-'customerPhone' WHERE store_id=$1 AND response->>'id'=$2", [f.id, booking.id]);
+    const sql = await readFile(new URL('../supabase/005_pickup_contacts.sql', import.meta.url), 'utf8');
+    await admin.query(sql);
+    expect((await admin.query('SELECT customer_name,customer_phone,note FROM tamaya.pickup_reservations WHERE id=$1', [booking.id])).rows[0])
+      .toEqual({ customer_name: '', customer_phone: '', note: '' });
+    const receipts = (await admin.query("SELECT response FROM tamaya.idempotency WHERE store_id=$1 AND response->>'id'=$2", [f.id, booking.id])).rows;
+    expect(receipts).toHaveLength(2);
+    for (const receipt of receipts) expect(receipt.response).toMatchObject({ id: booking.id, totalAmountYen: 700, customerName: '', customerPhone: '', note: '', customer: null });
+  });
+
+  it('applies the contact migration idempotently and keeps legacy order/payment records', async () => {
     const f = await fixture(), booking = await requested(f);
-    const event: VerifiedPaymentEvent = { provider: 'test_gateway', eventId: `unapproved-${randomUUID()}`, reservationId: booking.id,
-      storeId: f.id, sessionId: 'client-invented-session', status: 'paid', amountYen: booking.totalAmountYen, currency: 'JPY', occurredAt: clock.toISOString() };
-    await expect(db.applyPaymentEvent(event)).rejects.toBeDefined();
-    expect((await db.listReservations(f.id, f.customer))[0].status).toBe('requested');
-  });
-
-  it('creates only one checkout opportunity across retries and payment methods', async () => {
-    const f = await fixture(), booking = await approved(f);
-    await expect(db.prepareCheckout(f.id, booking.id, 'card', mutation(f.secondCustomer, 'foreign-checkout'), 'test_gateway')).rejects.toMatchObject({ statusCode: 404 });
-    const plan = await db.prepareCheckout(f.id, booking.id, 'card', mutation(f.customer, 'start-checkout'), 'test_gateway');
-    if ('existing' in plan) throw new Error('Expected first checkout plan');
-    await expect(other.prepareCheckout(f.id, booking.id, 'card', mutation(f.customer, 'parallel-checkout'), 'test_gateway')).rejects.toMatchObject({ statusCode: 409 });
-    await expect(other.prepareCheckout(f.id, booking.id, 'paypay', mutation(f.customer, 'other-method'), 'test_gateway')).rejects.toMatchObject({ statusCode: 409 });
-    const session = { id: 'session-' + randomUUID(), url: 'https://checkout.example.invalid/owned-session', expiresAt: plan.expiresAt };
-    await db.attachCheckout(f.id, plan.attemptId, plan.leaseId, session, 'test_gateway');
-    expect(await other.prepareCheckout(f.id, booking.id, 'card', mutation(f.customer, 'resume-checkout'), 'test_gateway')).toEqual({ existing: session });
-    expect((await admin.query('SELECT count(*)::int AS count FROM tamaya.pickup_checkouts WHERE reservation_id=$1', [booking.id])).rows[0].count).toBe(1);
-    expect((await db.listReservations(f.id, f.customer))[0].status).toBe('awaiting_payment');
-  });
-
-  it('never reposts an unknown provider result and recovers only through a verified bound event', async () => {
-    const f = await fixture(), booking = await approved(f);
-    const plan = await db.prepareCheckout(f.id, booking.id, 'paypay', mutation(f.customer, 'first-provider-call'), 'test_gateway');
-    if ('existing' in plan) throw new Error('Expected plan');
-    await db.markCheckoutUnknown(f.id, plan.attemptId, plan.leaseId);
-    clock = new Date(clock.getTime() + 61_000);
-    await expect(other.prepareCheckout(f.id, booking.id, 'paypay', mutation(f.customer, 'do-not-repost'), 'test_gateway')).rejects.toMatchObject({ code: 'PAYMENT_RESULT_UNKNOWN' });
-    expect((await admin.query('SELECT count(*)::int AS count FROM tamaya.pickup_checkouts WHERE reservation_id=$1', [booking.id])).rows[0].count).toBe(1);
-    const event: VerifiedPaymentEvent = { provider: 'test_gateway', eventId: 'recovered-' + randomUUID(), reservationId: booking.id,
-      storeId: f.id, sessionId: 'recovered-session-' + randomUUID(), status: 'paid', amountYen: booking.totalAmountYen,
-      currency: 'JPY', occurredAt: clock.toISOString(), attemptId: plan.attemptId, method: 'paypay' };
-    await expect(db.applyPaymentEvent({ ...event, attemptId: randomUUID() })).rejects.toBeDefined();
-    await db.applyPaymentEvent(event);
-    expect((await db.listReservations(f.id, f.customer))[0].status).toBe('paid');
+    await admin.query("UPDATE tamaya.pickup_reservations SET status='paid',paid_at=$2 WHERE id=$1", [booking.id, clock]);
+    const sessionId = 'legacy-' + randomUUID();
+    await admin.query(`INSERT INTO tamaya.pickup_checkouts
+      (id,store_id,reservation_id,provider,method,idempotency_key,lease_id,lease_until,session_id,session_url,expires_at,created_at,updated_at)
+      VALUES($1,$2,$3,'legacy','card',$4,$5,$6,$7,'https://example.invalid/history',$8,$8,$8)`,
+      [randomUUID(), f.id, booking.id, randomUUID(), randomUUID(), clock, sessionId, clock]);
+    const sql = await readFile(new URL('../supabase/005_pickup_contacts.sql', import.meta.url), 'utf8');
+    await admin.query(sql); await admin.query(sql);
+    expect(await db.schemaReady()).toBe(true);
+    expect((await admin.query('SELECT status,customer_phone FROM tamaya.pickup_reservations WHERE id=$1', [booking.id])).rows[0]).toMatchObject({ status: 'paid', customer_phone: '09012345678' });
+    expect((await admin.query('SELECT session_id FROM tamaya.pickup_checkouts WHERE reservation_id=$1', [booking.id])).rows[0].session_id).toBe(sessionId);
   });
 
   it('honours marketing opt-in at enqueue and rechecks an opt-out before claiming delivery', async () => {
@@ -339,34 +354,25 @@ suite('PostgreSQL pickup and push transactions (real database, independent conne
     expect((await admin.query('SELECT 1 FROM tamaya.push_devices WHERE token=$1', [device.token])).rowCount).toBe(0);
   });
 
-  it('stops deleted-member notifications immediately and erases notes without removing paid financial records', async () => {
+  it('stops deleted-member notifications and clears contacts from orders and detached staff receipts', async () => {
     const f = await fixture();
     const scoped = new PostgresCommerceDatabase(admin, { now: () => clock, storeId: f.id });
-    const device = { installationId: randomUUID(), token: 'ExpoPushToken[' + randomUUID().replaceAll('-', '') + ']', platform: 'ios' as const, bookingUpdates: true, marketing: true };
-    await db.registerPushDevice(f.id, device, mutation(f.customer, 'device-before-deletion'));
-    const booking = await approved(f), event = await savedPaymentSession(f, booking);
-    await db.applyPaymentEvent(event);
+    await db.registerPushDevice(f.id, { installationId: randomUUID(), token: 'ExpoPushToken[' + randomUUID().replaceAll('-', '') + ']', platform: 'ios', bookingUpdates: true, marketing: true }, mutation(f.customer, 'device-before-deletion'));
+    const booking = await approved(f);
+    // Detached receipts from older deployments must also be scrubbed by the trigger.
+    await admin.query("UPDATE tamaya.idempotency SET member_id=NULL,response=response-'customerName'-'customerPhone' WHERE store_id=$1 AND actor_uid=$2 AND response->>'id'=$3", [f.id, f.staff.uid, booking.id]);
     await membership.requestDeletion(f.id, f.customer);
     expect(await scoped.claimPushJobs(100, 30)).toEqual([]);
     const pending = (await membership.pendingDeletions(f.projectId)).find(value => value.uid === f.customer.uid);
-    expect(pending).toBeDefined();
     await membership.completeDeletion(pending!.id);
-    const row = (await admin.query('SELECT member_id,note,status FROM tamaya.pickup_reservations WHERE id=$1', [booking.id])).rows[0];
-    expect(row).toEqual({ member_id: null, note: '', status: 'paid' });
+    expect((await admin.query('SELECT member_id,customer_name,customer_phone,note,status FROM tamaya.pickup_reservations WHERE id=$1', [booking.id])).rows[0])
+      .toEqual({ member_id: null, customer_name: '', customer_phone: '', note: '', status: 'approved' });
     expect((await admin.query('SELECT 1 FROM tamaya.push_devices WHERE store_id=$1 AND uid=$2', [f.id, f.customer.uid])).rowCount).toBe(0);
     expect((await admin.query('SELECT 1 FROM tamaya.push_deliveries WHERE store_id=$1', [f.id])).rowCount).toBe(0);
-    expect((await admin.query('SELECT 1 FROM tamaya.pickup_payment_events WHERE reservation_id=$1', [booking.id])).rowCount).toBe(1);
-    expect((await admin.query('SELECT 1 FROM tamaya.pickup_checkouts WHERE reservation_id=$1', [booking.id])).rowCount).toBe(1);
+    const receipts = (await admin.query("SELECT response FROM tamaya.idempotency WHERE store_id=$1 AND response->>'id'=$2", [f.id, booking.id])).rows;
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0].response).toMatchObject({ customerName: '', customerPhone: '', note: '', customer: null });
     expect((await db.listReservations(f.id, f.staff, true))[0].customer).toBeNull();
-  });
-
-  it('accepts a verified on-time capture even when its webhook is delayed beyond the payment deadline', async () => {
-    const f = await fixture(), booking = await approved(f), event = await savedPaymentSession(f, booking);
-    clock = new Date(new Date(booking.paymentExpiresAt!).getTime() + 1);
-    await db.expireUnpaidReservations();
-    expect((await db.listReservations(f.id, f.customer))[0].status).toBe('expired');
-    await db.applyPaymentEvent(event);
-    expect((await db.listReservations(f.id, f.customer))[0].status).toBe('paid');
   });
 
   it('uses the restricted server role for commerce while denying direct anonymous SQL', async () => {
@@ -376,7 +382,18 @@ suite('PostgreSQL pickup and push transactions (real database, independent conne
     try {
       expect(await runtime.schemaReady()).toBe(true);
       const product = await runtime.saveOffer(f.id, { name: '最小権限の検証', description: '', priceYen: 300, published: true }, mutation(f.staff, 'runtime-offer'));
-      expect((await runtime.requestReservation(f.id, reservationInput(product), mutation(f.customer, 'runtime-request'))).totalAmountYen).toBe(600);
+      const booking = await runtime.requestReservation(f.id, reservationInput(product), mutation(f.customer, 'runtime-request'));
+      expect(booking.totalAmountYen).toBe(600);
+      const runtimeMembership = new PostgresDatabase(runtimePool, { now: () => clock });
+      await runtimeMembership.requestDeletion(f.id, f.customer);
+      const deletion = (await runtimeMembership.pendingDeletions(f.projectId)).find(job => job.uid === f.customer.uid)!;
+      await runtimeMembership.completeDeletion(deletion.id);
+      expect((await runtime.listReservations(f.id, f.staff, true))[0]).toMatchObject({ customerName: '', customerPhone: '', note: '' });
+      const next = await runtime.requestReservation(f.id, reservationInput(product), mutation(f.secondCustomer, 'runtime-retention-request'));
+      clock = new Date(new Date(next.desiredPickupAt).getTime() + 90 * 86_400_000);
+      const scopedRuntime = new PostgresCommerceDatabase(runtimePool, { now: () => clock, storeId: f.id });
+      expect(await scopedRuntime.purgeOldReservationContacts()).toBe(1);
+      expect((await runtime.listReservations(f.id, f.secondCustomer))[0]).toMatchObject({ customerName: '', customerPhone: '', note: '' });
     } finally { await runtimePool.end(); }
     const client = await admin.connect();
     try {

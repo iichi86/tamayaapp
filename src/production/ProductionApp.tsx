@@ -455,7 +455,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
           : <ScrollView key={commerceOpen ? 'commerce' : tab} style={{ flex: 1 }} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setCommerceRefreshKey(value => value + 1); void refresh(); }} tintColor={theme.green} />}>
             {commerceOpen && api.commerce ? <><CommerceCustomerScreen api={api.commerce} accountKey={user?.emailVerified ? user.uid : null} canReserve={!!member} refreshKey={commerceRefreshKey}
-              onRequireLogin={() => { setCommerceOpen(false); requireLogin(); }} onBack={() => setCommerceOpen(false)} openCheckout={url => Linking.openURL(url)} />
+              onRequireLogin={() => { setCommerceOpen(false); requireLogin(); }} onBack={() => setCommerceOpen(false)} />
               {user?.emailVerified && member && <PushNotificationSettings controller={notifications.controller} snapshot={notifications.snapshot} />}
             </> : <>
             {tab === 'ホーム' && <>

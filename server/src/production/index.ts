@@ -31,9 +31,9 @@ async function main(): Promise<void> {
       allowedOrigins: config.allowedOrigins, localOnly: config.environment === 'local',
       authMode: config.authMode, logger: true, trustProxyHops: config.trustProxyHops,
       commerce: {
-        db: commerceDb, gateway: commerceConfig.gateway,
+        db: commerceDb,
         reservationsEnabled: commerceConfig.reservationsEnabled, pushEnabled: commerceConfig.pushEnabled,
-        returnOrigin: commerceConfig.returnOrigin, onQueued: () => pushWorker?.wake(),
+        onQueued: () => pushWorker?.wake(),
       },
     });
     let processing = false;
@@ -47,11 +47,12 @@ async function main(): Promise<void> {
           if (result.failed) app!.log.warn({ event: 'account_deletion_retry', count: result.failed }, '未完了の退会処理を次回再試行します。');
         } catch { app!.log.warn({ event: 'account_deletion_worker_failed' }, '退会処理の再試行を次回実行します。'); }
         try {
-          if (await commerceDb.expireUnpaidReservations()) pushWorker?.wake();
+          if (await commerceDb.expirePendingReservations()) pushWorker?.wake();
         } catch { app!.log.warn({ event: 'reservation_expiry_failed' }, '取り置きの期限確認を次回再試行します。'); }
         if (Date.now() >= nextRetentionRun) {
           nextRetentionRun = Date.now() + 60 * 60_000;
           try {
+            await commerceDb.purgeOldReservationContacts();
             const counts = await db.purgeDetachedRecords(store.id, config.projectId);
             if (Object.values(counts).some((count) => count > 0)) {
               app!.log.info({ event: 'detached_records_purged', counts }, '90日を経過した退会後の記録を削除しました。');

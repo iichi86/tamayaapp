@@ -40,7 +40,7 @@ function fixture(options: { supported?: boolean; permission?: NotificationPermis
     takeLastResponse: vi.fn(async () => null),
   } satisfies PushNotificationPort;
   const commerce = {
-    getCapabilities: vi.fn(async (): Promise<CommerceCapabilities> => ({ schemaReady: true, reservationsEnabled: true, paymentsReady: true, pushEnabled: true, paymentMethods: ['card'], unavailableReason: null })),
+    getCapabilities: vi.fn(async (): Promise<CommerceCapabilities> => ({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: true, unavailableReason: null })),
     registerPushDevice: vi.fn(async () => ({ registered: true as const })),
     unregisterPushDevice: vi.fn(async () => ({ removed: true as const })),
   };
@@ -181,7 +181,7 @@ describe('notification preference lifecycle', () => {
   });
   it('keeps setup unavailable rather than prompting or claiming a configured delivery', async () => {
     const f = fixture();
-    f.commerce.getCapabilities.mockResolvedValue({ schemaReady: true, reservationsEnabled: false, paymentsReady: false, pushEnabled: false, paymentMethods: [], unavailableReason: 'preparing' });
+    f.commerce.getCapabilities.mockResolvedValue({ schemaReady: true, reservationsEnabled: false, paymentMode: 'in_store', pushEnabled: false, unavailableReason: 'preparing' });
     await f.controller.synchronize(); await f.controller.updatePreferences({ bookingUpdates: true, marketing: false });
     expect(f.port.requestPermission).not.toHaveBeenCalled();
     expect(f.controller.getSnapshot()).toMatchObject({ registered: false, error: '通知の配信準備中です。設定が完了すると利用できます。' });

@@ -1,14 +1,14 @@
 /** Physical goods only. Prices are integer JPY and are always computed by the server. */
 export type PaymentMethod = 'card' | 'paypay';
-export type ReservationStatus = 'requested' | 'awaiting_payment' | 'paid' | 'rejected'
+// Historical payment states remain readable, but no online payment action is exposed.
+export type ReservationStatus = 'requested' | 'approved' | 'awaiting_payment' | 'paid' | 'rejected'
   | 'cancelled' | 'expired' | 'collected' | 'refund_required' | 'refunded';
 
 export interface CommerceCapabilities {
   schemaReady: boolean;
   reservationsEnabled: boolean;
-  paymentsReady: boolean;
+  paymentMode: 'in_store';
   pushEnabled: boolean;
-  paymentMethods: PaymentMethod[];
   unavailableReason: string | null;
 }
 export interface PickupOffer {
@@ -37,12 +37,12 @@ export interface PickupReservation {
   totalAmountYen: number;
   desiredPickupAt: string;
   note: string;
+  customerName: string;
+  customerPhone: string;
   status: ReservationStatus;
   version: number;
   createdAt: string;
   updatedAt: string;
-  paymentExpiresAt: string | null;
-  paidAt: string | null;
   customer: { nickname: string; number: string } | null;
 }
 export interface RequestPickupReservation {
@@ -51,6 +51,8 @@ export interface RequestPickupReservation {
   quantity: number;
   desiredPickupAt: string;
   note: string;
+  customerName: string;
+  customerPhone: string;
 }
 export interface DecidePickupReservation { decision: 'approve' | 'reject'; expectedVersion: number }
 export interface CheckoutSession { id: string; url: string; expiresAt: string }
@@ -70,7 +72,6 @@ export interface CommerceApi {
   listOffers(): Promise<PickupOffer[]>;
   listMyReservations(): Promise<PickupReservation[]>;
   requestReservation(input: RequestPickupReservation): Promise<PickupReservation>;
-  checkout(id: string, method: PaymentMethod): Promise<CheckoutSession>;
   listStaffOffers(): Promise<PickupOffer[]>;
   saveOffer(input: SavePickupOffer): Promise<PickupOffer>;
   listStaffReservations(): Promise<PickupReservation[]>;

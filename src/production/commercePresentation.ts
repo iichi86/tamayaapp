@@ -1,10 +1,10 @@
-import type { CheckoutSession, CommerceCapabilities, PickupReservation, ReservationStatus } from '../../shared/commerce';
+import type { PickupReservation, ReservationStatus } from '../../shared/commerce';
 
 const statusLabels: Record<ReservationStatus, string> = {
-  requested: 'お店の確認待ち', awaiting_payment: '承認済み・お支払い待ち', paid: '決済済み・取り置き確定',
-  rejected: '今回はお受けできませんでした', cancelled: 'キャンセル済み', expired: '受付・支払期限切れ',
-  collected: 'お受け取り済み', refund_required: 'お支払いを店舗で確認中',
-  refunded: '返金済み',
+  requested: 'お店の確認待ち', approved: '取り置き確定',
+  rejected: '今回はお受けできませんでした', cancelled: 'キャンセル済み', expired: '受付期限切れ',
+  collected: 'お受け取り済み', awaiting_payment: '店舗にご確認ください', paid: '店舗にご確認ください',
+  refund_required: '店舗にご確認ください', refunded: '店舗にご確認ください',
 };
 
 export const reservationStatusLabel = (status: ReservationStatus) => statusLabels[status] ?? '状態を確認中';
@@ -42,23 +42,6 @@ export function positiveWholeNumber(input: string, label: string, maximum: numbe
   const value = Number(normalized);
   if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new Error(`${label}は1〜${maximum.toLocaleString('ja-JP')}で入力してください。`);
   return value;
-}
-
-export function canPayReservation(reservation: PickupReservation, capabilities: CommerceCapabilities | null, now = Date.now()): boolean {
-  return capabilities?.reservationsEnabled === true && capabilities.paymentsReady === true
-    && capabilities.paymentMethods.length > 0 && reservation.status === 'awaiting_payment'
-    && Number.isSafeInteger(reservation.totalAmountYen) && reservation.totalAmountYen > 0
-    && (reservation.paymentExpiresAt === null || new Date(reservation.paymentExpiresAt).getTime() > now);
-}
-
-/** The URL comes only from the authenticated server, never from a text field or return query. */
-export function checkoutNavigationUrl(session: CheckoutSession): string {
-  let url: URL;
-  try { url = new URL(session.url); } catch { throw new Error('決済ページを確認できませんでした。もう一度お試しください。'); }
-  if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) {
-    throw new Error('決済ページを確認できませんでした。もう一度お試しください。');
-  }
-  return url.toString();
 }
 
 export function mergeReservation(rows: PickupReservation[], next: PickupReservation): PickupReservation[] {
