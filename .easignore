@@ -13,6 +13,7 @@ playwright-report-production/
 .env*
 local-data/
 .firebase/
+google-services*.json
 **/*service-account*.json
 **/firebase-admin*.json
 **/*firebase-adminsdk*.json

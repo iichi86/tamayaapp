@@ -1,0 +1,177 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type {
+  CommerceCapabilities, DecidePickupReservation, RegisterPushDevice,
+  RequestPickupReservation, SavePickupOffer, TimeSaleInput, PushTestCategory,
+} from '../../../shared/commerce.js';
+import { commerceRoutes } from '../../../shared/commerce.js';
+import { DomainError } from '../types.js';
+import type { PostgresCommerceDatabase } from './commerceDatabase.js';
+import type { ProductionIdentity, ProductionMutation } from './types.js';
+
+type Repository = Pick<PostgresCommerceDatabase,
+  'schemaReady' | 'listOffers' | 'saveOffer' | 'requestReservation' | 'listReservations'
+  | 'decideReservation' | 'collectReservation' | 'registerPushDevice' | 'unregisterPushDevice' | 'announceTimeSale'
+  | 'chatSchemaReady' | 'listReservationMessages' | 'sendReservationMessage' | 'queuePushTest' | 'getPushTest'>;
+export interface CommerceRuntimeOptions {
+  db: Repository;
+  reservationsEnabled?: boolean;
+  pushEnabled?: boolean;
+  onQueued?: () => void | Promise<void>;
+}
+interface RouteOptions {
+  runtime?: CommerceRuntimeOptions;
+  storeId: string;
+  configuredStore(request: FastifyRequest): string;
+  identity(request: FastifyRequest): Promise<ProductionIdentity>;
+  staff(request: FastifyRequest): Promise<ProductionIdentity>;
+  mutation(request: FastifyRequest, actor: ProductionIdentity): ProductionMutation;
+}
+const base = '/v1/stores/:storeId';
+const str = (maxLength: number, minLength = 0) => ({ type: 'string', minLength, maxLength });
+const integer = { type: 'integer', minimum: 1, maximum: 100_000_000 };
+const identifier = { type: 'string', pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' };
+const object = (properties: Record<string, unknown>, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false });
+const params = (extra: Record<string, unknown> = {}) => object({ storeId: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$' }, ...extra });
+const offerFields = { name: str(80, 1), description: str(1000), priceYen: integer, published: { type: 'boolean' } };
+const unavailable = (): never => { throw new DomainError('COMMERCE_NOT_READY', 503, 'お取り置きは現在準備中です。'); };
+const pathParams = (request: FastifyRequest) => request.params as { storeId: string; id: string; installationId: string };
+
+/** Existing Firebase identity/staff/idempotency checks are reused, never bypassed. */
+export async function registerCommerceRoutes(app: FastifyInstance, options: RouteOptions): Promise<void> {
+  const runtime = options.runtime;
+  async function capabilities(request: FastifyRequest): Promise<CommerceCapabilities> {
+    options.configuredStore(request);
+    const schemaReady = Boolean(runtime && await runtime.db.schemaReady());
+    const reservationsEnabled = schemaReady && runtime?.reservationsEnabled === true;
+    return {
+      schemaReady, reservationsEnabled, paymentMode: 'in_store',
+      pushEnabled: schemaReady && runtime?.pushEnabled === true,
+      pushTestEnabled: schemaReady && runtime?.pushEnabled === true,
+      chatEnabled: schemaReady && Boolean(await runtime?.db.chatSchemaReady()),
+      unavailableReason: reservationsEnabled ? null : 'お取り置きは現在準備中です。',
+    };
+  }
+  async function database(request: FastifyRequest): Promise<Repository> {
+    options.configuredStore(request);
+    if (!runtime || !await runtime.db.schemaReady()) unavailable();
+    return runtime!.db;
+  }
+  async function orders(request: FastifyRequest): Promise<Repository> {
+    if (!(await capabilities(request)).reservationsEnabled) unavailable();
+    return runtime!.db;
+  }
+  async function chatDatabase(request: FastifyRequest): Promise<Repository> {
+    const db = await database(request);
+    if (!await db.chatSchemaReady()) throw new DomainError('CHAT_NOT_READY', 503, '取り置きのメッセージは現在準備中です。');
+    return db;
+  }
+  function wakePush() {
+    try {
+      void Promise.resolve(runtime?.onQueued?.()).catch(() => app.log.warn({ event: 'push_wakeup_failed' }, '通知は送信待ちとして保持されています。'));
+    } catch { app.log.warn({ event: 'push_wakeup_failed' }, '通知は送信待ちとして保持されています。'); }
+  }
+  app.get(base + commerceRoutes.capabilities, { schema: { params: params() } }, capabilities);
+  app.get(base + commerceRoutes.offers, { schema: { params: params() } }, async request => {
+    const db = await database(request);
+    return db.listOffers(options.storeId);
+  });
+  app.get(base + commerceRoutes.myReservations, { schema: { params: params() } }, async request => {
+    const db = await database(request);
+    return db.listReservations(options.storeId, await options.identity(request));
+  });
+  app.post(base + commerceRoutes.myReservations, {
+    schema: { params: params(), body: object({
+      offerId: identifier, expectedOfferVersion: integer, quantity: { type: 'integer', minimum: 1, maximum: 99 },
+      desiredPickupAt: str(40, 20), note: str(500), customerName: str(80, 1), customerPhone: str(64, 1),
+    }) },
+  }, async request => {
+    const db = await orders(request), actor = await options.identity(request);
+    const result = await db.requestReservation(options.storeId, request.body as RequestPickupReservation, options.mutation(request, actor));
+    wakePush(); return result;
+  });
+  app.get(base + commerceRoutes.staffOffers, { schema: { params: params() } }, async request => {
+    const db = await database(request);
+    return db.listOffers(options.storeId, await options.staff(request), true);
+  });
+  app.post(base + commerceRoutes.staffOffers, { schema: { params: params(), body: object(offerFields) } }, async request => {
+    const db = await database(request), actor = await options.staff(request);
+    return db.saveOffer(options.storeId, request.body as SavePickupOffer, options.mutation(request, actor));
+  });
+  app.put(base + commerceRoutes.staffOffers + '/:id', {
+    schema: { params: params({ id: identifier }), body: object({ ...offerFields, expectedVersion: integer }) },
+  }, async request => {
+    const db = await database(request), actor = await options.staff(request);
+    return db.saveOffer(options.storeId, { ...request.body as SavePickupOffer, id: pathParams(request).id }, options.mutation(request, actor));
+  });
+  app.get(base + commerceRoutes.staffReservations, { schema: { params: params() } }, async request => {
+    const db = await database(request);
+    return db.listReservations(options.storeId, await options.staff(request), true);
+  });
+  app.post(base + commerceRoutes.staffReservations + '/:id/decision', {
+    schema: { params: params({ id: identifier }), body: object({ decision: { type: 'string', enum: ['approve', 'reject'] }, expectedVersion: integer }) },
+  }, async request => {
+    const db = await orders(request), actor = await options.staff(request);
+    const result = await db.decideReservation(options.storeId, pathParams(request).id, request.body as DecidePickupReservation, options.mutation(request, actor));
+    wakePush(); return result;
+  });
+  app.post(base + commerceRoutes.staffReservations + '/:id/collect', {
+    schema: { params: params({ id: identifier }), body: object({ expectedVersion: integer }) },
+  }, async request => {
+    const db = await database(request), actor = await options.staff(request);
+    return db.collectReservation(options.storeId, pathParams(request).id, (request.body as { expectedVersion: number }).expectedVersion, options.mutation(request, actor));
+  });
+  for (const staffView of [false, true]) {
+    const path = base + (staffView ? commerceRoutes.staffReservations : commerceRoutes.myReservations) + '/:id/messages';
+    app.get(path, { schema: { params: params({ id: identifier }), querystring: object({ before: identifier }, []) } }, async request => {
+      const db = await chatDatabase(request);
+      const actor = await (staffView ? options.staff(request) : options.identity(request));
+      const before = (request.query as { before?: string }).before;
+      return db.listReservationMessages(options.storeId, pathParams(request).id, actor, staffView, before);
+    });
+    app.post(path, { schema: { params: params({ id: identifier }), body: object({ text: str(1000, 1) }) } }, async request => {
+      const text = (request.body as { text: string }).text.trim();
+      if (!text || text.includes('\0')) throw new DomainError('INVALID_REQUEST', 400, 'メッセージは1〜1000文字で入力してください。');
+      const db = await chatDatabase(request);
+      const actor = await (staffView ? options.staff(request) : options.identity(request));
+      const result = await db.sendReservationMessage(options.storeId, pathParams(request).id, text, options.mutation(request, actor), staffView);
+      wakePush(); return result;
+    });
+  }
+  app.put(base + commerceRoutes.pushDevices, {
+    schema: { params: params(), body: object({
+      installationId: identifier, token: str(300, 8), platform: { type: 'string', enum: ['ios', 'android'] },
+      bookingUpdates: { type: 'boolean' }, marketing: { type: 'boolean' },
+    }) },
+  }, async request => {
+    const db = await database(request), actor = await options.identity(request);
+    return db.registerPushDevice(options.storeId, request.body as RegisterPushDevice, options.mutation(request, actor));
+  });
+  app.delete(base + commerceRoutes.pushDevices + '/:installationId', { schema: { params: params({ installationId: identifier }) } }, async request => {
+    // Off/incident mode must still allow an authenticated device to opt out.
+    const db = await database(request), actor = await options.identity(request);
+    return db.unregisterPushDevice(options.storeId, pathParams(request).installationId, options.mutation(request, actor));
+  });
+  app.post(base + commerceRoutes.timeSales, {
+    schema: { params: params(), body: object({ title: str(80, 1), body: str(1000, 1) }) },
+  }, async request => {
+    if (!(await capabilities(request)).pushEnabled) throw new DomainError('PUSH_NOT_CONFIGURED', 503, '通知配信は現在準備中です。');
+    const actor = await options.staff(request);
+    const result = await runtime!.db.announceTimeSale(options.storeId, request.body as TimeSaleInput, options.mutation(request, actor));
+    wakePush(); return result;
+  });
+  app.post(base + commerceRoutes.pushTests, {
+    schema: { params: params(), body: object({ installationId: identifier, category: { type: 'string', enum: ['booking', 'marketing'] } }) },
+  }, async request => {
+    if (!(await capabilities(request)).pushTestEnabled) throw new DomainError('PUSH_NOT_CONFIGURED', 503, '通知配信は現在準備中です。');
+    const actor = await options.identity(request);
+    const input = request.body as { installationId: string; category: PushTestCategory };
+    const result = await runtime!.db.queuePushTest(options.storeId, input.installationId, input.category, options.mutation(request, actor));
+    wakePush(); return result;
+  });
+  app.get(base + commerceRoutes.pushTests + '/:id', { schema: { params: params({ id: identifier }) } }, async request => {
+    // Status and opt-out remain readable during an incident that disables new sends.
+    const db = await database(request);
+    return db.getPushTest(options.storeId, pathParams(request).id, await options.identity(request));
+  });
+
+}

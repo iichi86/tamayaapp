@@ -1,5 +1,6 @@
 import type { ProductionApi, AuthPort } from './ports';
 import type { ApiErrorBody } from '../../shared/contracts';
+import { createCommerceClient } from './commerceClient';
 
 export class ApiError extends Error {
   constructor(public readonly code: string, public readonly status: number, message: string) { super(message); }
@@ -155,6 +156,7 @@ export function createProductionApi(options: ApiClientOptions): ProductionApi {
     try { return await promise; } finally { if (inFlight.get(operation) === promise) inFlight.delete(operation); }
   }
   return {
+    commerce: createCommerceClient(request),
     store: () => request('', 'GET', undefined, true),
     notices: () => request('/notices', 'GET', undefined, true),
     me: () => request('/me?include=member-qr'),

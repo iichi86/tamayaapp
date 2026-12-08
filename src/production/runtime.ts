@@ -19,5 +19,6 @@ export function createProductionRuntime() {
     baseUrl: config.apiUrl, storeId: config.storeId,
     storage: { get: AsyncStorage.getItem, set: AsyncStorage.setItem, remove: AsyncStorage.removeItem },
   });
-  return { auth, api, publicStoreCache, initialStore: publicStoreSnapshot(bundledStore, config.storeId) ?? undefined };
+  return { auth, api, publicStoreCache, initialStore: publicStoreSnapshot(bundledStore, config.storeId) ?? undefined,
+    notificationScope: config.apiUrl + '|' + config.storeId + '|' + config.firebase.projectId };
 }

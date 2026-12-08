@@ -5,7 +5,9 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 
-export const UPDATE_VERSION = '1.0.2';
+export const UPDATE_VERSION = '1.1.0';
+export const UPDATE_METADATA_PATH = `deployment/store.update-${UPDATE_VERSION}.json`;
+export const COMMERCE_API_VERSION = 3;
 export const PROJECT_ID = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
 export const BUNDLE_ID = 'jp.oneeight.tamaya.members';
 export const API_URL = 'https://tamayaapp.onrender.com';
@@ -81,19 +83,65 @@ export async function verifyBackend(expectedStore, request = requestJson) {
         || health.data.features?.embeddedMemberQr !== true || health.data.features?.operationalAudit !== false)) {
       throw fail('先にSupabaseのSQL Editorで003_staff_confirmed_visits.sqlを実行し、Renderで既存サービスのManual Deploy → Deploy latest commitを実行してください。更新設定を確認するまでビルドは開始しません。');
     }
+    if (health.status === 200 && health.data?.status === 'ok'
+      && (health.data.features?.commerceApiVersion !== COMMERCE_API_VERSION
+        || health.data.features?.commerceSchemaReady !== true)) {
+      throw fail('先にSupabaseへ004_commerce.sql、005_pickup_contacts.sql、006_pickup_messages.sqlを順に適用し、Renderへ1.1.0対応のサーバーを反映してください。取り置き・予約チャットのAPIとDBの互換性を確認するまでビルドは開始しません。');
+    }
+    if (health.status === 200 && health.data?.status === 'ok'
+      && health.data.features?.commerceChatReady !== true) {
+      throw fail('先にSupabaseへ006_pickup_messages.sqlを適用し、Renderへ予約チャット対応のサーバーを反映してください。チャット用DBの準備を確認するまでビルドは開始しません。');
+    }
     const store = await request(`${API_URL}/v1/stores/tamaya`);
+    const commerce = await request(`${API_URL}/v1/stores/tamaya/commerce/capabilities`);
     const invalid = await request(`${API_URL}/v1/stores/tamaya/me/qr?format=unknown`);
     const stable = await request(`${API_URL}/v1/stores/tamaya/me/qr?format=stable-v2`);
     if (health.status !== 200 || health.data?.status !== 'ok' || health.data.authMode !== 'firebase'
       || store.status !== 200 || store.data?.id !== 'tamaya'
+      || commerce.status !== 200 || !validCommerceCapabilities(commerce.data)
       || ['termsVersion', 'privacyVersion', 'termsText', 'privacyText', 'supportText'].some(key =>
         typeof expectedStore.legal?.[key] !== 'string' || store.data.legal?.[key] !== expectedStore.legal[key])
       || invalid.status !== 400 || invalid.data?.error?.code !== 'INVALID_REQUEST'
       || stable.status !== 401 || stable.data?.error?.code !== 'UNAUTHENTICATED') throw new Error();
-    return { responseMs: health.elapsedMs };
+    return { responseMs: health.elapsedMs, commerce: commerce.data };
   } catch (error) {
     if (error instanceof UpdatePreparationError) throw error;
     throw fail('先にRenderで既存の tamayaapp.onrender.com のサービスを開き、Manual Deploy → Deploy latest commit を実行してください。完了後にこのコマンドを再実行します。新しいサービスや署名キーの作成は不要です。');
+  }
+}
+
+function validCommerceCapabilities(value) {
+  return object(value) && value.schemaReady === true
+    && ['reservationsEnabled', 'pushEnabled'].every(key => typeof value[key] === 'boolean')
+    && value.chatEnabled === true
+    && value.paymentMode === 'in_store'
+    && !Object.hasOwn(value, 'paymentsReady') && !Object.hasOwn(value, 'paymentMethods')
+    && (value.unavailableReason === null || typeof value.unavailableReason === 'string');
+}
+
+/** Reject an old app, package, submit profile, or metadata before any build work. */
+export async function verifyStagedRelease(root) {
+  const app = await jsonFile(join(root, 'app.json'));
+  const pkg = await jsonFile(join(root, 'package.json'));
+  if (!projectMatches(app) || app.expo.version !== UPDATE_VERSION
+    || pkg.name !== 'tamaya-members-demo' || pkg.version !== UPDATE_VERSION) {
+    throw fail('取得した更新ソースが今回の玉屋アプリ1.1.0と一致しません。');
+  }
+  const eas = await jsonFile(join(root, 'eas.json'));
+  const production = eas.submit?.production?.ios;
+  const update = eas.submit?.update;
+  if (eas.build?.production?.distribution !== 'store'
+    || production?.ascAppId !== APP_ID || production.bundleIdentifier !== BUNDLE_ID
+    || update?.extends !== 'production' || update.ios?.metadataPath !== UPDATE_METADATA_PATH
+    || (update.ios.ascAppId && update.ios.ascAppId !== APP_ID)
+    || (update.ios.bundleIdentifier && update.ios.bundleIdentifier !== BUNDLE_ID)) {
+    throw fail('1.1.0の提出先と掲載情報の設定が一致しません。ビルドは開始していません。');
+  }
+  const metadata = await jsonFile(join(root, UPDATE_METADATA_PATH));
+  if (metadata.configVersion !== 0 || metadata.apple?.version !== UPDATE_VERSION
+    || metadata.apple.info?.ja?.title !== 'むさしの玉屋'
+    || typeof metadata.apple.info.ja.releaseNotes !== 'string' || !metadata.apple.info.ja.releaseNotes.trim()) {
+    throw fail('1.1.0の掲載情報と更新内容を確認できません。旧版の提出を避けるため停止しました。');
   }
 }
 
@@ -122,18 +170,23 @@ function processResult(command, args, { cwd, env, inherit = false } = {}) {
 }
 export const buildArguments = ['build', '--platform', 'ios', '--profile', 'production', '--auto-submit-with-profile', 'update',
   '--freeze-credentials', '--non-interactive', '--no-wait', '--json'];
+export const notificationCredentialArguments = {
+  'configure-notification-build': ['credentials:configure-build', '--platform', 'ios', '--profile', 'production'],
+  'configure-notification-push': ['credentials', '--platform', 'ios'],
+};
 
 async function execute(action, context) {
   if (action === 'check') return processResult(process.execPath, ['scripts/release-check.mjs'], context);
   const args = action === 'install' ? ['ci', '--no-audit', '--no-fund']
     : ['--yes', EAS, ...(action === 'whoami' ? ['whoami'] : action === 'login' ? ['login', '--browser']
-      : action === 'project' ? ['project:info'] : buildArguments)];
+      : action === 'project' ? ['project:info'] : notificationCredentialArguments[action] ?? buildArguments)];
   const program = action === 'install' ? 'npm' : 'npx';
+  const inherit = action === 'login' || Object.hasOwn(notificationCredentialArguments, action);
   // Every command argument here is fixed by this script; paths and secrets are
   // passed via cwd/env, never interpolated into Windows command text.
   return process.platform === 'win32'
-    ? processResult('cmd.exe', ['/d', '/s', '/c', `${program} ${args.join(' ')}`], { ...context, inherit: action === 'login' })
-    : processResult(program, args, { ...context, inherit: action === 'login' });
+    ? processResult('cmd.exe', ['/d', '/s', '/c', `${program} ${args.join(' ')}`], { ...context, inherit })
+    : processResult(program, args, { ...context, inherit });
 }
 
 async function stageRelease(ref) {
@@ -160,18 +213,19 @@ async function journal(root) {
   const path = join(root, JOURNAL_FILE);
   if (!await regularFile(path, true)) return null;
   const value = await jsonFile(path);
-  if (!object(value) || !['requesting', 'queued'].includes(value.state) || !/^[a-f0-9]{40}$/.test(value.ref)
+  if (!object(value) || value.version !== UPDATE_VERSION || !['requesting', 'queued'].includes(value.state) || !/^[a-f0-9]{40}$/.test(value.ref)
     || (value.state === 'queued' && !uuid.test(value.buildId ?? ''))) throw fail('ビルド要求履歴を確認できません。新しいビルドは開始しません。');
   return value;
 }
 
 /** No source-file writes. Only a private, exclusive build-request journal is stored. */
-export async function publishUpdate({ root = process.cwd(), ref, inherited = process.env, log = console.log, ports = {} } = {}) {
+export async function publishUpdate({ root = process.cwd(), ref, notificationTest = false, inherited = process.env, log = console.log, ports = {} } = {}) {
   if (compareVersions(process.versions.node, '24.3.0') < 0) throw fail('この更新にはNode.js 24.3.0以上が必要です。ビルドは開始していません。');
   if (!/^[a-f0-9]{40}$/.test(ref ?? '')) throw fail('今回案内された40桁の更新コミットを指定してください。');
   root = await realpath(root);
   const previous = await journal(root);
   if (previous) {
+    if (previous.ref !== ref) throw fail('同じバージョンの別の更新ソースで要求履歴が残っています。EASの履歴を担当者と確認してください。二重ビルドは開始しません。');
     log(previous.state === 'queued' ? `既にビルドを予約しています：https://expo.dev/accounts/oneight/projects/tamaya-members-demo/builds/${previous.buildId}`
       : 'ビルド要求の履歴が残っています。EASのビルド履歴を担当者と確認してください。二重作成を避けるため停止します。');
     return { state: previous.state, buildId: previous.buildId, reused: true };
@@ -186,14 +240,17 @@ export async function publishUpdate({ root = process.cwd(), ref, inherited = pro
   log('1/4 更新ソースを別フォルダーへ準備します。元のアプリと.envは変更しません。');
   const stage = await (ports.stage ?? stageRelease)(ref);
   try {
-    const app = await jsonFile(join(stage.root, 'app.json'));
-    const pkg = await jsonFile(join(stage.root, 'package.json'));
-    if (!projectMatches(app) || app.expo.version !== UPDATE_VERSION || pkg.name !== 'tamaya-members-demo') throw fail('取得した更新ソースが今回の玉屋アプリと一致しません。');
+    await verifyStagedRelease(stage.root);
     const expected = await jsonFile(join(stage.root, 'server/config/tamaya.json'));
-    log('2/4 公開サーバーの固定QR対応と、App Storeの現在のバージョンを確認します。');
+    log('2/4 公開サーバーの1.1.0互換性・DBと、App Storeの現在のバージョンを確認します。');
     const readiness = await verifyBackend(expected, request);
     if (Number.isFinite(readiness.responseMs) && readiness.responseMs >= 0) {
       log(`公開サーバーの応答確認：${(readiness.responseMs / 1000).toFixed(1)}秒（回線・サーバー起動待ちを含む）`);
+    }
+    log(`取り置き受付：${readiness.commerce.reservationsEnabled ? '受付設定あり' : '準備中'}、お支払い：商品受取時に店頭、プッシュ通知：${readiness.commerce.pushEnabled ? '接続設定あり' : '無効'}、予約チャット：対応API・DBあり。通知到達の確認結果ではありません。`);
+    if (notificationTest && (readiness.commerce.reservationsEnabled !== true
+      || readiness.commerce.pushEnabled !== true || readiness.commerce.pushTestEnabled !== true)) {
+      throw fail('実機通知テストには、Renderの既存サービスで取り置き・プッシュ通知と自分の端末だけへのテスト通知APIを有効にする必要があります。接続設定を確認するまでビルドは開始しません。');
     }
     await verifyPublishedVersion(request);
     const childEnv = { ...inherited, ...publicValues, EAS_NO_VCS: '1', EAS_PROJECT_ROOT: stage.root };
@@ -205,6 +262,15 @@ export async function publishUpdate({ root = process.cwd(), ref, inherited = pro
     catch { await run('login', context); await run('whoami', context); }
     const project = await run('project', context);
     if (typeof project !== 'string' || !project.includes(PROJECT_ID) || !project.includes('oneight/tamaya-members-demo')) throw fail('ログイン先のExpoプロジェクトを確認できません。ビルドは開始していません。');
+    if (notificationTest) {
+      log('実機通知の署名設定を確認します。Appleへのログイン・2段階認証は、このパソコンのEAS画面で入力してください。');
+      await run('configure-notification-build', context);
+      log('次のEAS画面では production → Push Notifications: Manage your Apple Push Notifications Key → Set up your project to use Push Notifications を選びます。既存キーが使える場合は再利用し、削除・失効は行いません。設定確認後は Go back → Exit で戻ります。');
+      await run('configure-notification-push', context);
+      // The interactive command can also exit without setup. Successful exit is
+      // not APNs readiness or handset-delivery proof; the own-device test follows.
+      log('EASの通知設定操作を終えました。配信設定と実際の受信は、TestFlightの実機テストで確認します。');
+    }
     if (await readFile(join(root, '.env'), 'utf8') !== originalEnv) throw fail('実行中に元の.envが変わったため、ビルドを開始せず停止しました。');
     const history = { state: 'requesting', ref, version: UPDATE_VERSION };
     try { await writeFile(join(root, JOURNAL_FILE), `${JSON.stringify(history)}\n`, { flag: 'wx', mode: 0o600 }); }
@@ -216,8 +282,11 @@ export async function publishUpdate({ root = process.cwd(), ref, inherited = pro
       const records = Array.isArray(parsed) ? parsed : [parsed];
       if (records.length !== 1) throw new Error();
       record = records[0];
-      if (!uuid.test(record?.id ?? '') || (record.project?.id && record.project.id !== PROJECT_ID)
-        || (record.appVersion && record.appVersion !== UPDATE_VERSION)) throw new Error();
+      // EAS 25.3.0 emits BuildFragment (also when --auto-submit is used):
+      // its linked EAS project is `app.id`, not `project.id`.
+      if (!uuid.test(record?.id ?? '') || record.app?.id !== PROJECT_ID
+        || record.platform !== 'IOS' || record.appIdentifier !== BUNDLE_ID
+        || record.appVersion !== UPDATE_VERSION) throw new Error();
     } catch {
       throw fail('ビルド要求の結果を確認できませんでした。要求履歴を残しており、再実行しても新規作成しません。EASの履歴を担当者へ伝えてください。');
     }
@@ -230,10 +299,16 @@ export async function publishUpdate({ root = process.cwd(), ref, inherited = pro
   } finally { await stage.cleanup?.(); }
 }
 
+export function parseUpdateArguments(args) {
+  if (args[0] !== '--ref' || !/^[a-f0-9]{40}$/.test(args[1] ?? '')
+    || !((args.length === 2) || (args.length === 3 && args[2] === '--notification-test'))) {
+    throw fail('案内された --ref と40桁の更新コミットを指定してください。実機通知の準備には --notification-test を追加します。');
+  }
+  return { ref: args[1], notificationTest: args.length === 3 };
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const args = process.argv.slice(2);
-  const ref = args.length === 2 && args[0] === '--ref' ? args[1] : undefined;
-  publishUpdate({ ref }).catch(error => {
+  Promise.resolve().then(() => publishUpdate(parseUpdateArguments(process.argv.slice(2)))).catch(error => {
     console.error(error instanceof UpdatePreparationError ? error.message : '更新準備で停止しました。秘密情報は表示していません。担当者へこの状態をお知らせください。');
     process.exitCode = 1;
   });

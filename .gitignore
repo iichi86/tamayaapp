@@ -21,3 +21,6 @@ server/dist/
 local-data/
 .firebase/
 server/secrets/
+google-services*.json
+android/
+ios/

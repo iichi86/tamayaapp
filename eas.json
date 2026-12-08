@@ -11,7 +11,17 @@
       "env": {
         "EXPO_PUBLIC_APP_MODE": "production"
       },
-      "environment": "production"
+      "environment": "production",
+      "android": {
+        "buildType": "app-bundle"
+      }
+    },
+    "preview": {
+      "extends": "production",
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      }
     }
   },
   "submit": {
@@ -27,7 +37,7 @@
     "update": {
       "extends": "production",
       "ios": {
-        "metadataPath": "deployment/store.update-1.0.2.json"
+        "metadataPath": "deployment/store.update-1.1.0.json"
       }
     }
   }

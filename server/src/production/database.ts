@@ -33,7 +33,7 @@ export class PostgresDatabase implements ProductionDatabasePort {
   }
 
   async migrate(): Promise<void> {
-    for (const filename of ['001_initial.sql', '003_staff_confirmed_visits.sql']) {
+    for (const filename of ['001_initial.sql', '003_staff_confirmed_visits.sql', '004_commerce.sql', '005_pickup_contacts.sql', '006_pickup_messages.sql']) {
       let sql: string;
       try { sql = await readFile(new URL(`../../supabase/${filename}`, import.meta.url), 'utf8'); }
       catch (error) {
@@ -555,6 +555,11 @@ export class PostgresDatabase implements ProductionDatabasePort {
       const job = (await client.query<{ id: string; uid: string | null; firebase_project_id: string; state: string }>('SELECT * FROM tamaya.deletion_jobs WHERE id=$1 FOR UPDATE', [jobId])).rows[0];
       if (!job || job.state === 'completed' || !job.uid) return;
       const members = (await client.query<{ id: string }>('SELECT id FROM tamaya.members WHERE store_id=ANY($1) AND uid=$2 FOR UPDATE', [stores, job.uid])).rows.map((row) => row.id);
+      const chat = await client.query<{ present: boolean }>("SELECT to_regclass('tamaya.pickup_messages') IS NOT NULL AS present");
+      if (chat.rows[0]?.present) {
+        // A former staff account may have no customer membership of its own.
+        await client.query("UPDATE tamaya.pickup_messages SET sender_uid='withdrawn:' || id::text WHERE store_id=ANY($1) AND sender_uid=$2", [stores, job.uid]);
+      }
       // Remove cached identity snapshots and references. Detached event records
       // remain until the trusted 90-day maintenance process expires them.
       await client.query('DELETE FROM tamaya.idempotency WHERE store_id=ANY($1) AND (actor_uid=$2 OR member_id=ANY($3::uuid[]) OR response->>\'uid\'=$2)', [stores, job.uid, members]);

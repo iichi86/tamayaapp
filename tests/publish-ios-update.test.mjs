@@ -3,43 +3,63 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
-import { buildArguments, compareVersions, publicEnvironment, publishUpdate, verifyBackend, verifyPublishedVersion } from '../scripts/publish-ios-update.mjs';
+import { fileURLToPath } from 'node:url';
+import { buildArguments, compareVersions, notificationCredentialArguments, parseUpdateArguments, publicEnvironment, publishUpdate, verifyBackend, verifyPublishedVersion, verifyStagedRelease } from '../scripts/publish-ios-update.mjs';
 
 const ref = 'a'.repeat(40);
 const project = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
 const bundle = 'jp.oneeight.tamaya.members';
 const buildId = '11111111-2222-4333-8444-555555555555';
 const api = 'https://tamayaapp.onrender.com';
-const app = { expo: { owner: 'oneight', slug: 'tamaya-members-demo', extra: { eas: { projectId: project } }, ios: { bundleIdentifier: bundle }, version: '1.0.2' } };
+const app = { expo: { owner: 'oneight', slug: 'tamaya-members-demo', extra: { eas: { projectId: project } }, ios: { bundleIdentifier: bundle }, version: '1.1.0' } };
 const legal = { termsVersion: '2026-11-04', privacyVersion: '2026-11-04', termsText: '正式な会員規約', privacyText: '正式な方針', supportText: '店舗へ連絡' };
 const store = { id: 'tamaya', legal };
 const envFile = `# Keep the complete original text.\r\nEXPO_PUBLIC_API_URL=${api}\r\nEXPO_PUBLIC_APP_MODE=production\r\nEXPO_PUBLIC_FIREBASE_PROJECT_ID=tamayaapp\r\nEXPO_PUBLIC_FIREBASE_API_KEY=public-firebase-key\r\nEXPO_PUBLIC_FIREBASE_AUTH_DOMAIN=tamayaapp.firebaseapp.com\r\nEXPO_PUBLIC_FIREBASE_APP_ID=fixture-app\r\nEXPO_IOS_BUNDLE_IDENTIFIER=${bundle}\r\nRELEASE_BUSINESS_APPROVED=1\r\nPRIVATE_DB_PASSWORD="must-never-be-copied-or-logged"\r\n`;
-const journalName = '.env.tamaya-update-1.0.2.json';
+const journalName = '.env.tamaya-update-1.1.0.json';
+const metadataPath = 'deployment/store.update-1.1.0.json';
+const healthFeatures = { amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true,
+  operationalAudit: false, commerceApiVersion: 3, commerceSchemaReady: true, commerceChatReady: true };
+const capabilities = { schemaReady: true, reservationsEnabled: false, paymentMode: 'in_store',
+  pushEnabled: false, chatEnabled: true, unavailableReason: 'お取り置きは現在準備中です。' };
+const readyNotificationCapabilities = { ...capabilities, reservationsEnabled: true, pushEnabled: true,
+  pushTestEnabled: true, unavailableReason: null };
+const buildRecord = { id: buildId, app: { id: project }, platform: 'IOS', appIdentifier: bundle, appVersion: '1.1.0' };
+const eas = {
+  build: { production: { distribution: 'store' } },
+  submit: { production: { ios: { ascAppId: '6830628549', bundleIdentifier: bundle } },
+    update: { extends: 'production', ios: { metadataPath } } },
+};
+const metadata = { configVersion: 0, apple: { version: '1.1.0', info: { ja: {
+  title: 'むさしの玉屋', releaseNotes: 'スタンプ表示を見やすくしました。' } } } };
 
 async function fixture(t) {
   const temporary = await mkdtemp(join(tmpdir(), 'tamaya-release-fixture-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));
   const root = join(temporary, 'original'), stage = join(temporary, 'staged');
   await mkdir(root); await mkdir(join(stage, 'server/config'), { recursive: true });
+  await mkdir(join(stage, 'deployment'));
   await writeFile(join(root, '.env'), envFile);
   await writeFile(join(root, 'app.json'), JSON.stringify({ ...app, expo: { ...app.expo, version: '1.0.0' } }));
   await writeFile(join(stage, 'app.json'), JSON.stringify(app));
-  await writeFile(join(stage, 'package.json'), JSON.stringify({ name: 'tamaya-members-demo' }));
+  await writeFile(join(stage, 'package.json'), JSON.stringify({ name: 'tamaya-members-demo', version: '1.1.0' }));
   await writeFile(join(stage, 'server/config/tamaya.json'), JSON.stringify(store));
+  await writeFile(join(stage, 'eas.json'), JSON.stringify(eas));
+  await writeFile(join(stage, metadataPath), JSON.stringify(metadata));
   const commands = [], logs = [];
   let stageCalls = 0;
   const request = async url => {
-    if (url === `${api}/health`) return { status: 200, data: { status: 'ok', authMode: 'firebase', features: { amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true, operationalAudit: false } } };
+    if (url === `${api}/health`) return { status: 200, data: { status: 'ok', authMode: 'firebase', features: healthFeatures } };
     if (url === `${api}/v1/stores/tamaya`) return { status: 200, data: store };
+    if (url === `${api}/v1/stores/tamaya/commerce/capabilities`) return { status: 200, data: capabilities };
     if (url.endsWith('?format=unknown')) return { status: 400, data: { error: { code: 'INVALID_REQUEST' } } };
     if (url.endsWith('?format=stable-v2')) return { status: 401, data: { error: { code: 'UNAUTHENTICATED' } } };
-    if (url.startsWith('https://itunes.apple.com/')) return { status: 200, data: { resultCount: 1, results: [{ trackId: 6830628549, bundleId: bundle, version: '1.0.0' }] } };
+    if (url.startsWith('https://itunes.apple.com/')) return { status: 200, data: { resultCount: 1, results: [{ trackId: 6830628549, bundleId: bundle, version: '1.0.2' }] } };
     assert.fail(`Unexpected test request: ${url}`);
   };
   const execute = async (action, context) => {
     commands.push({ action, context });
     if (action === 'project') return `fullName @oneight/tamaya-members-demo\nID ${project}`;
-    if (action === 'build') return JSON.stringify([{ id: buildId, project: { id: project }, appVersion: '1.0.2' }]);
+    if (action === 'build') return JSON.stringify([buildRecord]);
     return 'fixture';
   };
   return { root, stage, commands, logs, request, execute,
@@ -134,7 +154,7 @@ test('a staged project or version mismatch cannot run commands', async t => {
 });
 
 test('already published or unavailable App Store state cannot create a build', async t => {
-  for (const version of ['1.0.2', '1.1.0', null]) {
+  for (const version of ['1.1.0', '1.2.0', null]) {
     const f = await fixture(t);
     f.args.ports.request = async url => url.startsWith('https://itunes.apple.com/')
       ? { status: 200, data: version ? { resultCount: 1, results: [{ trackId: 6830628549, bundleId: bundle, version }] } : { resultCount: 0, results: [] } }
@@ -198,5 +218,222 @@ test('backend preflight rejects policy differences and never accepts HTML or a w
 test('the App Store lookup must match the exact app id and bundle', async t => {
   const f = await fixture(t);
   await assert.rejects(verifyPublishedVersion(async () => ({ status: 200, data: { resultCount: 1, results: [{ trackId: 6830628549, bundleId: 'other.app', version: '1.0.0' }] } })), /一般公開を確認できません/);
-  assert.equal(await verifyPublishedVersion(f.request), '1.0.0');
+  assert.equal(await verifyPublishedVersion(f.request), '1.0.2');
+});
+
+test('the actual 1.1.0 app, package, submit target and metadata agree', async () => {
+  await verifyStagedRelease(fileURLToPath(new URL('..', import.meta.url)));
+});
+
+test('missing commerce protocol or migration stops before installation and build reservation', async t => {
+  for (const changed of [
+    { commerceApiVersion: undefined }, { commerceApiVersion: 0 }, { commerceApiVersion: 1 }, { commerceApiVersion: 2 }, { commerceApiVersion: 4 },
+    { commerceSchemaReady: false }, { commerceSchemaReady: undefined },
+  ]) {
+    const f = await fixture(t);
+    f.args.ports.request = async url => url === `${api}/health`
+      ? { status: 200, data: { status: 'ok', authMode: 'firebase', features: { ...healthFeatures, ...changed } } }
+      : f.request(url);
+    await assert.rejects(publishUpdate(f.args), /005_pickup_contacts\.sql/);
+    assert.deepEqual(f.commands, []);
+    await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+  }
+});
+
+test('commerce capabilities must match contact-enabled pickup, reservation chat and in-store payment', async t => {
+  for (const changed of [
+    { schemaReady: false }, { pushEnabled: undefined }, { reservationsEnabled: undefined },
+    { chatEnabled: false }, { chatEnabled: undefined }, { chatEnabled: 'true' },
+    { paymentMode: undefined }, { paymentMode: 'online' }, { paymentMode: 'card' },
+    { paymentsReady: true }, { paymentsReady: false }, { paymentMethods: ['card'] }, { paymentMethods: [] },
+    { unavailableReason: { private: 'must-not-be-accepted' } },
+  ]) {
+    const f = await fixture(t);
+    f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
+      ? { status: 200, data: { ...capabilities, ...changed } } : f.request(url);
+    await assert.rejects(publishUpdate(f.args), /先にRender/);
+    assert.deepEqual(f.commands, []);
+  }
+});
+
+test('contact-ready pickup without migration 006 cannot queue the chat-enabled binary', async t => {
+  for (const value of [undefined, false, 'true']) {
+    const f = await fixture(t);
+    f.args.ports.request = async url => url === `${api}/health`
+      ? { status: 200, data: { status: 'ok', authMode: 'firebase', features: { ...healthFeatures, commerceChatReady: value } } }
+      : f.request(url);
+    await assert.rejects(publishUpdate(f.args), /006_pickup_messages\.sql/);
+    assert.deepEqual(f.commands, []);
+    await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+  }
+});
+
+test('a compatible backend can keep pickup and push disabled without requiring online payment settings', async t => {
+  const f = await fixture(t);
+  await publishUpdate(f.args);
+  assert.match(f.logs.join('\n'), /取り置き受付：準備中、お支払い：商品受取時に店頭、プッシュ通知：無効/);
+  assert.match(f.logs.join('\n'), /通知到達の確認結果ではありません/);
+  assert.match(f.logs.join('\n'), /予約チャット：対応API・DBあり/);
+  assert.equal(f.commands.filter(command => command.action === 'build').length, 1);
+});
+
+test('pickup can be enabled independently of online payments and push delivery', async t => {
+  const f = await fixture(t);
+  f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
+    ? { status: 200, data: { ...capabilities, reservationsEnabled: true, unavailableReason: null } } : f.request(url);
+  await publishUpdate(f.args);
+  assert.match(f.logs.join('\n'), /取り置き受付：受付設定あり、お支払い：商品受取時に店頭、プッシュ通知：無効/);
+  assert.equal(f.commands.filter(command => command.action === 'build').length, 1);
+});
+
+test('configured push is reported as configuration rather than successful live delivery', async t => {
+  const f = await fixture(t);
+  f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
+    ? { status: 200, data: { ...capabilities, reservationsEnabled: true,
+      pushEnabled: true, unavailableReason: null } } : f.request(url);
+  await publishUpdate(f.args);
+  assert.match(f.logs.join('\n'), /お支払い：商品受取時に店頭、プッシュ通知：接続設定あり/);
+  assert.match(f.logs.join('\n'), /通知到達の確認結果ではありません/);
+});
+
+test('a stale package, metadata version or submit profile cannot queue the 1.1.0 update', async t => {
+  const mutations = [
+    ['package.json', { name: 'tamaya-members-demo', version: '1.0.2' }],
+    [metadataPath, { ...metadata, apple: { ...metadata.apple, version: '1.0.2' } }],
+    ['eas.json', { ...eas, submit: { ...eas.submit, update: { extends: 'production', ios: { metadataPath: 'deployment/store.update-1.0.2.json' } } } }],
+    ['eas.json', { ...eas, submit: { ...eas.submit, update: { extends: 'production', ios: { metadataPath, ascAppId: 'wrong-app' } } } }],
+    ['eas.json', { ...eas, submit: { ...eas.submit, update: { extends: 'production', ios: { metadataPath, bundleIdentifier: 'other.app' } } } }],
+    ['eas.json', { ...eas, build: { production: { distribution: 'internal' } } }],
+  ];
+  for (const [path, contents] of mutations) {
+    const f = await fixture(t);
+    await writeFile(join(f.stage, path), JSON.stringify(contents));
+    await assert.rejects(publishUpdate(f.args), /1\.1\.0/);
+    assert.deepEqual(f.commands, []);
+    await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+  }
+});
+
+test('an old 1.0.2 journal is preserved and does not replace the new update journal', async t => {
+  const f = await fixture(t);
+  const oldJournal = JSON.stringify({ state: 'queued', ref: 'b'.repeat(40), version: '1.0.2', buildId });
+  await writeFile(join(f.root, '.env.tamaya-update-1.0.2.json'), oldJournal);
+  await publishUpdate(f.args);
+  assert.equal(await readFile(join(f.root, '.env.tamaya-update-1.0.2.json'), 'utf8'), oldJournal);
+  assert.equal(JSON.parse(await readFile(join(f.root, journalName), 'utf8')).version, '1.1.0');
+});
+
+test('a mismatched journal version or different pinned source cannot be silently reused', async t => {
+  const wrongVersion = await fixture(t);
+  await writeFile(join(wrongVersion.root, journalName), JSON.stringify({ state: 'queued', ref, version: '1.0.2', buildId }));
+  await assert.rejects(publishUpdate(wrongVersion.args), /要求履歴/);
+  assert.equal(wrongVersion.stageCalls(), 0);
+  const differentRef = await fixture(t);
+  await publishUpdate(differentRef.args);
+  const commands = differentRef.commands.length;
+  await assert.rejects(publishUpdate({ ...differentRef.args, ref: 'b'.repeat(40) }), /別の更新ソース/);
+  assert.equal(differentRef.commands.length, commands);
+});
+
+test('a build response must prove the exact app version and project or retain its uncertain journal', async t => {
+  for (const record of [
+    { ...buildRecord, appVersion: '1.0.2' },
+    { ...buildRecord, app: { id: 'other-project' } },
+    { ...buildRecord, app: undefined },
+    { ...buildRecord, appVersion: undefined },
+    { ...buildRecord, platform: 'ANDROID' },
+    { ...buildRecord, appIdentifier: 'other.app' },
+    { ...buildRecord, app: undefined, project: { id: project } },
+  ]) {
+    const f = await fixture(t);
+    f.args.ports.execute = async (action, context) => {
+      const output = await f.execute(action, context);
+      return action === 'build' ? JSON.stringify([record]) : output;
+    };
+    await assert.rejects(publishUpdate(f.args), /ビルド要求の結果を確認できません/);
+    assert.equal((await publishUpdate(f.args)).state, 'requesting');
+    assert.equal(f.commands.filter(command => command.action === 'build').length, 1);
+  }
+});
+
+test('notification-test requires actual enabled capabilities before npm or interactive credentials', async t => {
+  for (const changed of [
+    { reservationsEnabled: false }, { pushEnabled: false }, { pushTestEnabled: false },
+    { pushTestEnabled: undefined }, { pushTestEnabled: 'true' },
+  ]) {
+    const f = await fixture(t);
+    f.args.notificationTest = true;
+    f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
+      ? { status: 200, data: { ...readyNotificationCapabilities, ...changed } } : f.request(url);
+    await assert.rejects(publishUpdate(f.args), /実機通知テストには/);
+    assert.deepEqual(f.commands, []);
+    await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+  }
+});
+
+test('notification-test stages both interactive credential steps before its frozen build and preserves source', async t => {
+  const f = await fixture(t);
+  const originalApp = await readFile(join(f.root, 'app.json'));
+  f.args.notificationTest = true;
+  f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
+    ? { status: 200, data: readyNotificationCapabilities } : f.request(url);
+  f.args.ports.execute = async (action, context) => {
+    if (action.startsWith('configure-notification-')) {
+      await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+      assert.equal(context.cwd, f.stage);
+      assert.equal(context.env.EXPO_PUBLIC_API_URL, api);
+      assert.equal(context.env.PRIVATE_DB_PASSWORD, undefined);
+    }
+    return f.execute(action, context);
+  };
+  assert.deepEqual(await publishUpdate(f.args), { state: 'queued', buildId, reused: false });
+  assert.deepEqual(f.commands.map(command => command.action), [
+    'install', 'check', 'whoami', 'project', 'configure-notification-build', 'configure-notification-push', 'build',
+  ]);
+  assert.deepEqual(await readFile(join(f.root, 'app.json')), originalApp);
+  assert.equal(await readFile(join(f.root, '.env'), 'utf8'), envFile);
+  assert.match(f.logs.join('\n'), /削除・失効は行いません/);
+  assert.match(f.logs.join('\n'), /実際の受信は、TestFlightの実機テストで確認/);
+  const count = f.commands.length;
+  assert.equal((await publishUpdate(f.args)).reused, true);
+  assert.equal(f.commands.length, count);
+  assert.equal(f.stageCalls(), 1);
+});
+
+test('failed interactive credential setup never creates a build-request journal', async t => {
+  for (const failed of ['configure-notification-build', 'configure-notification-push']) {
+    const f = await fixture(t);
+    f.args.notificationTest = true;
+    f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
+      ? { status: 200, data: readyNotificationCapabilities } : f.request(url);
+    f.args.ports.execute = async (action, context) => {
+      if (action === failed) throw new Error('fixture cancelled');
+      return f.execute(action, context);
+    };
+    await assert.rejects(publishUpdate(f.args), /fixture cancelled/);
+    assert.equal(f.commands.some(command => command.action === 'build'), false);
+    await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+    assert.equal(await readFile(join(f.root, '.env'), 'utf8'), envFile);
+  }
+});
+
+test('notification setup uses supported EAS interactive commands and keeps noninteractive build frozen', () => {
+  assert.deepEqual(notificationCredentialArguments['configure-notification-build'],
+    ['credentials:configure-build', '--platform', 'ios', '--profile', 'production']);
+  assert.deepEqual(notificationCredentialArguments['configure-notification-push'], ['credentials', '--platform', 'ios']);
+  for (const args of Object.values(notificationCredentialArguments)) {
+    assert.equal(args.includes('--non-interactive'), false);
+    assert.equal(args.includes('--json'), false);
+  }
+  assert.ok(buildArguments.includes('--freeze-credentials'));
+  assert.ok(buildArguments.includes('--non-interactive'));
+});
+
+test('the CLI accepts only a pinned reference and the explicit optional notification-test flag', () => {
+  assert.deepEqual(parseUpdateArguments(['--ref', ref]), { ref, notificationTest: false });
+  assert.deepEqual(parseUpdateArguments(['--ref', ref, '--notification-test']), { ref, notificationTest: true });
+  for (const args of [[], ['--ref', 'main'], ['--ref', ref, '--unknown'],
+    ['--ref', ref, '--notification-test', '--notification-test'], ['--notification-test', '--ref', ref]]) {
+    assert.throws(() => parseUpdateArguments(args), /40桁/);
+  }
 });

@@ -1,0 +1,47 @@
+import { describe, expect, it } from 'vitest';
+import type { PickupReservation } from '../shared/commerce';
+import { defaultPickupFields, isCommerceAccessError, mergeReservation, parsePickupDateTime, positiveWholeNumber, reservationStatusLabel } from '../src/production/commercePresentation';
+
+const reservation = (overrides: Partial<PickupReservation> = {}): PickupReservation => ({
+  id: 'reservation-a', offerId: 'offer-a', productName: 'いちご大福', unitPriceYen: 300, quantity: 2, totalAmountYen: 600,
+  desiredPickupAt: '2026-12-12T03:00:00.000Z', note: '', customerName: 'テストのお客様', customerPhone: '09012345678', status: 'approved', version: 2,
+  createdAt: '2026-12-11T01:00:00.000Z', updatedAt: '2026-12-11T01:01:00.000Z',
+  customer: null, ...overrides,
+});
+
+describe('pickup presentation and boundaries', () => {
+  it('interprets entered pickup times in Japan time and validates real calendar dates', () => {
+    const before = Date.parse('2028-02-28T00:00:00Z');
+    expect(parsePickupDateTime('2028-02-29', '12:30', before)).toBe('2028-02-29T03:30:00.000Z');
+    expect(() => parsePickupDateTime('2027-02-29', '12:30', before)).toThrow();
+    expect(() => parsePickupDateTime('2028-04-31', '12:30', before)).toThrow();
+    expect(() => parsePickupDateTime('2028-03-01', '24:00', before)).toThrow();
+    expect(() => parsePickupDateTime('2028-03-01', '12:60', before)).toThrow();
+    expect(() => parsePickupDateTime('2028/03/01', '12:00', before)).toThrow();
+  });
+  it('does not permit a past or exactly-current pickup instant and rolls the default into the next JST day', () => {
+    const now = Date.parse('2026-12-07T14:30:00Z');
+    expect(defaultPickupFields(now)).toEqual({ date: '2026-12-08', time: '00:30' });
+    expect(() => parsePickupDateTime('2026-12-07', '23:30', now)).toThrow('これから');
+  });
+  it('accepts whole-number input, including full-width digits, without silently coercing decimals or signs', () => {
+    expect(positiveWholeNumber(' １２ ', '数量', 99)).toBe(12);
+    for (const value of ['0', '-1', '1.2', '1e2', '100', 'Infinity', '']) expect(() => positiveWholeNumber(value, '数量', 99)).toThrow();
+  });
+  it('only labels a new approved pickup as confirmed and treats historical payment states as needing staff help', () => {
+    expect(reservationStatusLabel('requested')).toBe('お店の確認待ち');
+    expect(reservationStatusLabel('approved')).toBe('取り置き確定');
+    for (const status of ['awaiting_payment', 'paid', 'refund_required', 'refunded'] as const) expect(reservationStatusLabel(status)).toBe('店舗にご確認ください');
+    expect(reservationStatusLabel('expired')).toBe('受付期限切れ');
+  });
+  it('does not overwrite a newer collected reservation with a stale approval response', () => {
+    const collected = reservation({ status: 'collected', version: 4 });
+    expect(mergeReservation([collected], reservation({ version: 2 }))).toEqual([collected]);
+    expect(mergeReservation([reservation()], collected)[0].status).toBe('collected');
+  });
+  it('recognizes permission and identity losses for immediate private-view removal', () => {
+    expect(isCommerceAccessError({ status: 403 })).toBe(true);
+    expect(isCommerceAccessError({ code: 'ACCOUNT_CHANGED' })).toBe(true);
+    expect(isCommerceAccessError({ status: 503 })).toBe(false);
+  });
+});

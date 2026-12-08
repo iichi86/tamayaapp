@@ -17,7 +17,7 @@ export default function App() {
     const DemoApp = require('./DemoApp').default as React.ComponentType;
     return <DemoApp />;
   }
-  if (runtime) return <ProductionApp api={runtime.api} auth={runtime.auth} publicStoreCache={runtime.publicStoreCache} initialStore={runtime.initialStore} />;
+  if (runtime) return <ProductionApp api={runtime.api} auth={runtime.auth} publicStoreCache={runtime.publicStoreCache} initialStore={runtime.initialStore} notificationScope={runtime.notificationScope} />;
   return <SafeAreaProvider><SafeAreaView style={s.safe}><ScrollView contentContainerStyle={s.content}>
     <Text style={s.brand}>むさしの玉屋</Text>
     <Heading>接続の準備が必要です</Heading>
