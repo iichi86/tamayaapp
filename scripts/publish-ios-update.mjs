@@ -174,14 +174,16 @@ export const notificationCredentialArguments = {
   'configure-notification-build': ['credentials:configure-build', '--platform', 'ios', '--profile', 'production'],
   'configure-notification-push': ['credentials', '--platform', 'ios'],
 };
+export const notificationSecurityArguments = ['--yes', `--package=${EAS}`, '--', 'node', 'scripts/enable-tamaya-push-security.mjs'];
 
 async function execute(action, context) {
   if (action === 'check') return processResult(process.execPath, ['scripts/release-check.mjs'], context);
   const args = action === 'install' ? ['ci', '--no-audit', '--no-fund']
+    : action === 'configure-notification-security' ? notificationSecurityArguments
     : ['--yes', EAS, ...(action === 'whoami' ? ['whoami'] : action === 'login' ? ['login', '--browser']
       : action === 'project' ? ['project:info'] : notificationCredentialArguments[action] ?? buildArguments)];
   const program = action === 'install' ? 'npm' : 'npx';
-  const inherit = action === 'login' || Object.hasOwn(notificationCredentialArguments, action);
+  const inherit = action === 'login' || action === 'configure-notification-security' || Object.hasOwn(notificationCredentialArguments, action);
   // Every command argument here is fixed by this script; paths and secrets are
   // passed via cwd/env, never interpolated into Windows command text.
   return process.platform === 'win32'
@@ -263,6 +265,9 @@ export async function publishUpdate({ root = process.cwd(), ref, notificationTes
     const project = await run('project', context);
     if (typeof project !== 'string' || !project.includes(PROJECT_ID) || !project.includes('oneight/tamaya-members-demo')) throw fail('ログイン先のExpoプロジェクトを確認できません。ビルドは開始していません。');
     if (notificationTest) {
+      log('玉屋アプリだけの通知送信保護を確認します。');
+      try { await run('configure-notification-security', context); }
+      catch { throw fail('玉屋の通知送信保護を確認できませんでした。Expoのログイン・権限・接続を確認してください。ビルドはまだ開始していません。'); }
       log('実機通知の署名設定を確認します。Appleへのログイン・2段階認証は、このパソコンのEAS画面で入力してください。');
       await run('configure-notification-build', context);
       log('次のEAS画面では production → Push Notifications: Manage your Apple Push Notifications Key → Set up your project to use Push Notifications を選びます。既存キーが使える場合は再利用し、削除・失効は行いません。設定確認後は Go back → Exit で戻ります。');
