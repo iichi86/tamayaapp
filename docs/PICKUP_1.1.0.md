@@ -24,7 +24,7 @@
 
 ## 接続設定
 
-- DBのバックアップを用意してから、`004_commerce.sql`、`005_pickup_contacts.sql`、`006_pickup_messages.sql` を順に適用する。既存の会員・スタンプ・特典データを置き換えない。
+- DBのバックアップを用意してから、[更新4〜6の一括SQL](../deployment/tamaya-1.1.0-database.sql)を所有者のSQL Editorで全文実行する。原本`004_commerce.sql`・`005_pickup_contacts.sql`・`006_pickup_messages.sql`を1トランザクションにまとめたもので、途中エラーは全体を戻す。既存の会員・スタンプ・特典データを置き換えない。生成元との一致は`node scripts/prepare-commerce-migration.mjs --check`で確認できる。
 - 対応サーバーの `/health` は `features.commerceApiVersion=3`、`commerceSchemaReady=true`（005）、`commerceChatReady=true`（006）。今回のチャット入りバイナリの提出前チェックでは両方のDB準備を必須にする。
 - 005まで適用された環境では取り置きを継続し、未準備のチャットだけを無効にする。`commerce/capabilities` の `chatEnabled` は006の準備状態を示す。
 - `/v1/stores/tamaya/commerce/capabilities` の `paymentMode` は `in_store`。`RESERVATIONS_ENABLED=1` とDB準備が受付の条件で、決済サービスや通知の接続は受付の条件にしない。
