@@ -39,6 +39,17 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://tamaya_check:local-validation-only@127.0.0.1:5432/tamaya_check
       - run: npm --prefix server run build
+      - name: Verify compiled modules in the production Docker image
+        run: |
+          docker build -f server/Dockerfile -t tamaya-server-runtime-check .
+          docker run --rm --network none --entrypoint node tamaya-server-runtime-check \
+            --input-type=module -e "
+              import { strict as assert } from 'node:assert';
+              const { createProductionApp } = await import('./dist/server/src/production/app.js');
+              const { commerceRoutes } = await import('./dist/shared/commerce.js');
+              assert.equal(typeof createProductionApp, 'function');
+              assert.equal(commerceRoutes.pushTests, '/commerce/me/push-tests');
+            "
   production-browser:
     runs-on: ubuntu-latest
     timeout-minutes: 20
