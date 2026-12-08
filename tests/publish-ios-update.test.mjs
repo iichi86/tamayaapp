@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildArguments, compareVersions, notificationCredentialArguments, parseUpdateArguments, publicEnvironment, publishUpdate, verifyBackend, verifyPublishedVersion, verifyStagedRelease } from '../scripts/publish-ios-update.mjs';
+import { buildArguments, compareVersions, notificationCredentialArguments, notificationSecurityArguments, parseUpdateArguments, publicEnvironment, publishUpdate, verifyBackend, verifyPublishedVersion, verifyStagedRelease } from '../scripts/publish-ios-update.mjs';
 
 const ref = 'a'.repeat(40);
 const project = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
@@ -388,7 +388,7 @@ test('notification-test stages both interactive credential steps before its froz
   };
   assert.deepEqual(await publishUpdate(f.args), { state: 'queued', buildId, reused: false });
   assert.deepEqual(f.commands.map(command => command.action), [
-    'install', 'check', 'whoami', 'project', 'configure-notification-build', 'configure-notification-push', 'build',
+    'install', 'check', 'whoami', 'project', 'configure-notification-security', 'configure-notification-build', 'configure-notification-push', 'build',
   ]);
   assert.deepEqual(await readFile(join(f.root, 'app.json')), originalApp);
   assert.equal(await readFile(join(f.root, '.env'), 'utf8'), envFile);
@@ -417,7 +417,24 @@ test('failed interactive credential setup never creates a build-request journal'
   }
 });
 
+test('failed app-only push security stops before credentials or build without revealing upstream data', async t => {
+  const f = await fixture(t);
+  f.args.notificationTest = true;
+  f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
+    ? { status: 200, data: readyNotificationCapabilities } : f.request(url);
+  f.args.ports.execute = async (action, context) => {
+    if (action === 'configure-notification-security') throw new Error('private-upstream-token');
+    return f.execute(action, context);
+  };
+  await assert.rejects(publishUpdate(f.args), error => /通知送信保護を確認できません/.test(error.message)
+    && !error.message.includes('private-upstream-token'));
+  assert.equal(f.commands.some(command => command.action.startsWith('configure-notification-') || command.action === 'build'), false);
+  await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+  assert.equal(await readFile(join(f.root, '.env'), 'utf8'), envFile);
+});
+
 test('notification setup uses supported EAS interactive commands and keeps noninteractive build frozen', () => {
+  assert.deepEqual(notificationSecurityArguments, ['--yes', '--package=eas-cli@25.3.0', '--', 'node', 'scripts/enable-tamaya-push-security.mjs']);
   assert.deepEqual(notificationCredentialArguments['configure-notification-build'],
     ['credentials:configure-build', '--platform', 'ios', '--profile', 'production']);
   assert.deepEqual(notificationCredentialArguments['configure-notification-push'], ['credentials', '--platform', 'ios']);

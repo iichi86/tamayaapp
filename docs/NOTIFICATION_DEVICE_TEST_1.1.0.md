@@ -4,6 +4,8 @@
 
 この資料の作成時点では、1.1.0の署名付きビルド・TestFlightへのアップロード・APNs接続・実機到達は未確認です。ローカルのテスト成功やExpoの送信受付を、実機到達として扱いません。
 
+2026年12月8日、所有者の提示画面でAPI第3版、取り置きDB・チャットDBの準備完了、本番のFirebase認証モードと正常応答を確認しました。以降は通知設定と実機ビルドの工程です。
+
 ## 1. 最初の操作：Windowsで読み取り診断
 
 Codexから案内された、**40桁のコミットに固定した診断コマンド**を、以前使ったWindowsのコマンドプロンプトへ貼り付けます。診断用ファイルは一時フォルダーへ取得し、既存の玉屋フォルダーを `--project` で指定します。標準の指定先は以下です。
@@ -36,8 +38,12 @@ Expo部分だけ通信・ログイン等で診断できない場合、`--without
 これは読み取り診断とは別の、実環境を変更する工程です。診断結果とバックアップを確認してから行います。新しいRenderサービスやApple App ID、Expoプロジェクトは作りません。Supabase Proなどへの変更も、このテストの前提ではありません。
 
 1. **DBとサーバー**：[バックアップ手順](BACKUP_RESTORE.md)と[取り置きの接続条件](PICKUP_1.1.0.md)を参照し、バックアップ取得後に[更新4〜6の一括SQL](../deployment/tamaya-1.1.0-database.sql)を全文実行する。既存の会員・スタンプ・特典を置き換えない。結果の更新番号1〜6と準備状態を確認後、対応サーバーを既存Renderサービスへ反映する。DBの準備だけではアプリ・サーバーの更新完了にはならない。
-2. **通知配信**：所有者のExpoとRenderで、送信保護と `EXPO_PUSH_ACCESS_TOKEN`、`PUSH_ENABLED=1` を整える。`RESERVATIONS_ENABLED=1` も取り置き実証に必要。秘密値はサーバー設定内に保管し、アプリの公開変数へ入れない。公開APIの有効表示だけではAPNs接続成功を証明できない。
+2. **通知配信**：所有者の[Expoアクセストークン設定](https://expo.dev/settings/access-tokens)で送信用のPersonal access tokenを作成し、Limit access → Only selected accountsがある場合は対象を`oneight`だけにする。Roleを選ぶ場合はDeveloperで検証し、実際の認証成功は実機試験で確認する（プッシュ送信に必要な最小ロールは公式資料で未確認）。トークン本体を既存Renderサービスの`EXPO_PUSH_ACCESS_TOKEN`へ直接貼り付け、`PUSH_ENABLED=1`、`RESERVATIONS_ENABLED=1`とまとめて保存・再デプロイする。秘密値はチャットやアプリの公開変数へ入れない。公開APIの有効表示は設定の存在を表し、認証・APNs・端末到達の証明ではない。
 3. **iOS署名とAPNs**：案内された固定コミットの `publish-ios-update.mjs` を、`--notification-test` 付きで実行する。このモードは準備済みのサーバーを確認し、別の一時フォルダーに1.1.0を展開して署名設定を行う。以前のフォルダーを直接書き換えず、既存ログイン・既存アプリの署名を利用する。
+
+`--notification-test`は、既存のEAS 25.3.0ログインから[玉屋専用の送信保護ツール](../scripts/enable-tamaya-push-security.mjs)も実行します。対象のID・所有者・名前を照合して、玉屋アプリ単位の`pushSecurityEnabled`だけを有効にし、再取得で確認します。アカウント全体の設定へ切り替える処理はありません。確認できなければ署名設定やビルド要求の前に停止します。
+
+Expoのアカウント全体の送信保護スイッチは、他のプロジェクトにも影響し得ます。今回の手順では玉屋だけを対象とするツールを使い、トークン作成と送信保護設定を区別します。根拠は[Expoの追加セキュリティ](https://docs.expo.dev/push-notifications/sending-notifications/#additional-security)、[Programmatic access](https://docs.expo.dev/accounts/programmatic-access/)、[EAS 25.3.0の公式型定義](https://github.com/expo/eas-cli/blob/44b63e5a7dfecb6f3bb2ddcb6157355bcc43c998/packages/eas-cli/src/graphql/generated.ts)です。実サービスでの設定と認証確認は、所有者PCでの実行待ちです。
 
 署名用の対話画面では、まず `credentials:configure-build --platform ios --profile production` によりPush Notifications対応のプロビジョニングを確認します。続く `credentials --platform ios` の画面では次を選びます。
 
