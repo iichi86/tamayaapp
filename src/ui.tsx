@@ -2,12 +2,20 @@ import React, { type ReactNode } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { shop } from './config/shop';
 
+// Use fonts already installed on each platform so readable text never waits for a font download.
+const readableFont = Platform.select({
+  ios: 'System',
+  android: 'sans-serif',
+  default: '-apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", Meiryo, sans-serif',
+});
+
 export const theme = {
   ...shop.colors,
   colors: shop.colors,
   radius: 18,
   danger: '#A13C42',
-  headingFont: Platform.select({ ios: 'Hiragino Mincho ProN', android: 'serif', default: '"Yu Mincho", "Hiragino Mincho ProN", "Noto Serif CJK JP", serif' }),
+  bodyFont: readableFont,
+  headingFont: readableFont,
 };
 
 type ButtonProps = {
@@ -45,8 +53,8 @@ export function Button({ label, onPress, variant = 'primary', disabled, loading,
   );
 }
 
-export function Card({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
-  return <View style={[styles.card, style]}>{children}</View>;
+export function Card({ children, style, testID }: { children: ReactNode; style?: StyleProp<ViewStyle>; testID?: string }) {
+  return <View testID={testID} style={[styles.card, style]}>{children}</View>;
 }
 
 export function Heading({ children, eyebrow, style }: { children: ReactNode; eyebrow?: string; style?: StyleProp<TextStyle> }) {
@@ -72,20 +80,20 @@ export const styles = StyleSheet.create({
   content: { width: '100%', maxWidth: 1100, alignSelf: 'center', padding: 24, gap: 24, paddingBottom: 36 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, flexWrap: 'wrap' },
   card: { backgroundColor: theme.white, borderRadius: theme.radius, padding: 24, borderWidth: 1, borderColor: theme.line, gap: 18 },
-  title: { fontSize: 30, lineHeight: 42, fontWeight: '700', color: theme.ink, letterSpacing: 1.2 },
-  heading: { fontSize: 23, lineHeight: 35, fontWeight: '600', fontFamily: theme.headingFont, color: theme.ink, letterSpacing: 1 },
-  body: { fontSize: 17, lineHeight: 28, color: theme.ink },
-  muted: { fontSize: 15, lineHeight: 25, color: theme.muted },
-  eyebrow: { fontSize: 12, lineHeight: 20, fontWeight: '700', color: theme.green, letterSpacing: 2 },
-  label: { fontSize: 15, lineHeight: 25, fontWeight: '600', color: theme.ink },
+  title: { fontFamily: theme.bodyFont, fontSize: 30, lineHeight: 42, fontWeight: '700', color: theme.ink, letterSpacing: 1.2 },
+  heading: { fontFamily: theme.bodyFont, fontSize: 23, lineHeight: 35, fontWeight: '600', color: theme.ink, letterSpacing: 1 },
+  body: { fontFamily: theme.bodyFont, fontSize: 17, lineHeight: 28, color: theme.ink },
+  muted: { fontFamily: theme.bodyFont, fontSize: 15, lineHeight: 25, color: theme.muted },
+  eyebrow: { fontFamily: theme.bodyFont, fontSize: 12, lineHeight: 20, fontWeight: '700', color: theme.green, letterSpacing: 2 },
+  label: { fontFamily: theme.bodyFont, fontSize: 15, lineHeight: 25, fontWeight: '600', color: theme.ink },
   divider: { height: 1, backgroundColor: theme.line },
-  input: { minHeight: 54, paddingHorizontal: 16, paddingVertical: 14, borderRadius: 12, borderWidth: 1, borderColor: theme.line, backgroundColor: theme.white, fontSize: 16, color: theme.ink },
+  input: { minHeight: 54, paddingHorizontal: 16, paddingVertical: 14, borderRadius: 12, borderWidth: 1, borderColor: theme.line, backgroundColor: theme.white, fontFamily: theme.bodyFont, fontSize: 16, color: theme.ink },
   button: { minHeight: 50, paddingHorizontal: 20, paddingVertical: 14, borderRadius: 12, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 10 },
   buttonPrimary: { backgroundColor: theme.green },
   buttonSecondary: { backgroundColor: theme.pale, borderColor: theme.line, borderWidth: 1 },
   buttonGhost: { backgroundColor: 'transparent', borderColor: theme.line, borderWidth: 1 },
-  buttonText: { fontSize: 17, lineHeight: 26, fontWeight: '600', textAlign: 'center', flexShrink: 1 },
+  buttonText: { fontFamily: theme.bodyFont, fontSize: 17, lineHeight: 26, fontWeight: '600', textAlign: 'center', flexShrink: 1 },
   tag: { alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },
-  tagText: { fontSize: 12, lineHeight: 19, fontWeight: '600', letterSpacing: 0.3 },
-  error: { fontSize: 15, lineHeight: 25, color: theme.danger },
+  tagText: { fontFamily: theme.bodyFont, fontSize: 12, lineHeight: 19, fontWeight: '600', letterSpacing: 0.3 },
+  error: { fontFamily: theme.bodyFont, fontSize: 15, lineHeight: 25, color: theme.danger },
 });

@@ -228,15 +228,72 @@ suite('PostgreSQL pickup and push transactions (real database, independent conne
     expect((await db.collectReservation(f.id, approvedBooking.id, approvedBooking.version, mutation(f.staff, 'arrival-after-time'))).status).toBe('collected');
   });
 
-  it('sends generic booking notifications without customer names, phones or notes', async () => {
+  it('sends distinct approval, refusal and collection notifications only to the booking member, once per action', async () => {
     const f = await fixture();
-    for (const [actor, label] of [[f.staff, 'staff'], [f.customer, 'member']] as const) {
+    for (const [actor, label] of [[f.staff, 'staff'], [f.customer, 'member'], [f.secondCustomer, 'unrelated-member']] as const) {
       await db.registerPushDevice(f.id, { installationId: randomUUID(), token: 'ExpoPushToken[' + randomUUID().replaceAll('-', '') + ']', platform: 'ios', bookingUpdates: true, marketing: false }, mutation(actor, 'register-' + label));
     }
-    await approved(f);
-    const rows = (await admin.query('SELECT title,body,data FROM tamaya.push_deliveries WHERE store_id=$1', [f.id])).rows;
-    expect(rows.length).toBeGreaterThanOrEqual(2);
-    for (const value of ['架空 太郎', '09012345678', '検証用メモ']) expect(JSON.stringify(rows)).not.toContain(value);
+    const booking = await requested(f);
+    const approval = { decision: 'approve' as const, expectedVersion: booking.version };
+    const approveRequest = mutation(f.staff, 'notify-approval-once');
+    const accepted = await db.decideReservation(f.id, booking.id, approval, approveRequest);
+    await other.decideReservation(f.id, booking.id, approval, approveRequest);
+    const collectRequest = mutation(f.staff, 'notify-collection-once');
+    await db.collectReservation(f.id, booking.id, accepted.version, collectRequest);
+    await other.collectReservation(f.id, booking.id, accepted.version, collectRequest);
+    const declinedBooking = await requested(f);
+    const refusal = { decision: 'reject' as const, expectedVersion: declinedBooking.version };
+    const rejectRequest = mutation(f.staff, 'notify-refusal-once');
+    await db.decideReservation(f.id, declinedBooking.id, refusal, rejectRequest);
+    await other.decideReservation(f.id, declinedBooking.id, refusal, rejectRequest);
+    const rows = (await admin.query('SELECT recipient_uid,audience,category,title,body,data FROM tamaya.push_deliveries WHERE store_id=$1', [f.id])).rows;
+    expect(rows).toHaveLength(5);
+    const requests = rows.filter(row => row.audience === 'staff');
+    expect(requests).toHaveLength(2);
+    for (const row of requests) {
+      expect(row.recipient_uid).toBe(f.staff.uid);
+      expect(row.title).toBe('新しい取り置きのお申し込み');
+      expect(row.data.eventId).toMatch(/:requested:1$/);
+    }
+    const customerNotices = rows.filter(row => row.audience === 'member');
+    expect(customerNotices).toHaveLength(3);
+    for (const row of customerNotices) expect(row.recipient_uid).toBe(f.customer.uid);
+    const approvedNotice = customerNotices.find(row => row.data.eventId.includes(':approved:'));
+    const rejectedNotice = customerNotices.find(row => row.data.eventId.includes(':rejected:'));
+    const collectedNotice = customerNotices.find(row => row.data.eventId.includes(':collected:'));
+    expect(approvedNotice).toMatchObject({ title: 'お取り置きできます', data: { reservationId: booking.id } });
+    expect(approvedNotice.body).toContain('取り置きを承認しました');
+    expect(approvedNotice.body).toContain('お支払いは店頭');
+    expect(rejectedNotice).toMatchObject({ title: '今回はお取り置きできません', data: { reservationId: declinedBooking.id } });
+    expect(rejectedNotice.body).toContain('お取り置きはお受けできません');
+    expect(collectedNotice).toMatchObject({ title: 'お受け取りが完了しました', data: { reservationId: booking.id } });
+    expect(collectedNotice.body).toContain('受け渡しが完了しました');
+    for (const row of rows) {
+      expect(row.category).toBe('booking');
+      expect(row.data.type).toBe('reservation');
+      expect(Object.keys(row.data).sort()).toEqual(['eventId', 'reservationId', 'storeId', 'type']);
+    }
+    for (const value of ['架空 太郎', '09012345678', '検証用メモ', '検証用どら焼き']) expect(JSON.stringify(rows)).not.toContain(value);
+  });
+
+  it('explains an unconfirmed request expiry to its customer and staff without expiring approved pickups', async () => {
+    const f = await fixture();
+    for (const [actor, label] of [[f.staff, 'staff'], [f.customer, 'member']] as const) {
+      await db.registerPushDevice(f.id, { installationId: randomUUID(), token: 'ExpoPushToken[' + randomUUID().replaceAll('-', '') + ']', platform: 'ios', bookingUpdates: true, marketing: false }, mutation(actor, 'expiry-device-' + label));
+    }
+    const accepted = await approved(f), pending = await requested(f);
+    const scoped = new PostgresCommerceDatabase(admin, { now: () => clock, storeId: f.id });
+    clock = new Date(new Date(pending.desiredPickupAt).getTime() + 1);
+    expect(await scoped.expirePendingReservations()).toBe(1);
+    expect(await scoped.expirePendingReservations()).toBe(0);
+    const rows = (await admin.query("SELECT recipient_uid,audience,title,body,data FROM tamaya.push_deliveries WHERE store_id=$1 AND data->>'eventId' LIKE '%:expired:%'", [f.id])).rows;
+    expect(rows).toHaveLength(2);
+    expect(rows.find(row => row.audience === 'member')).toMatchObject({ recipient_uid: f.customer.uid,
+      title: 'お取り置きの受付が終了しました', data: { reservationId: pending.id } });
+    expect(rows.find(row => row.audience === 'member').body).toContain('今回の依頼は確定していません');
+    expect(rows.find(row => row.audience === 'staff')).toMatchObject({ recipient_uid: f.staff.uid,
+      title: '未承認の取り置きが期限切れになりました', data: { reservationId: pending.id } });
+    expect((await db.listReservations(f.id, f.customer)).find(row => row.id === accepted.id)?.status).toBe('approved');
   });
 
   it('retains contacts through 90 days and then clears both order and cached mutation receipts within the store', async () => {

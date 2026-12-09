@@ -22,6 +22,20 @@ export function defaultPickupFields(now = Date.now()): { date: string; time: str
   return { date: futureJst.slice(0, 10), time: futureJst.slice(11, 16) };
 }
 
+/** Quick choices follow the shop's calendar even when the phone is abroad. */
+export function pickupDateChoices(now = Date.now()): { value: string; label: string; detail: string }[] {
+  const today = new Date(now + 9 * 60 * 60_000).toISOString().slice(0, 10);
+  const midnight = Date.parse(`${today}T00:00:00+09:00`);
+  return ['今日', '明日', '明後日'].map((label, offset) => {
+    const instant = new Date(midnight + offset * 86_400_000);
+    return {
+      value: new Date(instant.getTime() + 9 * 60 * 60_000).toISOString().slice(0, 10),
+      label,
+      detail: instant.toLocaleDateString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', weekday: 'short' }),
+    };
+  });
+}
+
 export function parsePickupDateTime(date: string, time: string, now = Date.now()): string {
   const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim());
   const t = /^(\d{2}):(\d{2})$/.exec(time.trim());

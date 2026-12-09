@@ -15,7 +15,7 @@ export function PushNotificationSettings({ controller, snapshot }: {
     style={{ minHeight: 52, paddingVertical: 12, flexDirection: 'row', gap: 12, alignItems: 'center' }}>
     <View style={{ width: 26, height: 26, borderRadius: 6, borderWidth: 1, borderColor: theme.green,
       alignItems: 'center', justifyContent: 'center', backgroundColor: snapshot.preferences[key] ? theme.green : theme.white }}>
-      <Text style={{ color: theme.white }}>{snapshot.preferences[key] ? '✓' : ''}</Text>
+      <Text style={{ fontFamily: theme.bodyFont, color: theme.white }}>{snapshot.preferences[key] ? '✓' : ''}</Text>
     </View><Text style={[styles.body, { flex: 1 }]}>{label}</Text>
   </Pressable>;
   return <Card><Heading>通知設定</Heading>

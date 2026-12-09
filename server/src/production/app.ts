@@ -149,6 +149,7 @@ export async function createProductionApp(options: ProductionAppOptions) {
         noticeDeletion: true, embeddedMemberQr: true, operationalAudit: false,
         commerceApiVersion: 3,
         pushTestVersion: 1,
+        distinctReservationNotifications: true,
         commerceSchemaReady: Boolean(options.commerce && await options.commerce.db.schemaReady()),
         commerceChatReady: Boolean(options.commerce && await options.commerce.db.chatSchemaReady()),
       } };

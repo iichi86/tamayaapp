@@ -1,7 +1,7 @@
 import React, { useRef, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { Button, Card, Muted } from "../ui";
+import { Button, Card, Muted, theme } from "../ui";
 
 export function Scanner({
   onScan,
@@ -70,6 +70,6 @@ export function Scanner({
   );
 }
 const s = StyleSheet.create({
-  title: { fontSize: 20, fontWeight: "600" },
+  title: { fontFamily: theme.bodyFont, fontSize: 20, fontWeight: "600" },
   camera: { height: 290, borderRadius: 16, overflow: "hidden" },
 });

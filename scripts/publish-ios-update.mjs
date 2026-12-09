@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 
-export const UPDATE_VERSION = '1.1.0';
+export const UPDATE_VERSION = '1.2.0';
 export const UPDATE_METADATA_PATH = `deployment/store.update-${UPDATE_VERSION}.json`;
 export const COMMERCE_API_VERSION = 3;
 export const PROJECT_ID = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
@@ -86,11 +86,15 @@ export async function verifyBackend(expectedStore, request = requestJson) {
     if (health.status === 200 && health.data?.status === 'ok'
       && (health.data.features?.commerceApiVersion !== COMMERCE_API_VERSION
         || health.data.features?.commerceSchemaReady !== true)) {
-      throw fail('先にSupabaseへ004_commerce.sql、005_pickup_contacts.sql、006_pickup_messages.sqlを順に適用し、Renderへ1.1.0対応のサーバーを反映してください。取り置き・予約チャットのAPIとDBの互換性を確認するまでビルドは開始しません。');
+      throw fail('先にSupabaseへ004_commerce.sql、005_pickup_contacts.sql、006_pickup_messages.sqlを順に適用し、Renderへ1.2.0対応のサーバーを反映してください。取り置き・予約チャットのAPIとDBの互換性を確認するまでビルドは開始しません。');
     }
     if (health.status === 200 && health.data?.status === 'ok'
       && health.data.features?.commerceChatReady !== true) {
       throw fail('先にSupabaseへ006_pickup_messages.sqlを適用し、Renderへ予約チャット対応のサーバーを反映してください。チャット用DBの準備を確認するまでビルドは開始しません。');
+    }
+    if (health.status === 200 && health.data?.status === 'ok'
+      && health.data.features?.distinctReservationNotifications !== true) {
+      throw fail('先にRenderの既存サービスへ1.2.0対応のサーバーを反映してください。受付可否などを区別する通知の更新を確認するまでビルドは開始しません。今回の通知改善にDBのSQL再実行は不要です。');
     }
     const store = await request(`${API_URL}/v1/stores/tamaya`);
     const commerce = await request(`${API_URL}/v1/stores/tamaya/commerce/capabilities`);
@@ -125,7 +129,7 @@ export async function verifyStagedRelease(root) {
   const pkg = await jsonFile(join(root, 'package.json'));
   if (!projectMatches(app) || app.expo.version !== UPDATE_VERSION
     || pkg.name !== 'tamaya-members-demo' || pkg.version !== UPDATE_VERSION) {
-    throw fail('取得した更新ソースが今回の玉屋アプリ1.1.0と一致しません。');
+    throw fail('取得した更新ソースが今回の玉屋アプリ1.2.0と一致しません。');
   }
   const eas = await jsonFile(join(root, 'eas.json'));
   const production = eas.submit?.production?.ios;
@@ -135,13 +139,13 @@ export async function verifyStagedRelease(root) {
     || update?.extends !== 'production' || update.ios?.metadataPath !== UPDATE_METADATA_PATH
     || (update.ios.ascAppId && update.ios.ascAppId !== APP_ID)
     || (update.ios.bundleIdentifier && update.ios.bundleIdentifier !== BUNDLE_ID)) {
-    throw fail('1.1.0の提出先と掲載情報の設定が一致しません。ビルドは開始していません。');
+    throw fail('1.2.0の提出先と掲載情報の設定が一致しません。ビルドは開始していません。');
   }
   const metadata = await jsonFile(join(root, UPDATE_METADATA_PATH));
   if (metadata.configVersion !== 0 || metadata.apple?.version !== UPDATE_VERSION
     || metadata.apple.info?.ja?.title !== 'むさしの玉屋'
     || typeof metadata.apple.info.ja.releaseNotes !== 'string' || !metadata.apple.info.ja.releaseNotes.trim()) {
-    throw fail('1.1.0の掲載情報と更新内容を確認できません。旧版の提出を避けるため停止しました。');
+    throw fail('1.2.0の掲載情報と更新内容を確認できません。旧版の提出を避けるため停止しました。');
   }
 }
 
@@ -244,7 +248,7 @@ export async function publishUpdate({ root = process.cwd(), ref, notificationTes
   try {
     await verifyStagedRelease(stage.root);
     const expected = await jsonFile(join(stage.root, 'server/config/tamaya.json'));
-    log('2/4 公開サーバーの1.1.0互換性・DBと、App Storeの現在のバージョンを確認します。');
+    log('2/4 公開サーバーの1.2.0互換性・DBと、App Storeの現在のバージョンを確認します。');
     const readiness = await verifyBackend(expected, request);
     if (Number.isFinite(readiness.responseMs) && readiness.responseMs >= 0) {
       log(`公開サーバーの応答確認：${(readiness.responseMs / 1000).toFixed(1)}秒（回線・サーバー起動待ちを含む）`);

@@ -386,17 +386,24 @@ test('a failed switch to another search result clears the previous award target'
   } finally { await staff.context.close(); }
 });
 
-test('small screens and larger browser text retain four customer routes and usable controls', async ({ browser }) => {
+test('small screens and larger browser text retain five customer routes and usable controls', async ({ browser }) => {
   const customer = await newLoggedIn(browser, fixtures.four.email);
   const browserErrors: string[] = [];
   customer.page.on('pageerror', (error) => browserErrors.push(error.message));
   customer.page.on('console', (message) => { if (message.type() === 'error') browserErrors.push(message.text()); });
   try {
+    await expect(customer.page.getByRole('tab')).toHaveCount(5);
+    await customer.page.getByRole('tab', { name: 'ホーム', exact: true }).click();
+    await expect(customer.page.getByRole('button', { name: '取り置き商品・申し込みを見る', exact: true })).toHaveCount(0);
+    await expect(customer.page.getByRole('heading', { name: 'お取り置き', exact: true })).toHaveCount(0);
     for (const width of [390, 320]) {
       await customer.page.setViewportSize({ width, height: 900 });
       for (const scale of [1, 1.35]) {
-        for (const tab of ['ホーム', '会員証', '特典', 'お店']) {
-          await customer.page.getByRole('tab', { name: tab, exact: true }).click();
+        for (const tab of ['ホーム', '会員証', 'お取り置き', '特典', 'お店']) {
+          const tabControl = customer.page.getByRole('tab', { name: tab, exact: true });
+          await tabControl.click();
+          await expect(tabControl).toHaveAttribute('aria-selected', 'true');
+          if (tab === 'お取り置き') await expect(customer.page.getByRole('heading', { name: 'お取り置き', exact: true })).toBeVisible();
           expect(await customer.page.evaluate(() => document.activeElement?.tagName.toLowerCase()), 'Decorative wagashi must not take mouse focus from its parent tab').not.toBe('svg');
           await customer.page.evaluate((factor) => {
             // React Native Web emits static font sizes as CSS classes, not only inline styles.
@@ -413,6 +420,16 @@ test('small screens and larger browser text retain four customer routes and usab
             }
           }, scale);
           expect(await customer.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `${tab} width${width}, browserfont${scale}`).toBe(true);
+          for (const item of await customer.page.getByRole('tab').all()) {
+            const box = await item.boundingBox();
+            expect(box?.width, 'Each of the five tabs remains a usable touch target').toBeGreaterThanOrEqual(48);
+            expect(box?.height).toBeGreaterThanOrEqual(48);
+            const label = item.locator('[dir="auto"]').last();
+            const textBox = await label.boundingBox();
+            expect(textBox?.x).toBeGreaterThanOrEqual(box!.x - 1);
+            expect(textBox!.x + textBox!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
+          }
+
           const controls = customer.page.getByRole('button');
           for (let index = 0; index < await controls.count(); index++) {
             const button = controls.nth(index);
@@ -422,14 +439,14 @@ test('small screens and larger browser text retain four customer routes and usab
             expect(box!.x).toBeGreaterThanOrEqual(-1); expect(box!.x + box!.width).toBeLessThanOrEqual(width + 1);
           }
           if (scale === 1) {
-            const screen = { ホーム: 'home', 会員証: 'member', 特典: 'rewards', お店: 'shop' }[tab];
+            const screen = { ホーム: 'home', 会員証: 'member', お取り置き: 'pickup', 特典: 'rewards', お店: 'shop' }[tab];
             await capture(customer.page, `design-${screen}-${width}`);
           }
         }
       }
     }
     const illustrations = customer.page.locator('svg[viewBox="0 0 48 48"]');
-    await expect(illustrations).toHaveCount(4);
+    await expect(illustrations).toHaveCount(5);
     for (const illustration of await illustrations.all()) await expect(illustration).toHaveAttribute('aria-hidden', 'true');
     const shopTab = customer.page.getByRole('tab', { name: 'お店', exact: true });
     await shopTab.focus();

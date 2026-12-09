@@ -28,7 +28,7 @@ import {
   selectMember,
 } from "./src/domain/logic";
 import { shop } from "./src/config/shop";
-import { Button, Heading, Muted } from "./src/ui";
+import { Button, Heading, Muted, theme } from "./src/ui";
 
 const repository = new DemoRepository(asyncStorageAdapter);
 const tabs = ["ホーム", "会員証", "特典", "お店"] as const;
@@ -390,14 +390,14 @@ const s = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  markText: { fontSize: 22, color: shop.colors.green, fontFamily: "serif" },
+  markText: { fontFamily: theme.bodyFont, fontSize: 22, color: shop.colors.green },
   brandName: {
-    fontSize: 17,
+    fontFamily: theme.bodyFont, fontSize: 17,
     fontWeight: "600",
     color: shop.colors.ink,
     flexShrink: 1,
   },
-  brandSub: { fontSize: 11, color: shop.colors.muted, marginTop: 3 },
+  brandSub: { fontFamily: theme.bodyFont, fontSize: 11, color: shop.colors.muted, marginTop: 3 },
   menuButton: {
     minHeight: 48,
     minWidth: 48,
@@ -405,8 +405,8 @@ const s = StyleSheet.create({
     justifyContent: "center",
     padding: 8,
   },
-  menuText: { fontSize: 12, color: shop.colors.green },
-  dots: { fontSize: 14, letterSpacing: 2, color: shop.colors.green },
+  menuText: { fontFamily: theme.bodyFont, fontSize: 12, color: shop.colors.green },
+  dots: { fontFamily: theme.bodyFont, fontSize: 14, letterSpacing: 2, color: shop.colors.green },
   body: { flex: 1 },
   loading: { padding: 28, gap: 22, flex: 1, justifyContent: "center" },
   tabs: {
@@ -427,7 +427,7 @@ const s = StyleSheet.create({
     borderRadius: 12,
   },
   activeTab: { backgroundColor: shop.colors.pale },
-  tabText: { fontSize: 12, color: shop.colors.muted },
+  tabText: { fontFamily: theme.bodyFont, fontSize: 12, color: shop.colors.muted },
   activeText: { color: shop.colors.green, fontWeight: "700" },
   staffFooter: {
     paddingHorizontal: 22,
@@ -451,6 +451,6 @@ const s = StyleSheet.create({
     padding: 24,
     gap: 20,
   },
-  sectionLabel: { fontSize: 16, fontWeight: "600", color: shop.colors.ink },
-  message: { fontSize: 18, lineHeight: 28, color: shop.colors.ink },
+  sectionLabel: { fontFamily: theme.bodyFont, fontSize: 16, fontWeight: "600", color: shop.colors.ink },
+  message: { fontFamily: theme.bodyFont, fontSize: 18, lineHeight: 28, color: shop.colors.ink },
 });

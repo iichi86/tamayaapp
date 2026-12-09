@@ -58,6 +58,6 @@ const s = StyleSheet.create({
   empty: { backgroundColor: '#FFFAFC', borderColor: '#E3BBC9', borderStyle: 'dashed' },
   number: { position: 'absolute', right: -2, bottom: -2, width: 17, height: 17, borderRadius: 9, borderWidth: 1, borderColor: '#E3BBC9', backgroundColor: '#FFFAFC', alignItems: 'center', justifyContent: 'center' },
   earnedNumber: { backgroundColor: theme.green, borderColor: theme.green },
-  numberText: { fontSize: 10, lineHeight: 14, fontWeight: '600', color: '#7B5B68' },
+  numberText: { fontFamily: theme.bodyFont, fontSize: 10, lineHeight: 14, fontWeight: '600', color: '#7B5B68' },
   earnedNumberText: { color: theme.white },
 });

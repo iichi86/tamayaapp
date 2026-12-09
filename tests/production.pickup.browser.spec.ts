@@ -67,9 +67,9 @@ async function login(browser: Browser, email: string): Promise<{ page: Page; con
   return { page, context, paymentCalls };
 }
 async function customerPickup(page: Page, offer: PickupOffer) {
-  await page.getByRole('tab', { name: 'ホーム', exact: true }).click();
-  await page.getByRole('button', { name: '取り置き商品・申し込みを見る', exact: true }).click();
+  await page.getByRole('tab', { name: 'お取り置き', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'お取り置き', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '商品を選ぶ', exact: true }).click();
   await page.getByRole('button', { name: `${offer.name}を選ぶ`, exact: true }).click();
 }
 async function staffPickup(page: Page) {
@@ -233,6 +233,54 @@ test('required contact validation prevents submission and a rejected request nev
   } finally { await customer.context.close(); await staff.context.close(); }
 });
 
+test('pickup shortcuts, order summary and separate staff sections stay usable on a narrow screen', async ({ browser }) => {
+  const customer = await login(browser, fixtures.customer.email);
+  const staff = await login(browser, fixtures.staff.email);
+  try {
+    await customer.page.setViewportSize({ width: 320, height: 900 });
+    await customerPickup(customer.page, firstOffer);
+    const quantity = customer.page.getByRole('textbox', { name: '数量', exact: true });
+    const increase = customer.page.getByRole('button', { name: '数量を1個増やす', exact: true });
+    const decrease = customer.page.getByRole('button', { name: '数量を1個減らす', exact: true });
+    await expect(decrease).toBeDisabled();
+    await increase.click(); await expect(quantity).toHaveValue('2');
+    await expect(customer.page.getByText(`${firstOffer.priceYen * 2}円`, { exact: true })).toBeVisible();
+    await quantity.fill('99'); await expect(increase).toBeDisabled();
+    await decrease.click(); await expect(quantity).toHaveValue('98');
+    await quantity.fill('2');
+    await customer.page.getByRole('button', { name: '受取希望日を明日にする', exact: true }).click();
+    const tomorrow = new Date(Date.now() + 86_400_000 + 9 * 3_600_000).toISOString().slice(0, 10);
+    await expect(customer.page.getByRole('textbox', { name: '受取希望日（YYYY-MM-DD）', exact: true })).toHaveValue(tomorrow);
+    await expect(customer.page.getByText('お店の承認後に確定します', { exact: true })).toBeVisible();
+    await customer.page.getByRole('heading', { name: 'お取り置き', exact: true }).scrollIntoViewIfNeeded();
+    await customer.page.screenshot({ path: test.info().outputPath('pickup-form-320.png') });
+    const assertFits = async (page: Page) => {
+      const overflow = await page.evaluate(() => [...document.querySelectorAll('[role="tab"],input,textarea,[role="button"]')]
+        .filter(node => (node as HTMLElement).offsetParent !== null)
+        .some(node => { const box = node.getBoundingClientRect(); return box.left < -1 || box.right > innerWidth + 1; }));
+      expect(overflow, 'Controls must remain inside the 320px viewport').toBe(false);
+    };
+    await assertFits(customer.page);
+    await customer.page.getByRole('button', { name: '商品一覧に戻る', exact: true }).click();
+    await customer.page.getByRole('heading', { name: 'お取り置き', exact: true }).scrollIntoViewIfNeeded();
+    await customer.page.screenshot({ path: test.info().outputPath('pickup-products-320.png') });
+    await staff.page.setViewportSize({ width: 320, height: 900 });
+    await staffPickup(staff.page);
+    await staff.page.getByRole('tab', { name: '商品管理', exact: true }).click();
+    await expect(staff.page.getByRole('button', { name: '商品を追加する', exact: true })).toBeVisible();
+    await expect(staff.page.getByRole('button', { name: '取り置きを承認する', exact: true })).toHaveCount(0);
+    await assertFits(staff.page);
+    await staff.page.getByRole('tab', { name: 'セール配信', exact: true }).click();
+    await expect(staff.page.getByRole('textbox', { name: 'タイムセールのタイトル', exact: true })).toBeVisible();
+    await expect(staff.page.getByRole('button', { name: '商品を追加する', exact: true })).toHaveCount(0);
+    await staff.page.getByRole('tab', { name: '依頼一覧', exact: true }).click();
+    await expect(staff.page.getByRole('button', { name: /^確認待ち \d+件$/ })).toBeVisible();
+    await assertFits(staff.page);
+    await staff.page.getByRole('heading', { name: '取り置きの依頼', exact: true }).scrollIntoViewIfNeeded();
+    await staff.page.screenshot({ path: test.info().outputPath('pickup-staff-320.png') });
+  } finally { await customer.context.close(); await staff.context.close(); }
+});
+
 test('private reservation chat reaches another staff session and replies without changing booking decisions', async ({ browser }) => {
   const capabilityResponse = await apiRequest('/commerce/capabilities');
   expect(capabilityResponse.status).toBe(200);
@@ -292,7 +340,7 @@ test('private reservation chat reaches another staff session and replies without
     await staffPickup(staff.page);
     // Scope the staff conversation to this reservation, beside its contact
     // summary; earlier pickup scenarios deliberately remain in the same DB.
-    const staffReservation = staff.page.getByText(`お名前：${contactName}`, { exact: true }).locator('..').locator('..');
+    const staffReservation = staff.page.getByTestId(`staff-reservation-${reservation.id}`);
     await expect(staffReservation).toContainText(firstOffer.name);
     await staffReservation.getByRole('button', { name: 'お客様とのチャット', exact: true }).click();
     await expect(staffReservation.getByText(customerText, { exact: true })).toBeVisible();
@@ -324,7 +372,7 @@ test('private reservation chat reaches another staff session and replies without
       const deliveries = (await pool.query("SELECT title,body,data,state FROM tamaya.push_deliveries WHERE store_id='tamaya' AND data->>'reservationId'=$1 AND event_key LIKE 'message:%'", [reservation.id])).rows;
       expect(deliveries.length, 'Opted-in customer and staff receive generic queued notices, never the private message body').toBeGreaterThanOrEqual(2);
       for (const delivery of deliveries) {
-        expect(delivery.body).toBe('お取り置きのメッセージが届きました。アプリでご確認ください。');
+        expect(delivery.body).toBe('お取り置きについての新着メッセージがあります。アプリのチャットをご確認ください。');
         expect(delivery.state).toBe('pending');
         const serialized = JSON.stringify(delivery);
         expect(serialized).not.toContain(customerText); expect(serialized).not.toContain(staffText);

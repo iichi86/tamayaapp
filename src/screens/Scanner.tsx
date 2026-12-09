@@ -1,6 +1,6 @@
 import React from "react";
 import { Text } from "react-native";
-import { Button, Card, Muted } from "../ui";
+import { Button, Card, Muted, theme } from "../ui";
 
 export function Scanner({
   onScan,
@@ -11,7 +11,7 @@ export function Scanner({
 }) {
   return (
     <Card>
-      <Text style={{ fontSize: 20, fontWeight: "600" }}>
+      <Text style={{ fontFamily: theme.bodyFont, fontSize: 20, fontWeight: "600" }}>
         カメラ読み取りについて
       </Text>
       <Muted>

@@ -20,10 +20,10 @@ import { PASSWORD_REQUIREMENT_TEXT, meetsPasswordMinimum } from './passwordPolic
 import { CommerceCustomerScreen } from './CommerceCustomerScreen';
 import { PushNotificationSettings } from './PushNotificationSettings';
 import { usePushNotifications } from './usePushNotifications';
-import type { NotificationTarget } from './pushNotificationCore';
+import { reservationNotificationIntent, type NotificationTarget } from './pushNotificationCore';
 
-const tabs = ['ホーム', '会員証', '特典', 'お店'] as const;
-const tabIllustrations: WagashiTabKind[] = ['home', 'member', 'rewards', 'shop'];
+const tabs = ['ホーム', '会員証', 'お取り置き', '特典', 'お店'] as const;
+const tabIllustrations: WagashiTabKind[] = ['home', 'member', 'pickup', 'rewards', 'shop'];
 type Tab = typeof tabs[number];
 type LegalPage = 'terms' | 'privacy' | 'support';
 const labels = { available: '未使用', used: '使用済み', expired: '期限切れ' };
@@ -138,12 +138,15 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const [accountRecord, setAccountRecord] = useState<{ uid: string; data: AccountSnapshot } | null>(null);
   const [tab, setTab] = useState<Tab>('ホーム');
   const [staffMode, setStaffMode] = useState(false);
-  const [commerceOpen, setCommerceOpen] = useState(false);
   const [commerceRefreshKey, setCommerceRefreshKey] = useState(0);
   const [staffCommerceRequested, setStaffCommerceRequested] = useState(false);
   const [pendingPushOpenUid, setPendingPushOpenUid] = useState<string | null>(null);
+  const contentScroll = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const [requestedReservationId, setRequestedReservationId] = useState<string | null>(null);
   const [requestedChatReservationId, setRequestedChatReservationId] = useState<string | null>(null);
-  const onRequestedChatHandled = useCallback(() => setRequestedChatReservationId(null), []);
+  const onRequestedReservationHandled = useCallback(() => {
+    setRequestedReservationId(null); setRequestedChatReservationId(null);
+  }, []);
   const [loading, setLoading] = useState(!initialStore);
   const [storeFresh, setStoreFresh] = useState(false);
   const [storeUpdating, setStoreUpdating] = useState(true);
@@ -259,14 +262,19 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
     if (target.type === 'test') return;
     if (target.type === 'time_sale') {
       void refresh({ quiet: true });
-      if (source === 'response') { setTab('ホーム'); setStaffMode(false); setCommerceOpen(false); setRequestedChatReservationId(null); }
+      if (source === 'response') {
+        setTab('ホーム'); setStaffMode(false); setPendingPushOpenUid(null); setStaffCommerceRequested(false);
+        setRequestedReservationId(null); setRequestedChatReservationId(null);
+      }
       return;
     }
+    const intent = reservationNotificationIntent(target);
+    if (!intent) return;
     setCommerceRefreshKey(value => value + 1);
-    const chatMessage = target.eventId.startsWith('message:');
-    if (!chatMessage || source === 'response') void refresh({ memberOnly: true, quiet: true });
+    if (!intent.openChat || source === 'response') void refresh({ memberOnly: true, quiet: true });
     if (source === 'response') {
-      setRequestedChatReservationId(chatMessage ? target.reservationId ?? null : null);
+      setRequestedReservationId(intent.reservationId);
+      setRequestedChatReservationId(intent.openChat ? intent.reservationId : null);
       setPendingPushOpenUid(current.user.uid);
     }
   }, [auth, refresh]);
@@ -277,13 +285,22 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   useEffect(() => {
     if (!pendingPushOpenUid || pendingPushOpenUid !== user?.uid || accountStatus?.state !== 'ready' || accountStatus.uid !== user.uid) return;
     // A push only opens a screen. Its payload never supplies member data or payment state.
-    if (account?.staff?.active) { setStaffCommerceRequested(true); setStaffMode(true); setCommerceOpen(false); }
-    else { setStaffMode(false); setCommerceOpen(true); }
+    if (account?.staff?.active) { setStaffCommerceRequested(true); setStaffMode(true); }
+    else { setStaffMode(false); setTab('お取り置き'); }
     setMenu(false); setPendingPushOpenUid(null);
   }, [pendingPushOpenUid, user?.uid, accountStatus, account?.staff?.active]);
   useEffect(() => {
+    // A tap should reveal the reservation even when this tab was scrolled down.
+    // Foreground deliveries refresh quietly without moving a reader's position.
+    if (staffMode || tab !== 'お取り置き' || !(requestedReservationId || requestedChatReservationId)) return;
+    contentScroll.current?.scrollTo({ y: 0, animated: false });
+  }, [tab, staffMode, requestedReservationId, requestedChatReservationId, commerceRefreshKey]);
+  useEffect(() => {
     setAccountRecord(null); setAccountStatus(null); setQrRecord(null); setQrFailure(null); setCouponId(null); setStaffMode(false); setMenu(false);
-    setCommerceOpen(false); setPendingPushOpenUid(null); setStaffCommerceRequested(false); setRequestedChatReservationId(null);
+    // Leave registration, verification and the member-card route in place on login.
+    // Only the private pickup session needs to leave its tab when identity changes.
+    setTab(current => current === 'お取り置き' ? 'ホーム' : current);
+    setPendingPushOpenUid(null); setStaffCommerceRequested(false); setRequestedReservationId(null); setRequestedChatReservationId(null);
     setAccountFailure(null);
     setDeleting(false); setDeletePassword(''); setDeleteConfirmation('');
     setNickname(''); setAgreed(false); setLoading(true);
@@ -459,13 +476,13 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       </View>
       {failure && <View style={s.failure} accessibilityRole="alert"><Text style={s.warning}>{failure}</Text><Button label="再読み込み" variant="secondary" onPress={() => { void refresh(); }} /></View>}
       {store && !storeFresh && <View style={s.cacheStatus}><Muted>{storeUpdating ? '店舗情報を更新しています' : cachedStoreShown ? '前回取得した店舗情報を表示しています' : '保存済みの店舗情報を表示しています'}</Muted></View>}
-      {staffMode && account?.staff?.active && store && storeFresh ? <ProductionStaffScreen api={api} store={store} staff={account.staff} onChanged={refresh} onNoticeDeleted={(id) => setNotices((current) => current.filter((notice) => notice.id !== id))} onBack={() => { setStaffMode(false); setStaffCommerceRequested(false); setRequestedChatReservationId(null); }} commerceRequested={staffCommerceRequested} commerceRefreshKey={commerceRefreshKey} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedChatHandled} />
-          : <ScrollView key={commerceOpen ? 'commerce' : tab} style={{ flex: 1 }} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
+      {staffMode && account?.staff?.active && store && storeFresh ? <ProductionStaffScreen api={api} store={store} staff={account.staff} onChanged={refresh} onNoticeDeleted={(id) => setNotices((current) => current.filter((notice) => notice.id !== id))} onBack={() => { setStaffMode(false); setStaffCommerceRequested(false); onRequestedReservationHandled(); }} commerceRequested={staffCommerceRequested} commerceRefreshKey={commerceRefreshKey} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedReservationHandled} />
+          : <ScrollView ref={contentScroll} key={tab} style={{ flex: 1 }} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setCommerceRefreshKey(value => value + 1); void refresh(); }} tintColor={theme.green} />}>
-            {commerceOpen && api.commerce ? <><CommerceCustomerScreen api={api.commerce} accountKey={user?.emailVerified ? user.uid : null} canReserve={!!member} refreshKey={commerceRefreshKey}
-              onRequireLogin={() => { setCommerceOpen(false); requireLogin(); }} onBack={() => { setCommerceOpen(false); setRequestedChatReservationId(null); }} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedChatHandled} />
+            {tab === 'お取り置き' && (api.commerce ? <><CommerceCustomerScreen api={api.commerce} accountKey={user?.emailVerified ? user.uid : null} canReserve={!!member} refreshKey={commerceRefreshKey}
+              onRequireLogin={requireLogin} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedReservationHandled} />
               {user?.emailVerified && member && <PushNotificationSettings controller={notifications.controller} snapshot={notifications.snapshot} />}
-            </> : <>
+            </> : <Card><Heading>お取り置き</Heading><Muted>ただいま受付の準備中です。時間をおいて、もう一度ご確認ください。</Muted></Card>)}
             {tab === 'ホーム' && <>
               <View style={s.welcome}><Text style={s.welcomeText}>いつものお菓子に、{`\n`}小さなお楽しみを。</Text><Muted>{member ? `${member.nickname}さん、こんにちは。` : 'むさしの玉屋の会員サービスへようこそ。'}</Muted></View>
               {member ? <Card>{store && <Progress member={member} store={store} />}<Button label="会員証をひらく" onPress={requireLogin} /></Card>
@@ -473,15 +490,13 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
                   : user?.emailVerified && accountStatus?.state === 'failed' ? <Card><Heading>会員情報を確認しています</Heading><Muted>時間をおいて、もう一度読み込んでください。</Muted><Button label="会員情報を再読み込み" onPress={() => { void refresh(); }} /></Card>
                     : <Card><Heading>ご来店のたびに、ひとつ。</Heading><Muted>無料の会員登録で、来店スタンプと特典をご利用いただけます。</Muted><Button label="会員登録・ログイン" onPress={requireLogin} /></Card>}
               <Card><Heading>利用できる特典</Heading>{accountPending && !member ? <Muted>会員情報の確認後に表示します。</Muted> : <Text style={s.remaining}>{available.length} 件</Text>}<Button label="特典を見る" variant="secondary" onPress={() => setTab('特典')} /></Card>
-              {api.commerce && <Card><Heading>お取り置き</Heading><Muted>商品と受付状況を確認できます。お申し込み後、お店からの返答をアプリで確認できます。</Muted><Button label="取り置き商品・申し込みを見る" variant="secondary" onPress={() => setCommerceOpen(true)} /></Card>}
               <Notices notices={notices} />{store && <RuleNote store={store} />}
             </>}
             {tab === '会員証' && membership()}{tab === '特典' && couponList()}{tab === 'お店' && shopPage()}
-            </>}
           </ScrollView>}
-      {!staffMode && <View style={s.tabs} accessibilityRole="tablist">{tabs.map((item, index) => <Pressable key={item} accessibilityRole="tab" accessibilityState={{ selected: item === tab }} accessibilityLabel={item}
-        onPress={() => { setCommerceOpen(false); setTab(item); setRequestedChatReservationId(null); }} style={[s.tab, item === tab && { backgroundColor: theme.pale }]}>
-        <WagashiTabIcon kind={tabIllustrations[index]} selected={item === tab} size={32} /><Text style={[s.tabLabel, item === tab && { color: theme.green, fontWeight: '700' }]}>{item}</Text>
+      {!staffMode && <View style={s.tabs} accessibilityRole="tablist">{tabs.map((item, index) => <Pressable key={item} accessibilityRole="tab" aria-selected={item === tab} accessibilityState={{ selected: item === tab }} accessibilityLabel={item}
+        onPress={() => { setTab(item); setPendingPushOpenUid(null); onRequestedReservationHandled(); }} style={[s.tab, item === tab && { backgroundColor: theme.pale }]}>
+        <WagashiTabIcon kind={tabIllustrations[index]} selected={item === tab} size={32} /><Text style={[s.tabLabel, item === tab && { color: theme.green, fontWeight: '700' }]}>{item === 'お取り置き' ? '取り置き' : item}</Text>
       </Pressable>)}</View>}
     </View>
     <Sheet visible={activeSheet !== null} title={sheetTitle} onClose={closeSheet}>
@@ -532,22 +547,22 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
 const s = StyleSheet.create({
   safe: { flex: 1, backgroundColor: theme.cream }, app: { flex: 1, width: '100%', maxWidth: 600, alignSelf: 'center' },
   header: { flexDirection: 'row', gap: 12, paddingHorizontal: 22, paddingVertical: 15, borderBottomWidth: 1, borderColor: '#E7B2C1', backgroundColor: theme.sakura, alignItems: 'center' },
-  brand: { fontSize: 21, lineHeight: 31, color: theme.ink, fontWeight: '600', fontFamily: theme.headingFont, letterSpacing: 1.2, flexShrink: 1 }, subtitle: { fontSize: 12, lineHeight: 20, color: '#6D4C57', letterSpacing: 1.2 },
-  menuButton: { minHeight: 48, minWidth: 48, padding: 9, alignItems: 'center', justifyContent: 'center' }, link: { fontSize: 16, lineHeight: 25, fontWeight: '600', color: theme.green },
+  brand: { fontSize: 21, lineHeight: 31, color: theme.ink, fontWeight: '600', fontFamily: theme.headingFont, letterSpacing: 1.2, flexShrink: 1 }, subtitle: { fontFamily: theme.bodyFont, fontSize: 12, lineHeight: 20, color: '#6D4C57', letterSpacing: 1.2 },
+  menuButton: { minHeight: 48, minWidth: 48, padding: 9, alignItems: 'center', justifyContent: 'center' }, link: { fontFamily: theme.bodyFont, fontSize: 16, lineHeight: 25, fontWeight: '600', color: theme.green },
   content: { padding: 20, paddingBottom: 34, gap: 21 }, loading: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 18, padding: 24 },
   welcome: { gap: 14, paddingVertical: 16 }, welcomeText: { fontSize: 27, lineHeight: 44, color: theme.ink, fontWeight: '500', fontFamily: theme.headingFont, letterSpacing: 1.6 },
-  progressRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 16 }, count: { fontSize: 52, lineHeight: 68, color: theme.green, fontWeight: '600' },
-  unit: { fontSize: 17, fontWeight: '400' }, remaining: { fontSize: 23, lineHeight: 35, color: theme.green, fontWeight: '600' },
+  progressRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 16 }, count: { fontFamily: theme.bodyFont, fontSize: 52, lineHeight: 68, color: theme.green, fontWeight: '600' },
+  unit: { fontFamily: theme.bodyFont, fontSize: 17, fontWeight: '400' }, remaining: { fontFamily: theme.bodyFont, fontSize: 23, lineHeight: 35, color: theme.green, fontWeight: '600' },
   stamps: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 }, stamp: { minWidth: 42, minHeight: 42, padding: 7, borderRadius: 23, borderWidth: 1, borderColor: theme.line, alignItems: 'center', justifyContent: 'center' },
-  stampText: { fontSize: 18, lineHeight: 27, color: theme.muted }, memberName: { fontSize: 25, lineHeight: 38, color: theme.ink, fontWeight: '600' },
+  stampText: { fontFamily: theme.bodyFont, fontSize: 18, lineHeight: 27, color: theme.muted }, memberName: { fontFamily: theme.bodyFont, fontSize: 25, lineHeight: 38, color: theme.ink, fontWeight: '600' },
   qrBox: { alignItems: 'center', gap: 12, backgroundColor: '#FFFFFF', paddingVertical: 16 }, rule: { gap: 9, padding: 18, backgroundColor: theme.sakuraSoft, borderColor: theme.line, borderWidth: 1, borderRadius: 14 },
   listItem: { gap: 7, borderTopWidth: 1, borderColor: theme.line, paddingTop: 15 }, couponCard: { minHeight: 130, borderRadius: 18, padding: 21, backgroundColor: theme.white, gap: 12, borderColor: theme.line, borderWidth: 1 },
-  couponTitle: { fontSize: 25, lineHeight: 37, color: theme.green, fontWeight: '600' },
+  couponTitle: { fontFamily: theme.bodyFont, fontSize: 25, lineHeight: 37, color: theme.green, fontWeight: '600' },
   field: { gap: 8 }, checkRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8 },
-  check: { width: 28, height: 28, borderWidth: 1, borderColor: theme.green, borderRadius: 5, alignItems: 'center', justifyContent: 'center' }, checkText: { color: theme.white, fontWeight: '700', fontSize: 20 },
+  check: { width: 28, height: 28, borderWidth: 1, borderColor: theme.green, borderRadius: 5, alignItems: 'center', justifyContent: 'center' }, checkText: { fontFamily: theme.bodyFont, color: theme.white, fontWeight: '700', fontSize: 20 },
   overlay: { flex: 1, backgroundColor: '#3E2934BB', justifyContent: 'center', alignItems: 'center', padding: 14 }, sheet: { backgroundColor: theme.cream, maxHeight: '92%', maxWidth: 520, width: '100%', borderRadius: 19, overflow: 'hidden' },
-  tabs: { flexDirection: 'row', padding: 6, paddingTop: 8, borderTopWidth: 1, borderColor: theme.line, backgroundColor: theme.white }, tab: { minHeight: 72, paddingVertical: 7, paddingHorizontal: 2, flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3, borderRadius: 12 },
-  tabLabel: { fontSize: 14, lineHeight: 22, color: theme.muted, textAlign: 'center' },
-  failure: { padding: 15, gap: 10, backgroundColor: '#FFF4E6' }, warning: { fontSize: 15, lineHeight: 25, color: '#815120' },
+  tabs: { flexDirection: 'row', padding: 6, paddingTop: 8, borderTopWidth: 1, borderColor: theme.line, backgroundColor: theme.white }, tab: { minWidth: 0, minHeight: 72, paddingVertical: 7, paddingHorizontal: 2, flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3, borderRadius: 12 },
+  tabLabel: { fontFamily: theme.bodyFont, maxWidth: '100%', flexShrink: 1, fontSize: 14, lineHeight: 22, color: theme.muted, textAlign: 'center' },
+  failure: { padding: 15, gap: 10, backgroundColor: '#FFF4E6' }, warning: { fontFamily: theme.bodyFont, fontSize: 15, lineHeight: 25, color: '#815120' },
   cacheStatus: { paddingHorizontal: 20, paddingVertical: 7, backgroundColor: theme.sakuraSoft },
 });
