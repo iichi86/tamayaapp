@@ -8,6 +8,7 @@ import { DomainError } from '../types.js';
 import type { ProductionIdentity, ProductionMutation } from './types.js';
 import { normalizePickupName, normalizePickupPhone } from '../../../shared/pickupContact.js';
 import { isExpoPushToken, type PushDeliveryJob, type PushDeliveryStore } from './pushDispatcher.js';
+import { reservationChatNotificationCopy, reservationNotificationCopy } from './reservationNotificationCopy.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const fail = (code: string, status: number, message: string): never => { throw new DomainError(code, status, message); };
@@ -117,10 +118,14 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
   private async reservationNotice(client: PoolClient, storeId: string, row: ReservationRow, now: Date, staff = true, customer = true): Promise<void> {
     const eventId = 'reservation:' + row.id + ':' + row.status + ':' + row.version;
     const data = { type: 'reservation', storeId, eventId, reservationId: row.id };
-    if (staff) await this.enqueue(client, storeId, eventId + ':staff', 'staff', 'booking', now, 'むさしの玉屋',
-      row.status === 'requested' ? '新しい取り置きのお申し込みがあります。アプリでご確認ください。' : '取り置きに更新があります。アプリでご確認ください。', data);
-    if (customer && row.member_id) await this.enqueue(client, storeId, eventId + ':member', 'member', 'booking', now, 'むさしの玉屋',
-      'お取り置きに更新があります。アプリでご確認ください。', data, row.member_id);
+    if (staff) {
+      const copy = reservationNotificationCopy(row.status, 'staff');
+      await this.enqueue(client, storeId, eventId + ':staff', 'staff', 'booking', now, copy.title, copy.body, data);
+    }
+    if (customer && row.member_id) {
+      const copy = reservationNotificationCopy(row.status, 'member');
+      await this.enqueue(client, storeId, eventId + ':member', 'member', 'booking', now, copy.title, copy.body, data, row.member_id);
+    }
   }
   async listOffers(storeId: string, actor?: ProductionIdentity, staffView = false): Promise<PickupOffer[]> {
     if (staffView) return this.tx(async (client) => {
@@ -198,6 +203,7 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
       if (!Number.isSafeInteger(expectedVersion) || row.version !== expectedVersion || row.status !== 'approved') fail('RESERVATION_CHANGED', 409, '承認済みの取り置きだけお渡し済みにできます。');
       const result = (await client.query<ReservationRow>("UPDATE tamaya.pickup_reservations SET status='collected',collected_at=$3,version=version+1,updated_at=$3 WHERE store_id=$1 AND id=$2 RETURNING *", [storeId, id, now])).rows[0];
       result.nickname = row.nickname; result.number = row.number;
+      await this.reservationNotice(client, storeId, result, now, false, true);
       return { result: this.reservation(result, now, true), memberId: row.member_id };
     });
   }
@@ -259,8 +265,9 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
         [storeId, mutation.actor.uid, mutation.idempotencyKey, mutation.fingerprint, booking.member_id, JSON.stringify(receipt), now]);
       await client.query('UPDATE tamaya.pickup_reservations SET updated_at=$3 WHERE store_id=$1 AND id=$2', [storeId, id, now]);
       const eventId = 'message:' + row.id;
-      await this.enqueue(client, storeId, eventId, staffView ? 'member' : 'staff', 'booking', now, 'むさしの玉屋',
-        'お取り置きのメッセージが届きました。アプリでご確認ください。', { type: 'reservation', storeId, eventId, reservationId: id }, staffView ? booking.member_id : null, mutation.actor.uid);
+      const copy = reservationChatNotificationCopy(staffView);
+      await this.enqueue(client, storeId, eventId, staffView ? 'member' : 'staff', 'booking', now, copy.title,
+        copy.body, { type: 'reservation', storeId, eventId, reservationId: id }, staffView ? booking.member_id : null, mutation.actor.uid);
       return this.chatMessage(row);
     });
   }

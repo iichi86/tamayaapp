@@ -23,6 +23,8 @@ interface Props {
   onError?: (message: string) => void;
   commerceRequested?: boolean;
   commerceRefreshKey?: number;
+  requestedReservationId?: string | null;
+  onRequestedReservationHandled?: () => void;
   requestedChatReservationId?: string | null;
   onRequestedChatHandled?: () => void;
 }
@@ -44,7 +46,7 @@ function dateTime(value: string): string {
 }
 
 /** Customer data and all role decisions come from authenticated server responses. */
-export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDeleted, onBack, onError, commerceRequested = false, commerceRefreshKey = 0, requestedChatReservationId, onRequestedChatHandled }: Props) {
+export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDeleted, onBack, onError, commerceRequested = false, commerceRefreshKey = 0, requestedReservationId, onRequestedReservationHandled, requestedChatReservationId, onRequestedChatHandled }: Props) {
   const [stats, setStats] = useState<StoreStats | null>(null);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<MemberSummary[]>([]);
@@ -64,6 +66,12 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   const lock = useRef(false);
   const alive = useRef(true);
   const refreshVersion = useRef(0);
+  const contentScroll = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+
+  useEffect(() => {
+    if (!(requestedReservationId || requestedChatReservationId)) return;
+    contentScroll.current?.scrollTo({ y: 0, animated: false });
+  }, [requestedReservationId, requestedChatReservationId, commerceRefreshKey]);
 
   useEffect(() => {
     alive.current = true;
@@ -213,6 +221,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
 
   return (
     <ScrollView
+      ref={contentScroll}
       contentContainerStyle={s.content}
       keyboardShouldPersistTaps="handled"
       automaticallyAdjustKeyboardInsets
@@ -233,7 +242,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
       ) : (
         <>
           {api.commerce && <CommerceStaffPanel key={staff.uid + ':' + String(commerceRequested)} api={api.commerce} accountKey={staff.uid}
-            initiallyOpen={commerceRequested} refreshKey={commerceRefreshKey} onChanged={onChanged} onPermissionLost={reportError} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedChatHandled} />}
+            initiallyOpen={commerceRequested} refreshKey={commerceRefreshKey} onChanged={onChanged} onPermissionLost={reportError} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedChatHandled} />}
           <View style={s.metrics}>
             {[
               ['会員数', stats?.members], ['本日の付与', stats?.stampsToday], ['本日の特典利用', stats?.redemptionsToday],
@@ -470,13 +479,13 @@ const s = StyleSheet.create({
   header: { gap: 16 },
   metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   metric: { flexGrow: 1, flexBasis: 90, minWidth: 80, padding: 12, borderRadius: 12, backgroundColor: theme.white, gap: 8 },
-  metricValue: { fontSize: 28, lineHeight: 38, fontWeight: '700', color: theme.green },
-  metricLabel: { fontSize: 14, lineHeight: 23, color: theme.muted },
-  memberName: { fontSize: 24, lineHeight: 36, color: theme.ink, fontWeight: '700' },
-  balance: { fontSize: 25, lineHeight: 38, color: theme.green, fontWeight: '700' },
-  subheading: { fontSize: 18, lineHeight: 29, color: theme.ink, fontWeight: '600' },
+  metricValue: { fontFamily: theme.bodyFont, fontSize: 28, lineHeight: 38, fontWeight: '700', color: theme.green },
+  metricLabel: { fontFamily: theme.bodyFont, fontSize: 14, lineHeight: 23, color: theme.muted },
+  memberName: { fontFamily: theme.bodyFont, fontSize: 24, lineHeight: 36, color: theme.ink, fontWeight: '700' },
+  balance: { fontFamily: theme.bodyFont, fontSize: 25, lineHeight: 38, color: theme.green, fontWeight: '700' },
+  subheading: { fontFamily: theme.bodyFont, fontSize: 18, lineHeight: 29, color: theme.ink, fontWeight: '600' },
   section: { paddingTop: 16, gap: 12, borderTopWidth: 1, borderColor: theme.line },
-  uid: { fontSize: 14, lineHeight: 24, color: theme.muted, flexShrink: 1 },
+  uid: { fontFamily: theme.bodyFont, fontSize: 14, lineHeight: 24, color: theme.muted, flexShrink: 1 },
   roleChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   errorBox: { padding: 16, borderRadius: 12, backgroundColor: '#FFF0EA' },
   messageBox: { padding: 16, borderRadius: 12, backgroundColor: theme.pale },

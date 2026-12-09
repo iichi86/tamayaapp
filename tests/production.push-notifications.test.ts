@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CommerceApi, CommerceCapabilities, PushTestStatus } from '../shared/commerce';
 import type { AuthPort, AuthSnapshot } from '../src/production/ports';
 import {
-  allowsNotification, notificationTarget, pushTestFailureMessage, PushNotificationController, readPushPreferences,
+  allowsNotification, notificationTarget, pushTestFailureMessage, PushNotificationController, readPushPreferences, reservationNotificationIntent,
   type NotificationPermission, type NotificationTarget, type PushNotificationPort,
 } from '../src/production/pushNotificationCore';
 
@@ -93,6 +93,21 @@ describe('push notification data and consent', () => {
       expect(notificationTarget({ ...payload, eventId }, 'tamaya')).toBeNull();
     }
     expect(notificationTarget({ ...payload, reservationId: 'message:other-reservation' }, 'tamaya')).toBeNull();
+  });
+  it.each(['requested', 'approved', 'rejected', 'collected'])(
+    'opens the reservation list without opening a chat for a %s status notice', (status) => {
+      const parsed = notificationTarget({ type: 'reservation', storeId: 'tamaya',
+        eventId: `reservation:reservation-1:${status}:2`, reservationId: 'reservation-1' }, 'tamaya');
+      expect(parsed).not.toBeNull();
+      expect(reservationNotificationIntent(parsed!)).toEqual({ reservationId: 'reservation-1', openChat: false });
+    });
+  it('opens only the addressed chat for message notices and does not treat sales or self-tests as reservations', () => {
+    const parsed = notificationTarget({ type: 'reservation', storeId: 'tamaya',
+      eventId: 'message:message-1', reservationId: 'reservation-1' }, 'tamaya');
+    expect(reservationNotificationIntent(parsed!)).toEqual({ reservationId: 'reservation-1', openChat: true });
+    expect(reservationNotificationIntent({ type: 'time_sale', eventId: 'sale-1' })).toBeNull();
+    expect(reservationNotificationIntent({ type: 'test', eventId: `push-test:${testId}`, category: 'booking' })).toBeNull();
+    expect(reservationNotificationIntent({ type: 'reservation', eventId: 'message:message-1' })).toBeNull();
   });
   it('accepts only scoped self-test categories and keeps booking and marketing consent independent', () => {
     const payload = { type: 'test', storeId: 'tamaya', eventId: `push-test:${testId}`, category: 'booking', token: 'discard-this', privateText: 'discard-this' };

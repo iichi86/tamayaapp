@@ -28,6 +28,6 @@ export default function App() {
 const s = StyleSheet.create({
   safe: { flex: 1, backgroundColor: theme.cream },
   content: { padding: 24, paddingTop: 60, gap: 24, width: '100%', maxWidth: 560, alignSelf: 'center' },
-  brand: { fontSize: 24, color: theme.green, fontWeight: '600' },
+  brand: { fontFamily: theme.bodyFont, fontSize: 24, color: theme.green, fontWeight: '600' },
   card: { borderRadius: 18, backgroundColor: theme.white, padding: 22 },
 });

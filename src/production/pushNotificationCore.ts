@@ -39,6 +39,11 @@ export function notificationTarget(raw: unknown, storeId: string): NotificationT
     ...(data.type === 'reservation' ? { reservationId: data.reservationId as string } : {}),
     ...(data.type === 'test' ? { category: data.category as PushTestCategory } : {}) };
 }
+/** Status notices open the reservation, while only message notices open its chat. */
+export function reservationNotificationIntent(target: NotificationTarget): { reservationId: string; openChat: boolean } | null {
+  if (target.type !== 'reservation' || !target.reservationId) return null;
+  return { reservationId: target.reservationId, openChat: target.eventId.startsWith('message:') };
+}
 export function readPushPreferences(text: string | null): PushPreferences {
   if (!text || text.length > 256) return { ...NONE };
   try {

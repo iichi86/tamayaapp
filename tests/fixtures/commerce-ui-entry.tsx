@@ -15,6 +15,9 @@ let reservationReadsCompleted = 0;
 let requestedChatValue: string | null = null;
 let requestedChatHandled = 0;
 let requestChatTarget: (id: string | null) => void = () => {};
+let requestedReservationValue: string | null = null;
+let requestedReservationHandled = 0;
+let requestReservationTarget: (id: string | null) => void = () => {};
 let nextId = 1;
 const cap: CommerceCapabilities = { schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: true, chatEnabled: true, unavailableReason: null };
 let offers: PickupOffer[] = [{ id: 'offer-a', name: 'いちご大福', description: '季節のお菓子です。', priceYen: 300, published: true, version: 3, updatedAt: new Date().toISOString() }];
@@ -112,7 +115,7 @@ const api: CommerceApi = {
 
 const controls = {
   state: () => ({ calls: clone(calls), rows: clone(rows), pendingRead: Boolean(pendingRead), pendingChatRead: Boolean(pendingChatRead),
-    requestedChatId: requestedChatValue, requestedChatHandled, reservationReadsCompleted, hasCheckoutApi: 'checkout' in api }),
+    requestedChatId: requestedChatValue, requestedChatHandled, requestedReservationId: requestedReservationValue, requestedReservationHandled, reservationReadsCompleted, hasCheckoutApi: 'checkout' in api }),
   approve: (id: string) => { const row = find(id); row.status = 'approved'; row.version++; },
   disable: () => { cap.reservationsEnabled = false; cap.pushEnabled = false; cap.unavailableReason = '取り置き・通知は準備中です。'; },
   disablePush: () => { cap.pushEnabled = false; },
@@ -123,6 +126,7 @@ const controls = {
   delayRead: () => { delayNextRead = true; },
   resolveRead: () => { pendingRead?.(); },
   requestChat: (id: string | null) => { requestChatTarget(id); },
+  requestReservation: (id: string | null) => { requestReservationTarget(id); },
   disableChat: () => { cap.chatEnabled = false; },
   delayChatRead: () => { delayNextChatRead = true; },
   resolveChatRead: () => { pendingChatRead?.(); },
@@ -140,17 +144,23 @@ function Fixture() {
   const [account, setAccount] = useState<string | null>(actor);
   const [lost, setLost] = useState(0);
   const [requestedId, setRequestedId] = useState<string | null>(null);
+  const [requestedReservationId, setRequestedReservationId] = useState<string | null>(null);
   requestedChatValue = requestedId;
   requestChatTarget = setRequestedId;
+  requestedReservationValue = requestedReservationId;
+  requestReservationTarget = setRequestedReservationId;
   const handleRequestedChat = () => { requestedChatHandled++; setRequestedId(null); };
+  const handleRequestedReservation = () => { requestedReservationHandled++; setRequestedReservationId(null); setRequestedId(null); };
   const staff = new URLSearchParams(location.search).get('view') === 'staff';
   return <div style={{ maxWidth: 700, margin: '0 auto', padding: 16 }}>
-    <button data-testid="switch-account" onClick={() => { actor = 'customer-b'; setRequestedId(null); setAccount(actor); }}>テスト会員切替</button>
-    <button data-testid="signout" onClick={() => { actor = null; setRequestedId(null); setAccount(null); }}>テストログアウト</button>
+    <button data-testid="switch-account" onClick={() => { actor = 'customer-b'; setRequestedId(null); setRequestedReservationId(null); setAccount(actor); }}>テスト会員切替</button>
+    <button data-testid="signout" onClick={() => { actor = null; setRequestedId(null); setRequestedReservationId(null); setAccount(null); }}>テストログアウト</button>
     <output data-testid="permission-lost">{lost}</output>
     {staff ? <CommerceStaffPanel api={api} accountKey={account ?? 'signed-out'} initiallyOpen onPermissionLost={() => setLost((value) => value + 1)}
+      requestedReservationId={requestedReservationId} onRequestedReservationHandled={requestedReservationId ? handleRequestedReservation : undefined}
       requestedChatReservationId={requestedId} onRequestedChatHandled={handleRequestedChat} />
       : <CommerceCustomerScreen api={api} accountKey={account} canReserve={Boolean(account)}
+        requestedReservationId={requestedReservationId} onRequestedReservationHandled={requestedReservationId ? handleRequestedReservation : undefined}
         requestedChatReservationId={requestedId} onRequestedChatHandled={handleRequestedChat} />}
   </div>;
 }

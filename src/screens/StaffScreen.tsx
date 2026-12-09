@@ -11,7 +11,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { DemoData, Notice } from "../domain/types";
 import { couponStatus, japanDate, parseMemberQr, stats } from "../domain/logic";
 import { shop } from "../config/shop";
-import { Button, Card, Heading, Muted, Tag } from "../ui";
+import { Button, Card, Heading, Muted, Tag, theme } from "../ui";
 import { Scanner } from "./Scanner";
 
 type Props = {
@@ -392,12 +392,12 @@ const s = StyleSheet.create({
     padding: 12,
     gap: 6,
   },
-  metricNumber: { fontSize: 30, color: shop.colors.green, fontWeight: "600" },
-  metricLabel: { fontSize: 13, color: shop.colors.muted },
-  memberName: { fontSize: 25, color: shop.colors.ink, fontWeight: "600" },
-  balance: { fontSize: 20, color: shop.colors.green },
+  metricNumber: { fontFamily: theme.bodyFont, fontSize: 30, color: shop.colors.green, fontWeight: "600" },
+  metricLabel: { fontFamily: theme.bodyFont, fontSize: 13, color: shop.colors.muted },
+  memberName: { fontFamily: theme.bodyFont, fontSize: 25, color: shop.colors.ink, fontWeight: "600" },
+  balance: { fontFamily: theme.bodyFont, fontSize: 20, color: shop.colors.green },
   sectionTitle: {
-    fontSize: 18,
+    fontFamily: theme.bodyFont, fontSize: 18,
     marginTop: 12,
     fontWeight: "600",
     color: shop.colors.ink,
@@ -408,7 +408,7 @@ const s = StyleSheet.create({
     paddingTop: 16,
     gap: 10,
   },
-  couponTitle: { fontSize: 18, color: shop.colors.ink, fontWeight: "600" },
+  couponTitle: { fontFamily: theme.bodyFont, fontSize: 18, color: shop.colors.ink, fontWeight: "600" },
   row: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -416,7 +416,7 @@ const s = StyleSheet.create({
     flexWrap: "wrap",
     gap: 8,
   },
-  body: { fontSize: 17, lineHeight: 26, color: shop.colors.ink },
+  body: { fontFamily: theme.bodyFont, fontSize: 17, lineHeight: 26, color: shop.colors.ink },
   overlay: {
     flex: 1,
     backgroundColor: "#16251EBB",
@@ -439,7 +439,7 @@ const s = StyleSheet.create({
     borderRadius: 10,
     padding: 14,
     minHeight: 52,
-    fontSize: 17,
+    fontFamily: theme.bodyFont, fontSize: 17,
     color: shop.colors.ink,
   },
 });

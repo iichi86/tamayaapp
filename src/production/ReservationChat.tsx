@@ -170,7 +170,7 @@ const s = StyleSheet.create({
   message: { padding: 13, gap: 7, width: '100%', minWidth: 0, borderRadius: 12, borderWidth: 1, borderColor: theme.line, backgroundColor: theme.white },
   storeMessage: { backgroundColor: theme.pale },
   meta: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
-  sender: { fontSize: 13, lineHeight: 19, color: theme.green, fontWeight: '600' },
-  time: { fontSize: 12, lineHeight: 19, color: theme.muted },
+  sender: { fontFamily: theme.bodyFont, fontSize: 13, lineHeight: 19, color: theme.green, fontWeight: '600' },
+  time: { fontFamily: theme.bodyFont, fontSize: 12, lineHeight: 19, color: theme.muted },
   messageText: { flexShrink: 1, minWidth: 0, maxWidth: '100%' },
 });

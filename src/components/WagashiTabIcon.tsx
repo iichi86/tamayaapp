@@ -2,7 +2,7 @@ import React from 'react';
 import { Platform } from 'react-native';
 import Svg, { Circle, Ellipse, G, Path, Rect } from 'react-native-svg';
 
-export type WagashiTabKind = 'home' | 'member' | 'rewards' | 'shop';
+export type WagashiTabKind = 'home' | 'member' | 'pickup' | 'rewards' | 'shop';
 
 type WagashiTabIconProps = {
   kind: WagashiTabKind;
@@ -44,6 +44,13 @@ export function WagashiTabIcon({ kind, selected = false, size = 32 }: WagashiTab
         <Path d="M12.5 17.3c2.2-2.7 6.2-4.2 10.4-4.2" stroke="#FFF4E3" strokeWidth={1.7} />
         <Circle cx={27} cy={22} r={4.1} fill="none" stroke={selected ? '#9D6768' : '#B28E8C'} strokeWidth={1.2} />
         <Path d="m25.4 22 1.6-1.8 1.6 1.8-1.6 1.8Z" fill={pink} strokeWidth={.9} />
+      </>}
+      {kind === 'pickup' && <>
+        <Path d="M16 16v-3a8 8 0 0 1 16 0v3" fill="none" strokeWidth={2} />
+        <Rect x={8} y={16} width={32} height={25} rx={5} fill={cream} />
+        <Path d="M8 22h32M24 17v23" stroke={selected ? '#C29B78' : '#D4BDA4'} strokeWidth={1.2} />
+        <Rect x={18} y={25} width={12} height={9} rx={2.5} fill={pink} strokeWidth={1.1} />
+        <Path d="m21 29.4 2 2 4-4" fill="none" stroke={outline} strokeWidth={1.5} />
       </>}
       {kind === 'rewards' && <>
         <Path

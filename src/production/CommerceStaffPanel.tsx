@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Text, View } from 'react-native';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { CommerceApi, CommerceCapabilities, PickupOffer, PickupReservation, SavePickupOffer, TimeSaleInput } from '../../shared/commerce';
-import { Button, Card, Heading, Muted, Tag, styles } from '../ui';
+import { Button, Card, Heading, Muted, Tag, styles, theme } from '../ui';
 import { CommerceField, ReservationDetails, commerceStyles } from './CommerceUi';
 import { isCommerceAccessError, mergeReservation, positiveWholeNumber, yen } from './commercePresentation';
 import { ReservationChat } from './ReservationChat';
@@ -16,6 +16,8 @@ export interface CommerceStaffPanelProps {
   onPermissionLost?: (cause: unknown) => void;
   requestedChatReservationId?: string | null;
   onRequestedChatHandled?: () => void;
+  requestedReservationId?: string | null;
+  onRequestedReservationHandled?: () => void;
 }
 
 export function CommerceStaffPanel(props: CommerceStaffPanelProps) {
@@ -23,8 +25,11 @@ export function CommerceStaffPanel(props: CommerceStaffPanelProps) {
 }
 
 /** Kept collapsed by default so extra management reads never block the normal staff startup. */
-function StaffCommerceSession({ api, accountKey, initiallyOpen = false, onChanged, refreshKey = 0, onPermissionLost, requestedChatReservationId = null, onRequestedChatHandled }: CommerceStaffPanelProps) {
+function StaffCommerceSession({ api, accountKey, initiallyOpen = false, onChanged, refreshKey = 0, onPermissionLost, requestedChatReservationId = null, onRequestedChatHandled, requestedReservationId = null, onRequestedReservationHandled }: CommerceStaffPanelProps) {
+  const requestedId = requestedReservationId ?? requestedChatReservationId;
   const [open, setOpen] = useState(initiallyOpen);
+  const [section, setSection] = useState<'requests' | 'products' | 'sale'>('requests');
+  const [filter, setFilter] = useState<'all' | 'requested' | 'approved' | 'history'>('all');
   const [capabilities, setCapabilities] = useState<CommerceCapabilities | null>(null);
   const [offers, setOffers] = useState<PickupOffer[]>([]);
   const [reservations, setReservations] = useState<PickupReservation[]>([]);
@@ -42,8 +47,9 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, onChange
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [openChatId, setOpenChatId] = useState<string | null>(null);
-  const requestedChat = useRef({ id: requestedChatReservationId, handled: onRequestedChatHandled });
-  requestedChat.current = { id: requestedChatReservationId, handled: onRequestedChatHandled };
+  const [focusedReservationId, setFocusedReservationId] = useState<string | null>(null);
+  const requestedChat = useRef({ id: requestedId, openChat: Boolean(requestedChatReservationId), handled: onRequestedReservationHandled ?? onRequestedChatHandled });
+  requestedChat.current = { id: requestedId, openChat: Boolean(requestedChatReservationId), handled: onRequestedReservationHandled ?? onRequestedChatHandled };
   const alive = useRef(true);
   const generation = useRef(0);
   const lock = useRef(false);
@@ -61,6 +67,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, onChange
       setLoading(false);
       setBlocked(true); setOffers([]); setReservations([]); setEditing(null); setSalePreview(null);
       setOpenChatId(null);
+      setFocusedReservationId(null);
       permissionCallback.current?.(cause);
     }
   }, []);
@@ -81,22 +88,27 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, onChange
       if (!isCurrent()) return;
       setOffers(products); setReservations(rows); setBlocked(false);
       setOpenChatId(current => current && rows.some(row => row.id === current) ? current : null);
+      setFocusedReservationId(current => current && rows.some(row => row.id === current) ? current : null);
       if (requestedAtStart && requestedChat.current.id === requestedAtStart) {
-        setOpenChatId(cap.chatEnabled === true && rows.some(row => row.id === requestedAtStart) ? requestedAtStart : null);
+        setSection('requests'); setFilter('all');
+        setFocusedReservationId(rows.some(row => row.id === requestedAtStart) ? requestedAtStart : null);
+        setOpenChatId(requestedChat.current.openChat && cap.chatEnabled === true && rows.some(row => row.id === requestedAtStart) ? requestedAtStart : null);
         requestedChat.current.handled?.();
       }
     } catch (cause) { if (isCurrent()) report(cause); }
     finally { if (isCurrent()) setLoading(false); }
   }, [api, report]);
 
-  useEffect(() => { if (requestedChatReservationId) setOpen(true); }, [requestedChatReservationId]);
+  useEffect(() => {
+    if (requestedId) { setOpen(true); setSection('requests'); setFilter('all'); }
+  }, [requestedId]);
   const previousRefresh = useRef<{ run: typeof refresh; key: number; target: string | null; open: boolean } | null>(null);
   useEffect(() => {
     const previous = previousRefresh.current;
-    previousRefresh.current = { run: refresh, key: refreshKey, target: requestedChatReservationId, open };
+    previousRefresh.current = { run: refresh, key: refreshKey, target: requestedId, open };
     if (open && (!previous || !previous.open || previous.run !== refresh || previous.key !== refreshKey
-      || (requestedChatReservationId && previous.target !== requestedChatReservationId))) void refresh();
-  }, [open, refresh, refreshKey, requestedChatReservationId]);
+      || (requestedId && previous.target !== requestedId))) void refresh();
+  }, [open, refresh, refreshKey, requestedId]);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => { if (state === 'active' && open && !lock.current) void refresh(); });
     return () => subscription.remove();
@@ -167,11 +179,22 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, onChange
   const canDecide = canEdit && capabilities?.reservationsEnabled === true && capabilities.paymentMode === 'in_store';
   const priority = (row: PickupReservation) => row.status === 'requested' ? 0 : row.status === 'approved' ? 1 : 3;
   const ordered = [...reservations].sort((a, b) => priority(a) - priority(b) || a.desiredPickupAt.localeCompare(b.desiredPickupAt));
+  const filtered = ordered.filter(row => filter === 'all' || (filter === 'history'
+    ? !['requested', 'approved'].includes(row.status) : row.status === filter));
+  const focused = filtered.find(row => row.id === focusedReservationId);
+  const visible = focused ? [focused, ...filtered.filter(row => row.id !== focused.id)] : filtered;
+  const filters = [
+    { key: 'all', label: 'すべて', count: reservations.length },
+    { key: 'requested', label: '確認待ち', count: reservations.filter(row => row.status === 'requested').length },
+    { key: 'approved', label: '確定済み', count: reservations.filter(row => row.status === 'approved').length },
+    { key: 'history', label: '終了した依頼', count: reservations.filter(row => !['requested', 'approved'].includes(row.status)).length },
+  ] as const;
 
   return <Card style={commerceStyles.smallCard}>
-    <Heading>取り置き・商品・タイムセール</Heading>
+    <Heading>お取り置きの管理</Heading>
+    <Muted>依頼への返答、商品の掲載、お知らせの配信をここで行えます。</Muted>
     <Button label={open ? '管理を閉じる' : '管理を開く'} variant="secondary" disabled={busy} onPress={() => {
-      if (open) { generation.current++; setLoading(false); setOpenChatId(null); }
+      if (open) { generation.current++; setLoading(false); setOpenChatId(null); setFocusedReservationId(null); }
       setOpen((value) => !value);
     }} />
     {open && <View style={commerceStyles.root}>
@@ -181,11 +204,29 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, onChange
       {capabilities && !capabilities.schemaReady && <Muted>{capabilities.unavailableReason ?? '取り置き管理は準備中です。'}</Muted>}
       {capabilities?.schemaReady && !blocked && <>
         {!capabilities.reservationsEnabled && <Muted>{capabilities.unavailableReason ?? 'お客様からの取り置き受付は準備中です。'}</Muted>}
+        <View style={s.sections} accessibilityRole="tablist" accessibilityLabel="取り置き管理メニュー">
+          {([{ key: 'requests', label: '依頼一覧' }, { key: 'products', label: '商品管理' }, { key: 'sale', label: 'セール配信' }] as const).map(item =>
+            <Pressable key={item.key} accessibilityRole="tab" accessibilityLabel={item.label} aria-selected={section === item.key}
+              accessibilityState={{ selected: section === item.key, disabled: busy }} disabled={busy}
+              onPress={() => { setSection(item.key); setFocusedReservationId(null); }} style={[s.section, section === item.key && s.sectionSelected]}>
+              <Text style={[s.sectionLabel, section === item.key && s.sectionLabelSelected]}>{item.label}</Text>
+            </Pressable>)}
+        </View>
+        {section === 'requests' && <View style={commerceStyles.inner}>
         <Heading>取り置きの依頼</Heading>
-        <Muted>お名前・電話番号・商品・受取希望日時を確認し、用意できる依頼を承認してください。承認すると取り置きが確定します。お支払いは受取時に店頭で受け付けます。</Muted>
-        {!ordered.length && <Muted>現在、取り置きの依頼はありません。</Muted>}
+        <Muted>内容を確認して、受付の可否をお返事してください。お客様への通知でも結果が伝わります。</Muted>
+        <View style={s.filters}>
+          {filters.map(item => <Pressable key={item.key} accessibilityRole="button"
+            aria-pressed={filter === item.key}
+            accessibilityLabel={`${item.label} ${item.count}件`} accessibilityState={{ selected: filter === item.key, disabled: busy }}
+            disabled={busy} onPress={() => { setFilter(item.key); setFocusedReservationId(null); }} style={[s.filter, filter === item.key && s.filterSelected]}>
+            <Text style={[s.filterLabel, filter === item.key && s.sectionLabelSelected]}>{item.label} {item.count}</Text>
+          </Pressable>)}
+        </View>
+        {!visible.length && <View style={commerceStyles.inset}><Muted>{ordered.length ? 'この条件に当てはまる依頼はありません。' : '現在、取り置きの依頼はありません。'}</Muted></View>}
         {ordered.length > 0 && capabilities.chatEnabled !== true && <Muted>取り置きのチャットは準備中です。</Muted>}
-        {ordered.map((reservation) => <View key={reservation.id} style={commerceStyles.inset}>
+        {visible.map((reservation) => <View key={reservation.id} testID={`staff-reservation-${reservation.id}`} style={commerceStyles.inset}>
+          {reservation.id === focusedReservationId && <Text style={styles.label}>通知のお取り置き</Text>}
           <ReservationDetails reservation={reservation} staff />
           <ReservationChat api={api} accountKey={accountKey} reservationId={reservation.id} staffView
             enabled={capabilities.chatEnabled === true} open={openChatId === reservation.id}
@@ -197,7 +238,9 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, onChange
           </>}
           {reservation.status === 'approved' && capabilities.paymentMode === 'in_store' && <Button label="お渡し完了にする" disabled={busy} onPress={() => { void run(() => collect(reservation)); }} />}
         </View>)}
+        </View>}
 
+        {section === 'products' && <View style={commerceStyles.inner}>
         <Heading>取り置きの商品</Heading>
         <Muted>商品名・説明・税込単価を入力すると、お客様の一覧に表示できます。</Muted>
         <Button label="商品を追加する" variant="secondary" disabled={!canEdit} onPress={() => edit('new')} />
@@ -218,7 +261,9 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, onChange
           <Button label={offer.published ? `${offer.name}を非公開にする` : `${offer.name}を公開する`} variant="ghost" disabled={!canEdit}
             onPress={() => { void run(() => save({ id: offer.id, expectedVersion: offer.version, name: offer.name, description: offer.description, priceYen: offer.priceYen, published: !offer.published })); }} />
         </View>)}
+        </View>}
 
+        {section === 'sale' && <View style={commerceStyles.inner}>
         <Heading>タイムセールのお知らせ</Heading>
         <Muted>通知を希望しているお客様へ配信します。送信後も、端末の状態によって通知が表示されない場合があります。</Muted>
         {!capabilities.pushEnabled && <Muted>プッシュ通知の接続準備が完了すると配信できます。</Muted>}
@@ -233,7 +278,20 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, onChange
           <Button label="タイムセールの実施案内を確認" disabled={busy || !capabilities.pushEnabled || !saleTitle.trim() || !saleBody.trim()}
             onPress={() => setSalePreview({ title: saleTitle.trim(), body: saleBody.trim() })} />
         </View>}
+        </View>}
       </>}
     </View>}
   </Card>;
 }
+
+const s = StyleSheet.create({
+  sections: { flexDirection: 'row', padding: 4, gap: 3, borderRadius: 14, backgroundColor: theme.cream, borderWidth: 1, borderColor: theme.line },
+  section: { flex: 1, minWidth: 0, minHeight: 48, paddingHorizontal: 5, paddingVertical: 10, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
+  sectionSelected: { backgroundColor: theme.pale },
+  sectionLabel: { fontFamily: theme.bodyFont, fontSize: 14, lineHeight: 22, fontWeight: '600', color: theme.muted, textAlign: 'center' },
+  sectionLabelSelected: { color: theme.green, fontWeight: '700' },
+  filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  filter: { minHeight: 44, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 22, borderWidth: 1, borderColor: theme.line, alignItems: 'center', justifyContent: 'center' },
+  filterSelected: { backgroundColor: theme.pale, borderColor: theme.green },
+  filterLabel: { fontFamily: theme.bodyFont, fontSize: 13, lineHeight: 20, color: theme.muted, fontWeight: '600' },
+});

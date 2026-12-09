@@ -303,19 +303,21 @@ describe('approval and collection HTTP boundaries', () => {
     expect(onQueued).toHaveBeenCalledOnce();
   });
   it('propagates collection refusal for an unapproved reservation', async () => {
-    const { app, commerceDb } = await setup({ staff: true });
+    const { app, commerceDb, onQueued } = await setup({ staff: true });
     commerceDb.collectReservation.mockRejectedValue(new DomainError('RESERVATION_CHANGED', 409, '承認済みの取り置きを確認してください。'));
     const response = await app.inject({ method: 'POST', url: base + '/staff/reservations/' + reservationId + '/collect', headers, payload: { expectedVersion: 1 } });
     expect(response.statusCode).toBe(409);
     expect(response.json().error.code).toBe('RESERVATION_CHANGED');
     expect(commerceDb.collectReservation).toHaveBeenCalledOnce();
+    expect(onQueued).not.toHaveBeenCalled();
   });
-  it('collects using the authorized actor and expected reservation version', async () => {
-    const { app, commerceDb } = await setup({ staff: true });
+  it('collects using the authorized actor and version, then wakes the completion notification worker', async () => {
+    const { app, commerceDb, onQueued } = await setup({ staff: true });
     const response = await app.inject({ method: 'POST', url: base + '/staff/reservations/' + reservationId + '/collect', headers, payload: { expectedVersion: 2 } });
     expect(response.statusCode).toBe(200);
     expect(response.json().status).toBe('collected');
     expect(commerceDb.collectReservation).toHaveBeenCalledWith('tamaya', reservationId, 2, expect.objectContaining({ actor }));
+    expect(onQueued).toHaveBeenCalledOnce();
   });
 });
 

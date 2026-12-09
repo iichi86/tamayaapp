@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Text, View } from 'react-native';
+import { AppState, Pressable, Text, TextInput, View } from 'react-native';
 import type { CommerceApi, CommerceCapabilities, PickupOffer, PickupReservation } from '../../shared/commerce';
 import { normalizePickupName, normalizePickupPhone } from '../../shared/pickupContact';
 import { Button, Card, Heading, Muted, styles } from '../ui';
 import { CommerceField, ReservationDetails, commerceStyles } from './CommerceUi';
-import { defaultPickupFields, isCommerceAccessError, mergeReservation, parsePickupDateTime, positiveWholeNumber, yen } from './commercePresentation';
+import { defaultPickupFields, isCommerceAccessError, mergeReservation, parsePickupDateTime, pickupDateChoices, positiveWholeNumber, yen } from './commercePresentation';
 import { ReservationChat } from './ReservationChat';
 
 export interface CommerceCustomerScreenProps {
@@ -16,6 +16,8 @@ export interface CommerceCustomerScreenProps {
   onBack?: () => void;
   /** Increment when a relevant push arrives while this screen is already open. */
   refreshKey?: number;
+  requestedReservationId?: string | null;
+  onRequestedReservationHandled?: () => void;
   requestedChatReservationId?: string | null;
   onRequestedChatHandled?: () => void;
 }
@@ -25,9 +27,10 @@ export function CommerceCustomerScreen(props: CommerceCustomerScreenProps) {
   return <CommerceCustomerSession key={`${props.accountKey ?? 'public'}:${props.canReserve ? 'member' : 'visitor'}`} {...props} />;
 }
 
-function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, onBack, refreshKey = 0, requestedChatReservationId = null, onRequestedChatHandled }: CommerceCustomerScreenProps) {
+function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, onBack, refreshKey = 0, requestedReservationId = null, onRequestedReservationHandled, requestedChatReservationId = null, onRequestedChatHandled }: CommerceCustomerScreenProps) {
   const [capabilities, setCapabilities] = useState<CommerceCapabilities | null>(null);
   const [offers, setOffers] = useState<PickupOffer[]>([]);
+  const [section, setSection] = useState<'products' | 'reservations'>(requestedReservationId || requestedChatReservationId ? 'reservations' : 'products');
   const [privateRows, setPrivateRows] = useState<{ key: string | null; rows: PickupReservation[] }>({ key: null, rows: [] });
   const [selected, setSelected] = useState<PickupOffer | null>(null);
   const selectedRef = useRef<PickupOffer | null>(null);
@@ -44,6 +47,9 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [openChatId, setOpenChatId] = useState<string | null>(null);
+  const [focusedReservationId, setFocusedReservationId] = useState<string | null>(requestedReservationId ?? requestedChatReservationId);
+  const requestedReservation = useRef({ id: requestedReservationId, handled: onRequestedReservationHandled });
+  requestedReservation.current = { id: requestedReservationId, handled: onRequestedReservationHandled };
   const requestedChat = useRef({ id: requestedChatReservationId, handled: onRequestedChatHandled });
   requestedChat.current = { id: requestedChatReservationId, handled: onRequestedChatHandled };
   const alive = useRef(true);
@@ -66,7 +72,7 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
     setError(cause instanceof Error ? cause.message : '取り置きの情報を確認できませんでした。もう一度更新してください。');
     if (isCommerceAccessError(cause)) {
       setPrivateRows({ key: null, rows: [] });
-      setOpenChatId(null);
+      setOpenChatId(null); setFocusedReservationId(null);
       clearSelection();
     }
   }, [clearSelection]);
@@ -75,7 +81,9 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
     if (lock.current) { refreshPending.current = true; return; }
     const version = ++generation.current;
     const scopeAtStart = scope;
-    const requestedAtStart = requestedChat.current.id;
+    const requestedReservationAtStart = requestedReservation.current.id;
+    const requestedChatAtStart = requestedChat.current.id;
+    const requestedAtStart = requestedReservationAtStart ?? requestedChatAtStart;
     const isCurrent = () => alive.current && generation.current === version && currentScope.current === scopeAtStart;
     setLoading(true);
     setError(null);
@@ -100,9 +108,13 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
         if (!isCurrent()) return;
         setPrivateRows({ key: accountKey, rows: value });
         setOpenChatId(current => current && value.some(row => row.id === current) ? current : null);
-        if (requestedAtStart && requestedChat.current.id === requestedAtStart) {
-          setOpenChatId(cap.chatEnabled === true && value.some(row => row.id === requestedAtStart) ? requestedAtStart : null);
-          requestedChat.current.handled?.();
+        if (requestedAtStart && (requestedReservation.current.id ?? requestedChat.current.id) === requestedAtStart) {
+          setSection('reservations'); clearSelection();
+          setFocusedReservationId(value.some(row => row.id === requestedAtStart) ? requestedAtStart : null);
+          setOpenChatId(cap.chatEnabled === true && requestedChat.current.id === requestedAtStart
+            && value.some(row => row.id === requestedAtStart) ? requestedAtStart : null);
+          if (requestedReservationAtStart) requestedReservation.current.handled?.();
+          else requestedChat.current.handled?.();
         }
       }));
       const outcomes = await Promise.allSettled(reads);
@@ -113,14 +125,15 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
     finally { if (isCurrent()) setLoading(false); }
   }, [api, accountKey, canReserve, scope, report, clearSelection]);
 
-  const previousRefresh = useRef<{ run: typeof refresh; key: number; target: string | null } | null>(null);
+  const previousRefresh = useRef<{ run: typeof refresh; key: number; reservation: string | null; chat: string | null } | null>(null);
   useEffect(() => {
     const previous = previousRefresh.current;
-    previousRefresh.current = { run: refresh, key: refreshKey, target: requestedChatReservationId };
+    previousRefresh.current = { run: refresh, key: refreshKey, reservation: requestedReservationId, chat: requestedChatReservationId };
     // Consuming a notification target must not perform another read or reopen a closed thread.
     if (!previous || previous.run !== refresh || previous.key !== refreshKey
-      || (requestedChatReservationId && previous.target !== requestedChatReservationId)) void refresh();
-  }, [refresh, refreshKey, requestedChatReservationId]);
+      || (requestedReservationId && previous.reservation !== requestedReservationId)
+      || (requestedChatReservationId && previous.chat !== requestedChatReservationId)) void refresh();
+  }, [refresh, refreshKey, requestedReservationId, requestedChatReservationId]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => { if (state === 'active' && !lock.current) void refresh(); });
@@ -163,54 +176,108 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
     if (!alive.current || currentScope.current !== scope) return;
     setPrivateRows((current) => ({ key, rows: mergeReservation(current.key === key ? current.rows : [], requested) }));
     clearSelection();
+    setFocusedReservationId(null);
+    setSection('reservations');
     setMessage('お店へ取り置きを依頼しました。お店の承認後に確定します。お支払いは受取時に店頭でお願いします。');
   }
 
   const canRequest = capabilities?.schemaReady && capabilities.reservationsEnabled && capabilities.paymentMode === 'in_store';
+  let quantityValue: number | null = null;
+  try { quantityValue = positiveWholeNumber(quantity, '数量', 99); } catch { /* Keep invalid drafts editable. */ }
+  const total = selected && quantityValue !== null ? selected.priceYen * quantityValue : null;
+  const activeCount = rows.filter(row => ['requested', 'approved'].includes(row.status)).length;
+  const focusedReservation = rows.find(row => row.id === focusedReservationId);
+  const activeRows = rows.filter(row => row.id !== focusedReservationId && ['requested', 'approved'].includes(row.status));
+  const pastRows = rows.filter(row => row.id !== focusedReservationId && !['requested', 'approved'].includes(row.status));
+  const dates = pickupDateChoices();
+  const chooseSection = (next: typeof section) => {
+    if (busy) return;
+    clearSelection(); setOpenChatId(null); setFocusedReservationId(null); setError(null); setMessage(null); setSection(next);
+  };
+  const reservationCard = (reservation: PickupReservation) => <Card key={reservation.id} testID={`pickup-reservation-${reservation.id}`} style={commerceStyles.smallCard}>
+    <ReservationDetails reservation={reservation} />
+    {accountKey && <ReservationChat api={api} accountKey={accountKey} reservationId={reservation.id}
+      enabled={capabilities?.chatEnabled === true} open={openChatId === reservation.id}
+      onToggle={() => setOpenChatId(current => current === reservation.id ? null : reservation.id)}
+      refreshKey={refreshKey} onPermissionLost={report} />}
+  </Card>;
   return <View style={commerceStyles.root}>
-    <Heading>お取り置き</Heading>
-    <Muted>商品・受取希望日時・お名前・電話番号を入力して依頼します。お店が承認すると取り置きが確定します。お支払いは受取時に店頭でお願いします。</Muted>
+    <View style={commerceStyles.intro}>
+      <Heading>お取り置き</Heading>
+      <Text style={styles.body}>お好きなお菓子を、来店前に。</Text>
+      <Muted>商品を選んで申し込み、お店からの返答をお待ちください。</Muted>
+      <Text style={commerceStyles.paymentNote}>お支払いは受取時に店頭で</Text>
+    </View>
     {onBack && <Button label="戻る" variant="ghost" onPress={onBack} disabled={busy} />}
-    <Button label="最新状態に更新" variant="secondary" loading={loading} disabled={busy} onPress={() => { void refresh(); }} />
+    <View style={commerceStyles.segments} accessibilityLabel="お取り置き表示の切り替え">
+      {([['products', '商品を選ぶ'], ['reservations', '申込状況']] as const).map(([value, label]) => <Pressable key={value}
+        accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: section === value, disabled: busy }} aria-pressed={section === value} disabled={busy}
+        style={[commerceStyles.segment, section === value && commerceStyles.segmentSelected]} onPress={() => chooseSection(value)}>
+        <Text style={[commerceStyles.segmentText, section === value && commerceStyles.segmentTextSelected]}>{label}{value === 'reservations' && activeCount > 0 ? `（${activeCount}）` : ''}</Text>
+      </Pressable>)}
+    </View>
+    <Button label="最新状態に更新" variant="ghost" style={commerceStyles.compactButton} loading={loading} disabled={busy} onPress={() => { void refresh(); }} />
     {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-    {message && <Text accessibilityRole="alert" style={commerceStyles.message}>{message}</Text>}
+    {message && <View style={commerceStyles.total}><Text accessibilityRole="alert" style={commerceStyles.message}>{message}</Text></View>}
     {capabilities && !canRequest && <Card style={commerceStyles.smallCard}><Text style={styles.label}>取り置き受付は準備中です</Text><Muted>{capabilities.unavailableReason ?? '受付の準備が整うまでお待ちください。'}</Muted></Card>}
-    {selected ? <Card style={commerceStyles.smallCard}>
-      <Heading>{selected.name}</Heading>
-      <Text style={commerceStyles.price}>1個 {yen(selected.priceYen)}（税込）</Text>
-      {selected.description ? <Muted>{selected.description}</Muted> : null}
-      <CommerceField label="お名前（必須）" value={customerName} onChange={setCustomerName} maxLength={80} editable={!busy} />
-      <CommerceField label="電話番号（必須）" value={customerPhone} onChange={setCustomerPhone} keyboardType="phone-pad" placeholder="090-1234-5678" maxLength={64} editable={!busy} />
-      <CommerceField label="数量" value={quantity} onChange={setQuantity} keyboardType="number-pad" maxLength={2} editable={!busy} />
-      <CommerceField label="受取希望日（YYYY-MM-DD）" value={pickupDate} onChange={setPickupDate} placeholder="YYYY-MM-DD" maxLength={10} editable={!busy} />
-      <CommerceField label="受取希望時刻（HH:mm・日本時間）" value={pickupTime} onChange={setPickupTime} placeholder="15:00" maxLength={5} editable={!busy} />
-      <CommerceField label="お店への連絡（任意）" value={note} onChange={setNote} maxLength={500} multiline editable={!busy} />
-      <Muted>お名前・電話番号は、取り置きの確認とご連絡のためにお店が使用します。この依頼だけでは取り置きは確定しません。</Muted>
-      <Button label="この内容で取り置きを依頼" disabled={busy || !canRequest || !canReserve} loading={busy} onPress={() => { void run(requestReservation); }} />
-      <Button label="商品一覧に戻る" variant="ghost" disabled={busy} onPress={clearSelection} />
+    {!canReserve && <Card style={commerceStyles.smallCard}><Text style={styles.label}>お申し込みには会員ログインが必要です</Text><Muted>商品はログイン前でもご覧いただけます。</Muted>{onRequireLogin && <Button label="会員ログインへ" variant="secondary" onPress={onRequireLogin} />}</Card>}
+    {section === 'products' && (selected ? <Card style={commerceStyles.smallCard}>
+      <View style={commerceStyles.stepHeader}><Text style={commerceStyles.stepLabel}>選んだ商品</Text><Heading>{selected.name}</Heading><Text style={commerceStyles.price}>1個 {yen(selected.priceYen)}（税込）</Text>{selected.description ? <Muted>{selected.description}</Muted> : null}</View>
+      <View style={commerceStyles.formGroup}>
+        <Text accessibilityRole="header" style={commerceStyles.sectionTitle}>1. 数量・受取日時</Text>
+        <View style={commerceStyles.inner}>
+          <Text style={styles.label}>数量</Text>
+          <View style={commerceStyles.quantityRow}>
+            <Button label="−" accessibilityLabel="数量を1個減らす" variant="secondary" style={commerceStyles.quantityButton} disabled={busy || quantityValue === null || quantityValue <= 1} onPress={() => { if (quantityValue !== null) setQuantity(String(quantityValue - 1)); }} />
+            <TextInput accessibilityLabel="数量" value={quantity} onChangeText={setQuantity} keyboardType="number-pad" maxLength={2} editable={!busy} style={[styles.input, commerceStyles.quantityInput]} />
+            <Button label="＋" accessibilityLabel="数量を1個増やす" variant="secondary" style={commerceStyles.quantityButton} disabled={busy || quantityValue === null || quantityValue >= 99} onPress={() => { if (quantityValue !== null) setQuantity(String(quantityValue + 1)); }} />
+          </View>
+        </View>
+        <View style={commerceStyles.dateChoices}>
+          {dates.map(date => <Pressable key={date.value} accessibilityRole="button" accessibilityLabel={`受取希望日を${date.label}にする`} accessibilityState={{ selected: pickupDate === date.value, disabled: busy }} aria-pressed={pickupDate === date.value} disabled={busy}
+            style={[commerceStyles.dateChoice, pickupDate === date.value && commerceStyles.dateChoiceSelected]} onPress={() => setPickupDate(date.value)}>
+            <Text style={commerceStyles.dateChoiceText}>{date.label}</Text><Text style={commerceStyles.dateChoiceDetail}>{date.detail}</Text>
+          </Pressable>)}
+        </View>
+        <CommerceField label="受取希望日（YYYY-MM-DD）" displayLabel="受取希望日" hint="日付は候補から選ぶか、年-月-日の順に直接入力できます。" value={pickupDate} onChange={setPickupDate} placeholder={dates[1].value} maxLength={10} editable={!busy} />
+        <CommerceField label="受取希望時刻（HH:mm・日本時間）" displayLabel="受取希望時刻" hint="24時間表示で入力してください（例：15:00）。" value={pickupTime} onChange={setPickupTime} placeholder="15:00" maxLength={5} editable={!busy} />
+      </View>
+      <View style={commerceStyles.formGroup}>
+        <Text accessibilityRole="header" style={commerceStyles.sectionTitle}>2. ご連絡先</Text>
+        <CommerceField label="お名前（必須）" value={customerName} onChange={setCustomerName} maxLength={80} editable={!busy} placeholder="お受け取りになる方のお名前" />
+        <CommerceField label="電話番号（必須）" value={customerPhone} onChange={setCustomerPhone} keyboardType="phone-pad" placeholder="090-1234-5678" maxLength={64} editable={!busy} />
+        <Muted style={commerceStyles.hint}>ご入力の連絡先は、取り置きの確認とご連絡のためにお店が使用します。</Muted>
+        <CommerceField label="お店への連絡（任意）" value={note} onChange={setNote} maxLength={500} multiline editable={!busy} placeholder="ご相談があればご記入ください" />
+      </View>
+      <View style={commerceStyles.formGroup}>
+        <Text accessibilityRole="header" style={commerceStyles.sectionTitle}>3. 内容を確認して申し込む</Text>
+        <View style={commerceStyles.total}>
+          <View style={commerceStyles.totalRow}><Text style={styles.label}>お支払い予定額</Text><Text style={commerceStyles.price}>{total === null ? '数量をご確認ください' : yen(total)}</Text></View>
+          <Muted>税込・商品を受け取る際に店頭でお支払い</Muted>
+        </View>
+        <View style={commerceStyles.notice}><Text style={styles.label}>お店の承認後に確定します</Text><Muted>申し込んだ時点では確定していません。「申込状況」でお店からの返答をご確認ください。</Muted></View>
+        <Button label="この内容で取り置きを依頼" disabled={busy || !canRequest || !canReserve} loading={busy} onPress={() => { void run(requestReservation); }} />
+        <Button label="商品一覧に戻る" variant="ghost" disabled={busy} onPress={clearSelection} />
+      </View>
     </Card> : <>
-      <Heading>取り置きできる商品</Heading>
+      <View style={commerceStyles.intro}><Text accessibilityRole="header" style={commerceStyles.sectionTitle}>取り置きできる商品</Text><Muted>商品を選ぶと、数量と受取希望日時を入力できます。</Muted></View>
       {offers.length ? offers.map((offer) => <Card key={offer.id} style={commerceStyles.smallCard}>
-        <Text style={commerceStyles.productTitle}>{offer.name}</Text>
-        {offer.description ? <Muted>{offer.description}</Muted> : null}
-        <Text style={commerceStyles.price}>{yen(offer.priceYen)}（税込）</Text>
+        <Text accessibilityRole="header" style={commerceStyles.productTitle}>{offer.name}</Text>
+        {offer.description ? <Text style={styles.body}>{offer.description}</Text> : null}
+        <Text style={commerceStyles.price}>{yen(offer.priceYen)}<Text style={styles.muted}> / 個（税込）</Text></Text>
         <Button label={`${offer.name}を選ぶ`} disabled={busy || !canRequest} onPress={() => {
           if (!canReserve) { onRequireLogin?.(); return; }
           const fields = defaultPickupFields(); setPickupDate(fields.date); setPickupTime(fields.time); setSelected(offer); setQuantity('1'); setNote(''); setCustomerName(''); setCustomerPhone(''); setError(null); setMessage(null);
         }} />
-      </Card>) : !loading && !error && <Muted>現在、取り置きできる商品はありません。</Muted>}
-    </>}
-    {!canReserve && <Card style={commerceStyles.smallCard}><Muted>取り置きの依頼と履歴の確認には、会員登録・ログインが必要です。</Muted>{onRequireLogin && <Button label="会員ログインへ" variant="secondary" onPress={onRequireLogin} />}</Card>}
-    {canReserve && <><Heading>あなたの取り置き</Heading>
-      {!rows.length && !loading && !error && <Muted>現在、取り置きの依頼はありません。</Muted>}
+      </Card>) : !loading && !error && <Card style={commerceStyles.smallCard}><Text style={styles.label}>現在、取り置きできる商品はありません。</Text><Muted>商品が追加されるまでお待ちください。</Muted></Card>}
+      {loading && !offers.length && <Muted>商品を読み込んでいます。</Muted>}
+    </>)}
+    {section === 'reservations' && canReserve && <><Heading>あなたの取り置き</Heading>
+      {!rows.length && !loading && !error && <Card style={commerceStyles.smallCard}><Text style={styles.label}>現在、取り置きの依頼はありません。</Text><Muted>商品を選んで申し込むと、この画面で受付状況を確認できます。</Muted><Button label="取り置きできる商品を見る" variant="secondary" onPress={() => chooseSection('products')} /></Card>}
       {rows.length > 0 && capabilities && capabilities.chatEnabled !== true && <Muted>取り置きのチャットは準備中です。</Muted>}
-      {rows.map((reservation) => <Card key={reservation.id} style={commerceStyles.smallCard}>
-        <ReservationDetails reservation={reservation} />
-        {accountKey && <ReservationChat api={api} accountKey={accountKey} reservationId={reservation.id}
-          enabled={capabilities?.chatEnabled === true} open={openChatId === reservation.id}
-          onToggle={() => setOpenChatId(current => current === reservation.id ? null : reservation.id)}
-          refreshKey={refreshKey} onPermissionLost={report} />}
-      </Card>)}
+      {focusedReservation && <><Text style={commerceStyles.sectionTitle}>通知のお取り置き</Text>{reservationCard(focusedReservation)}</>}
+      {activeRows.length > 0 && <><Text style={commerceStyles.sectionTitle}>受付中・お受け取り前</Text>{activeRows.map(reservationCard)}</>}
+      {pastRows.length > 0 && <><Text style={commerceStyles.sectionTitle}>過去のお取り置き</Text>{pastRows.map(reservationCard)}</>}
     </>}
   </View>;
 }

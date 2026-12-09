@@ -195,7 +195,7 @@ suite('PostgreSQL reservation messages (real database, independent connections)'
     }
   });
 
-  it('queues generic notifications to the other party and excludes the sending account', async () => {
+  it('distinguishes messages from the store and customer without exposing text or notifying the sender', async () => {
     const f = await fixture(), booking = await requested(f);
     await membership.setStaff(f.id, f.customer.uid, 'staff', true, mutation(f.owner, 'customer-also-staff'));
     for (const [actor, name] of [[f.customer, 'customer'], [f.staff, 'staff']] as const) {
@@ -212,7 +212,8 @@ suite('PostgreSQL reservation messages (real database, independent connections)'
     expect(new Set(queued.map(row => row.data.eventId))).toEqual(new Set(['message:' + first.id, 'message:' + reply.id]));
     for (const row of queued) {
       expect(row.data).toMatchObject({ type: 'reservation', storeId: f.id, reservationId: booking.id });
-      expect(row.body).toBe('お取り置きのメッセージが届きました。アプリでご確認ください。');
+      expect(row.title).toBe(row.audience === 'staff' ? 'お客様からメッセージが届きました' : 'お店からメッセージが届きました');
+      expect(row.body).toBe('お取り置きについての新着メッセージがあります。アプリのチャットをご確認ください。');
     }
     for (const sensitive of ['公開したくない', '店舗の非公開回答', '09012345678', '架空 太郎']) expect(JSON.stringify(queued)).not.toContain(sensitive);
   });

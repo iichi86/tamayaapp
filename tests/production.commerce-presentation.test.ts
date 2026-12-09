@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PickupReservation } from '../shared/commerce';
-import { defaultPickupFields, isCommerceAccessError, mergeReservation, parsePickupDateTime, positiveWholeNumber, reservationStatusLabel } from '../src/production/commercePresentation';
+import { defaultPickupFields, isCommerceAccessError, mergeReservation, parsePickupDateTime, pickupDateChoices, positiveWholeNumber, reservationStatusLabel } from '../src/production/commercePresentation';
 
 const reservation = (overrides: Partial<PickupReservation> = {}): PickupReservation => ({
   id: 'reservation-a', offerId: 'offer-a', productName: 'いちご大福', unitPriceYen: 300, quantity: 2, totalAmountYen: 600,
@@ -23,6 +23,16 @@ describe('pickup presentation and boundaries', () => {
     const now = Date.parse('2026-12-07T14:30:00Z');
     expect(defaultPickupFields(now)).toEqual({ date: '2026-12-08', time: '00:30' });
     expect(() => parsePickupDateTime('2026-12-07', '23:30', now)).toThrow('これから');
+  });
+  it('offers today and the following dates in Japan time across a year boundary', () => {
+    const choices = pickupDateChoices(Date.parse('2026-12-31T15:10:00Z'));
+    expect(choices.map(choice => choice.value)).toEqual(['2027-01-01', '2027-01-02', '2027-01-03']);
+    expect(choices.map(choice => choice.label)).toEqual(['今日', '明日', '明後日']);
+    expect(choices[0].detail).toContain('1/1');
+  });
+  it('keeps quick dates on the store calendar before JST midnight and across leap day', () => {
+    expect(pickupDateChoices(Date.parse('2028-02-28T14:59:00Z')).map(choice => choice.value))
+      .toEqual(['2028-02-28', '2028-02-29', '2028-03-01']);
   });
   it('accepts whole-number input, including full-width digits, without silently coercing decimals or signs', () => {
     expect(positiveWholeNumber(' １２ ', '数量', 99)).toBe(12);

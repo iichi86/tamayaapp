@@ -118,7 +118,8 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
     schema: { params: params({ id: identifier }), body: object({ expectedVersion: integer }) },
   }, async request => {
     const db = await database(request), actor = await options.staff(request);
-    return db.collectReservation(options.storeId, pathParams(request).id, (request.body as { expectedVersion: number }).expectedVersion, options.mutation(request, actor));
+    const result = await db.collectReservation(options.storeId, pathParams(request).id, (request.body as { expectedVersion: number }).expectedVersion, options.mutation(request, actor));
+    wakePush(); return result;
   });
   for (const staffView of [false, true]) {
     const path = base + (staffView ? commerceRoutes.staffReservations : commerceRoutes.myReservations) + '/:id/messages';
