@@ -87,6 +87,7 @@ function isApiPath(url: string, path: string) {
 async function staffScreen(page: Page) {
   await settings(page); await page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'お店の管理', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '会員証・スタンプ', exact: true }).click();
 }
 async function findFour(page: Page) {
   await page.getByRole('textbox', { name: '会員番号またはニックネーム', exact: true }).fill(four.number);
@@ -265,6 +266,8 @@ test('separate customer/staff/owner sessions issue and redeem once, protect expi
     await expect(customer.page.getByText('この特典は利用できません。', { exact: true })).toBeVisible();
     expect((await apiRequest(`/staff/coupons/${earned.id}/redeem`, staffToken, { method: 'POST', body: JSON.stringify({ purchaseAmountYen: earned.redemptionMinimumPurchaseYen }) })).status).toBe(409);
     expect((await apiRequest(`/staff/coupons/${expiredCouponId}/redeem`, staffToken, { method: 'POST', body: JSON.stringify({ purchaseAmountYen: 0 }) })).status).toBe(409);
+    await staff.page.getByRole('button', { name: '目次へ戻る', exact: true }).click();
+    await staff.page.getByRole('button', { name: 'お知らせ', exact: true }).click();
     await staff.page.getByRole('button', { name: 'お知らせを追加', exact: true }).click();
     await staff.page.getByRole('textbox', { name: 'お知らせの見出し', exact: true }).fill('連携を確認しました');
     await staff.page.getByRole('textbox', { name: 'お知らせの本文', exact: true }).fill('架空のデータでサーバーとの保存・読み込みを確認しています。');
@@ -289,6 +292,8 @@ test('separate customer/staff/owner sessions issue and redeem once, protect expi
     await expect(customer.page.getByText('連携を確認しました', { exact: true })).toHaveCount(0);
     await staffScreen(owner.page);
     await expect(owner.page.getByRole('heading', { name: '操作の記録', exact: true })).toHaveCount(0);
+    await owner.page.getByRole('button', { name: '目次へ戻る', exact: true }).click();
+    await owner.page.getByRole('button', { name: 'スタッフ管理', exact: true }).click();
     await owner.page.getByRole('textbox', { name: '追加するスタッフのUID', exact: true }).fill(fixtures.futureStaff.uid);
     await owner.page.getByRole('button', { name: '権限を追加する確認へ', exact: true }).click();
     await owner.page.getByRole('button', { name: '確認して権限を変更', exact: true }).click();
@@ -395,15 +400,15 @@ test('small screens and larger browser text retain five customer routes and usab
     await expect(customer.page.getByRole('tab')).toHaveCount(5);
     await customer.page.getByRole('tab', { name: 'ホーム', exact: true }).click();
     await expect(customer.page.getByRole('button', { name: '取り置き商品・申し込みを見る', exact: true })).toHaveCount(0);
-    await expect(customer.page.getByRole('heading', { name: 'お取り置き', exact: true })).toHaveCount(0);
+    await expect(customer.page.getByRole('heading', { name: 'メニューリスト', exact: true })).toHaveCount(0);
     for (const width of [390, 320]) {
       await customer.page.setViewportSize({ width, height: 900 });
       for (const scale of [1, 1.35]) {
-        for (const tab of ['ホーム', '会員証', 'お取り置き', '特典', 'お店']) {
+        for (const tab of ['ホーム', '会員証', 'メニューリスト', '特典', 'お店']) {
           const tabControl = customer.page.getByRole('tab', { name: tab, exact: true });
           await tabControl.click();
           await expect(tabControl).toHaveAttribute('aria-selected', 'true');
-          if (tab === 'お取り置き') await expect(customer.page.getByRole('heading', { name: 'お取り置き', exact: true })).toBeVisible();
+          if (tab === 'メニューリスト') await expect(customer.page.getByRole('heading', { name: 'メニューリスト', exact: true })).toBeVisible();
           expect(await customer.page.evaluate(() => document.activeElement?.tagName.toLowerCase()), 'Decorative wagashi must not take mouse focus from its parent tab').not.toBe('svg');
           await customer.page.evaluate((factor) => {
             // React Native Web emits static font sizes as CSS classes, not only inline styles.
@@ -439,7 +444,7 @@ test('small screens and larger browser text retain five customer routes and usab
             expect(box!.x).toBeGreaterThanOrEqual(-1); expect(box!.x + box!.width).toBeLessThanOrEqual(width + 1);
           }
           if (scale === 1) {
-            const screen = { ホーム: 'home', 会員証: 'member', お取り置き: 'pickup', 特典: 'rewards', お店: 'shop' }[tab];
+            const screen = { ホーム: 'home', 会員証: 'member', メニューリスト: 'pickup', 特典: 'rewards', お店: 'shop' }[tab];
             await capture(customer.page, `design-${screen}-${width}`);
           }
         }

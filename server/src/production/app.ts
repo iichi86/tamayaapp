@@ -5,7 +5,7 @@ import rateLimit from '@fastify/rate-limit';
 import { DomainError } from '../types.js';
 import { createMemberQr, createStableMemberQr, readMemberQr } from '../qr.js';
 import { registerCommerceRoutes, type CommerceRuntimeOptions } from './commerceRoutes.js';
-import type { StaffRole } from '../../../shared/contracts.js';
+import type { BirthdayMonthInput, StaffRole } from '../../../shared/contracts.js';
 import type {
   ProductionDatabasePort, ProductionIdentity, ProductionMutation, ProductionVerifier,
 } from './types.js';
@@ -150,6 +150,8 @@ export async function createProductionApp(options: ProductionAppOptions) {
         commerceApiVersion: 3,
         pushTestVersion: 1,
         distinctReservationNotifications: true,
+        birthdayRewardsVersion: 1,
+        birthdayRewardsReady: Boolean(await db.birthdayRewardsReady?.()),
         commerceSchemaReady: Boolean(options.commerce && await options.commerce.db.schemaReady()),
         commerceChatReady: Boolean(options.commerce && await options.commerce.db.chatSchemaReady()),
       } };
@@ -181,6 +183,14 @@ export async function createProductionApp(options: ProductionAppOptions) {
   app.patch(`${base}/me`, { schema: { params: paramsSchema(), body: object({ nickname: text(20) }) } }, async (request) => {
     const actor = await identity(request); mutation(request, actor);
     return db.updateNickname(params(request).storeId, actor, (request.body as { nickname: string }).nickname);
+  });
+  app.post(`${base}/me/birthday`, {
+    schema: { params: paramsSchema(), body: object({ month: { type: 'integer', minimum: 1, maximum: 12 }, acceptedTermsVersion: text(80), acceptedPrivacyVersion: text(80) }) },
+  }, async (request) => {
+    const actor = await identity(request);
+    const operation = mutation(request, actor);
+    if (!db.registerBirthdayMonth) throw new DomainError('UPDATE_REQUIRED', 503, 'お誕生月特典の更新設定が未完了です。');
+    return db.registerBirthdayMonth(params(request).storeId, request.body as BirthdayMonthInput, operation);
   });
   app.delete(`${base}/me`, {
     schema: { params: paramsSchema(), body: object({ confirmation: { type: 'string', const: '退会する' } }) },
@@ -227,6 +237,14 @@ export async function createProductionApp(options: ProductionAppOptions) {
   app.post(`${base}/staff/coupons/:couponId/redeem`, { schema: { params: paramsSchema({ couponId: text(128) }), body: purchaseBody } }, async (request) => {
     const actor = await staff(request);
     return db.redeemCoupon(params(request).storeId, params(request).couponId!, (request.body as { purchaseAmountYen: number }).purchaseAmountYen, mutation(request, actor));
+  });
+  app.post(`${base}/staff/coupons/:couponId/redeem-birthday`, {
+    schema: { params: paramsSchema({ couponId: text(128) }), body: object({ eligiblePurchaseConfirmed: { type: 'boolean', const: true } }) },
+  }, async (request) => {
+    const actor = await staff(request);
+    const operation = mutation(request, actor);
+    if (!db.redeemBirthdayCoupon) throw new DomainError('UPDATE_REQUIRED', 503, 'お誕生月特典の更新設定が未完了です。');
+    return db.redeemBirthdayCoupon(params(request).storeId, params(request).couponId!, (request.body as { eligiblePurchaseConfirmed: boolean }).eligiblePurchaseConfirmed, operation);
   });
   app.get(`${base}/staff/stats`, { schema: { params: paramsSchema() } }, async (request) => db.stats(params(request).storeId, await staff(request)));
   app.post(`${base}/staff/notices`, { schema: { params: paramsSchema(), body: noticeBody } }, async (request) => {

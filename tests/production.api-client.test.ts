@@ -19,6 +19,46 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 afterEach(() => { vi.useRealTimers(); });
 
 describe('production transport and durable operation IDs', () => {
+  it('sends birthday consent and staff purchase confirmation as protected separate mutations', async () => {
+    const fetcher = vi.fn(async () => json({})) as unknown as typeof fetch;
+    const s = setup(fetcher);
+    const registration = { month: 12, acceptedTermsVersion: 'terms-current', acceptedPrivacyVersion: 'privacy-current' };
+    await s.api.birthday!.register(registration);
+    await s.api.birthday!.redeem('birthday/coupon', true);
+    const calls = vi.mocked(fetcher).mock.calls;
+    expect(String(calls[0][0])).toMatch(/\/me\/birthday$/);
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual(registration);
+    expect(String(calls[1][0])).toMatch(/\/staff\/coupons\/birthday%2Fcoupon\/redeem-birthday$/);
+    expect(JSON.parse(String(calls[1][1]?.body))).toEqual({ eligiblePurchaseConfirmed: true });
+    for (const [, options] of calls) {
+      expect(options?.method).toBe('POST');
+      expect(options?.headers).toHaveProperty('Authorization', 'Bearer private-id-token');
+      expect(options?.headers).toHaveProperty('Idempotency-Key');
+      expect(String(options?.body)).not.toContain('purchaseAmountYen');
+    }
+  });
+  it('retains uncertain birthday registration for retry and discards a result after account change', async () => {
+    let fail = true;
+    const keys: unknown[] = [];
+    const fetcher = vi.fn(async (_url, input) => {
+      keys.push((input?.headers as Record<string, string>)['Idempotency-Key']);
+      if (fail) { fail = false; throw new Error('connection lost after registration'); }
+      return json({ birthday: { ready: true, month: 12, year: 2026 } });
+    }) as unknown as typeof fetch;
+    const s = setup(fetcher);
+    const input = { month: 12, acceptedTermsVersion: 'terms-current', acceptedPrivacyVersion: 'privacy-current' };
+    await expect(s.api.birthday!.register(input)).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    await createProductionApi(s.options).birthday!.register(input);
+    expect(keys).toEqual(['operation-1', 'operation-1']);
+    let complete!: (response: Response) => void;
+    const pendingFetcher = vi.fn(() => new Promise<Response>(resolve => { complete = resolve; })) as unknown as typeof fetch;
+    const other = setup(pendingFetcher);
+    const pending = other.api.birthday!.register(input);
+    await vi.waitFor(() => expect(pendingFetcher).toHaveBeenCalledOnce());
+    other.changeUser('customer-b'); complete(json({ birthday: { ready: true, month: 12, year: 2026 } }));
+    await expect(pending).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
+  });
+
   it('requests embedded member QR and sends amountless scans, visits and notice deletion without fabricated amounts', async () => {
     const fetcher = vi.fn(async () => json({ deleted: true })) as unknown as typeof fetch;
     const s = setup(fetcher);

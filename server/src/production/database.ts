@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Pool, type PoolClient, type PoolConfig } from 'pg';
 import type {
-  AccountDeletion, AccountSnapshot, AuditRecord, CouponResult, MemberSummary,
+  AccountDeletion, AccountSnapshot, AuditRecord, BirthdayMonthInput, CouponResult, MemberSummary,
   RewardPolicy, ServerCoupon, ServerMember, ServerNotice, StaffAccount, StaffRole,
   StampResult, StoreInfo, StoreStats,
 } from '../../../shared/contracts.js';
@@ -19,10 +19,14 @@ type MemberRow = { id: string; store_id: string; uid: string; number: string; ni
 type CouponRow = { id: string; store_id: string; member_id: string | null; issued_at: Date;
   expires_at: Date; used_at: Date | null; benefit: ServerCoupon['benefit'];
   eligible_products: string[]; combination_rule: string; policy_version: string;
-  redemption_minimum_purchase_yen: number; used_purchase_amount_yen: number | null };
+  redemption_minimum_purchase_yen: number; used_purchase_amount_yen: number | null; birthday_year?: number | null };
 const failure = (code: string, status: number, message: string) => new DomainError(code, status, message);
 const iso = (value: Date | string) => new Date(value).toISOString();
 const jstDate = (value: Date) => new Date(value.getTime() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+const birthdayCalendar = (value: Date) => {
+  const date = new Date(value.getTime() + 9 * 60 * 60 * 1000);
+  return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1 };
+};
 const validUid = (uid: string) => typeof uid === 'string' && uid.length > 0 && uid.length <= 128;
 
 /** One pool per process; all business operations use PostgreSQL transactions. */
@@ -33,7 +37,7 @@ export class PostgresDatabase implements ProductionDatabasePort {
   }
 
   async migrate(): Promise<void> {
-    for (const filename of ['001_initial.sql', '003_staff_confirmed_visits.sql', '004_commerce.sql', '005_pickup_contacts.sql', '006_pickup_messages.sql']) {
+    for (const filename of ['001_initial.sql', '003_staff_confirmed_visits.sql', '004_commerce.sql', '005_pickup_contacts.sql', '006_pickup_messages.sql', '007_birthday_rewards.sql']) {
       let sql: string;
       try { sql = await readFile(new URL(`../../supabase/${filename}`, import.meta.url), 'utf8'); }
       catch (error) {
@@ -104,17 +108,27 @@ export class PostgresDatabase implements ProductionDatabasePort {
       status: row.used_at ? 'used' : row.expires_at.getTime() <= now.getTime() ? 'expired' : 'available',
       benefit: row.benefit, eligibleProducts: row.eligible_products, combinationRule: row.combination_rule, policyVersion: row.policy_version,
       redemptionMinimumPurchaseYen: row.redemption_minimum_purchase_yen,
+      ...(row.birthday_year ? { source: 'birthday' as const, birthdayYear: row.birthday_year } : {}),
     };
   }
 
-  private async memberView(client: Connection, member: MemberRow, now: Date): Promise<ServerMember> {
+  private async couponRows(client: Connection, storeId: string, memberId: string, birthdayReady: boolean, couponId?: string): Promise<CouponRow[]> {
+    return (await client.query<CouponRow>(birthdayReady
+      ? `SELECT c.*,b.issue_year AS birthday_year FROM tamaya.coupons c
+         LEFT JOIN tamaya.birthday_coupon_issues b ON b.store_id=c.store_id AND b.member_id=c.member_id AND b.coupon_id=c.id
+         WHERE c.store_id=$1 AND c.member_id=$2${couponId ? ' AND c.id=$3' : ''} ORDER BY c.issued_at DESC,c.id DESC LIMIT 100`
+      : `SELECT * FROM tamaya.coupons WHERE store_id=$1 AND member_id=$2${couponId ? ' AND id=$3' : ''} ORDER BY issued_at DESC,id DESC LIMIT 100`,
+    couponId ? [storeId, memberId, couponId] : [storeId, memberId])).rows;
+  }
+
+  private async memberView(client: Connection, member: MemberRow, now: Date, birthdayReady?: boolean): Promise<ServerMember> {
     const history = await client.query<{ id: string; created_at: Date; japan_date: string; purchase_amount_yen: number | null }>(
       'SELECT id,created_at,japan_date::text,purchase_amount_yen FROM tamaya.stamp_events WHERE store_id=$1 AND member_id=$2 ORDER BY created_at DESC,id DESC LIMIT 100', [member.store_id, member.id]);
-    const coupons = await client.query<CouponRow>('SELECT * FROM tamaya.coupons WHERE store_id=$1 AND member_id=$2 ORDER BY issued_at DESC,id DESC LIMIT 100', [member.store_id, member.id]);
+    const coupons = await this.couponRows(client, member.store_id, member.id, birthdayReady ?? await this.birthdaySchemaReady(client));
     return {
       id: member.id, number: member.number, nickname: member.nickname, stamps: member.stamps, createdAt: iso(member.created_at),
       stampHistory: history.rows.map((row) => ({ id: row.id, createdAt: iso(row.created_at), japanDate: row.japan_date, purchaseAmountYen: row.purchase_amount_yen })),
-      coupons: coupons.rows.map((row) => this.couponView(row, now)),
+      coupons: coupons.map((row) => this.couponView(row, now)),
     };
   }
 
@@ -203,13 +217,81 @@ export class PostgresDatabase implements ProductionDatabasePort {
     return result.rows[0]?.ready === true;
   }
 
+  async birthdayRewardsReady(): Promise<boolean> { return this.birthdaySchemaReady(this.pool); }
+
+  private async birthdaySchemaReady(client: Connection): Promise<boolean> {
+    const result = await client.query<{ ready: boolean }>(
+      "SELECT to_regclass('tamaya.member_birthdays') IS NOT NULL AND to_regclass('tamaya.birthday_coupon_issues') IS NOT NULL AS ready");
+    return result.rows[0]?.ready === true;
+  }
+
+  private birthdayOperationsReady(store: StoreRow): boolean {
+    return store.info.reward.operationsEnabled && Boolean(store.info.reward.combinationRule?.trim());
+  }
+
+  private birthdayOperations(store: StoreRow): void {
+    if (!this.birthdayOperationsReady(store)) throw failure('RULES_NOT_READY', 409, '誕生日特典の利用を停止しています。店舗へお問い合わせください。');
+  }
+
+  /** The member must already be locked. Only the server clock decides the issue year/month. */
+  private async birthdayAccount(client: Connection, store: StoreRow, actor: ProductionIdentity, member: MemberRow | null, now: Date, ready: boolean): Promise<AccountSnapshot> {
+    const calendar = birthdayCalendar(now);
+    let month: number | null = null;
+    if (ready && member) {
+      month = (await client.query<{ birth_month: number }>('SELECT birth_month FROM tamaya.member_birthdays WHERE store_id=$1 AND member_id=$2', [store.id, member.id])).rows[0]?.birth_month ?? null;
+      if (month === calendar.month && this.birthdayOperationsReady(store)) {
+        const issued = await client.query('SELECT 1 FROM tamaya.birthday_coupon_issues WHERE store_id=$1 AND member_id=$2 AND issue_year=$3', [store.id, member.id, calendar.year]);
+        if (!issued.rowCount) {
+          const couponId = randomUUID();
+          // Month is 1-based: Date.UTC(year,month,1) is the start of the following month.
+          const expiresAt = new Date(Date.UTC(calendar.year, month, 1) - 9 * 60 * 60 * 1000);
+          await client.query(
+            'INSERT INTO tamaya.coupons(id,store_id,member_id,issued_at,expires_at,policy_version,benefit,eligible_products,combination_rule,redemption_minimum_purchase_yen) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+            [couponId, store.id, member.id, now, expiresAt, 'birthday-v1',
+              JSON.stringify({ kind: 'yen', value: 300, label: 'お誕生日300円クーポン' }),
+              JSON.stringify(['店頭の商品']), store.info.reward.combinationRule, 500]);
+          await client.query('INSERT INTO tamaya.birthday_coupon_issues(store_id,member_id,issue_year,coupon_id,issued_at) VALUES($1,$2,$3,$4,$5)', [store.id, member.id, calendar.year, couponId, now]);
+        }
+      }
+    }
+    const staff = (await client.query<StaffAccount>('SELECT uid,role,active FROM tamaya.staff WHERE store_id=$1 AND uid=$2 AND active=true', [store.id, actor.uid])).rows[0] ?? null;
+    return { member: member ? await this.memberView(client, member, now, ready) : null, staff,
+      birthday: { ready, month, year: calendar.year } };
+  }
+
   async getMe(storeId: string, actor: ProductionIdentity): Promise<AccountSnapshot> {
     return this.tx(async (client) => {
-      const store = await this.store(client, storeId);
+      const store = await this.store(client, storeId, 'share');
       await this.identity(client, store, actor);
-      const member = (await client.query<MemberRow>('SELECT * FROM tamaya.members WHERE store_id=$1 AND uid=$2 AND state=\'active\'', [storeId, actor.uid])).rows[0];
-      const staff = (await client.query<StaffAccount>('SELECT uid,role,active FROM tamaya.staff WHERE store_id=$1 AND uid=$2 AND active=true', [storeId, actor.uid])).rows[0] ?? null;
-      return { member: member ? await this.memberView(client, member, await this.now(client)) : null, staff };
+      const ready = await this.birthdaySchemaReady(client);
+      const member = (await client.query<MemberRow>(`SELECT * FROM tamaya.members WHERE store_id=$1 AND uid=$2 AND state='active'${ready ? ' FOR UPDATE' : ''}`, [storeId, actor.uid])).rows[0] ?? null;
+      return this.birthdayAccount(client, store, actor, member, await this.now(client), ready);
+    });
+  }
+
+  async registerBirthdayMonth(storeId: string, input: BirthdayMonthInput, mutation: ProductionMutation): Promise<AccountSnapshot> {
+    this.validateMutation(mutation);
+    if (!Number.isSafeInteger(input?.month) || input.month < 1 || input.month > 12) throw failure('INVALID_BIRTH_MONTH', 400, 'お誕生月を1〜12月から選択してください。');
+    return this.tx(async (client) => {
+      const store = await this.store(client, storeId, 'share');
+      await this.identity(client, store, mutation.actor);
+      if (!await this.birthdaySchemaReady(client)) throw failure('UPDATE_REQUIRED', 503, 'お誕生月特典の更新設定が未完了です。');
+      this.birthdayOperations(store);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`receipt:${storeId}:${mutation.actor.uid}:${mutation.idempotencyKey}`]);
+      const previous = (await client.query<{ fingerprint: string; response: { format?: string }; member_id: string | null }>('SELECT fingerprint,response,member_id FROM tamaya.idempotency WHERE store_id=$1 AND actor_uid=$2 AND key=$3', [storeId, mutation.actor.uid, mutation.idempotencyKey])).rows[0];
+      if (previous && (previous.fingerprint !== mutation.fingerprint || previous.response.format !== 'birthday-registration-v1')) throw failure('IDEMPOTENCY_CONFLICT', 409, '同じ操作IDを別の操作には使用できません。');
+      const member = (await client.query<MemberRow>("SELECT * FROM tamaya.members WHERE store_id=$1 AND uid=$2 AND state='active' FOR UPDATE", [storeId, mutation.actor.uid])).rows[0];
+      if (!member) throw failure('MEMBER_NOT_FOUND', 404, '先に会員登録を完了してください。');
+      const now = await this.now(client);
+      if (previous) return this.birthdayAccount(client, store, mutation.actor, member, now, true);
+      const current = (await client.query<{ birth_month: number }>('SELECT birth_month FROM tamaya.member_birthdays WHERE store_id=$1 AND member_id=$2', [storeId, member.id])).rows[0];
+      if (current && current.birth_month !== input.month) throw failure('BIRTH_MONTH_ALREADY_SET', 409, '登録済みのお誕生月は変更できません。変更が必要な場合は店舗へお問い合わせください。');
+      if (input.acceptedTermsVersion !== store.info.legal.termsVersion || input.acceptedPrivacyVersion !== store.info.legal.privacyVersion) throw failure('CONSENT_REQUIRED', 409, '最新の利用規約とプライバシーポリシーを確認して同意してください。');
+      if (!current) await client.query('INSERT INTO tamaya.member_birthdays(store_id,member_id,birth_month,registered_at,accepted_terms_version,accepted_privacy_version) VALUES($1,$2,$3,$4,$5,$6)', [storeId, member.id, input.month, now, input.acceptedTermsVersion, input.acceptedPrivacyVersion]);
+      const result = await this.birthdayAccount(client, store, mutation.actor, member, now, true);
+      // Keep only a receipt marker. A saved account snapshot would retain the birth month after withdrawal.
+      await client.query('INSERT INTO tamaya.idempotency(store_id,actor_uid,key,fingerprint,member_id,response,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)', [storeId, mutation.actor.uid, mutation.idempotencyKey, mutation.fingerprint, member.id, JSON.stringify({ format: 'birthday-registration-v1' }), now]);
+      return result;
     });
   }
 
@@ -287,14 +369,19 @@ export class PostgresDatabase implements ProductionDatabasePort {
     });
   }
 
-  private async mutate<T>(storeId: string, mutation: ProductionMutation, action: (client: PoolClient, store: StoreRow, now: Date) => Promise<{ result: T; memberId?: string }>, owner = false): Promise<T> {
+  private validateMutation(mutation: ProductionMutation): void {
     if (!mutation || typeof mutation.idempotencyKey !== 'string' || !/^[A-Za-z0-9._:-]{8,128}$/.test(mutation.idempotencyKey)
       || typeof mutation.fingerprint !== 'string' || !mutation.fingerprint || mutation.fingerprint.length > 256) {
       throw failure('IDEMPOTENCY_REQUIRED', 400, '操作IDを確認してください。');
     }
+  }
+
+  private async mutate<T>(storeId: string, mutation: ProductionMutation, action: (client: PoolClient, store: StoreRow, now: Date) => Promise<{ result: T; memberId?: string }>, owner = false, beforeReplay?: (client: Connection, store: StoreRow) => void | Promise<void>): Promise<T> {
+    this.validateMutation(mutation);
     return this.tx(async (client) => {
       const store = await this.store(client, storeId, owner ? 'update' : 'share');
       await this.staff(client, store, mutation.actor, owner);
+      await beforeReplay?.(client, store);
       // Serialize equal receipts across independent pools/processes, before checking the cache.
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`receipt:${storeId}:${mutation.actor.uid}:${mutation.idempotencyKey}`]);
       const previous = (await client.query<{ fingerprint: string; response: T; member_id: string | null }>('SELECT fingerprint,response,member_id FROM tamaya.idempotency WHERE store_id=$1 AND actor_uid=$2 AND key=$3', [storeId, mutation.actor.uid, mutation.idempotencyKey])).rows[0];
@@ -306,8 +393,9 @@ export class PostgresDatabase implements ProductionDatabasePort {
           const receipt = previous.response as { format?: string; couponId?: string | null };
           if (receipt.format === 'member-effect-v1') {
             const now = await this.now(client);
-            const coupon = receipt.couponId ? (await client.query<CouponRow>('SELECT * FROM tamaya.coupons WHERE store_id=$1 AND member_id=$2 AND id=$3', [storeId, member.id, receipt.couponId])).rows[0] : null;
-            return { member: await this.memberView(client, member, now), coupon: coupon ? this.couponView(coupon, now) : null } as T;
+            const ready = await this.birthdaySchemaReady(client);
+            const coupon = receipt.couponId ? (await this.couponRows(client, storeId, member.id, ready, receipt.couponId))[0] : null;
+            return { member: await this.memberView(client, member, now, ready), coupon: coupon ? this.couponView(coupon, now) : null } as T;
           }
         }
         return previous.response;
@@ -373,6 +461,9 @@ export class PostgresDatabase implements ProductionDatabasePort {
       if (!found?.member_id) throw failure('COUPON_NOT_FOUND', 404, '特典が見つかりません。');
       const member = await this.member(client, storeId, found.member_id, true);
       const coupon = (await client.query<CouponRow>('SELECT * FROM tamaya.coupons WHERE store_id=$1 AND id=$2 AND member_id=$3 FOR UPDATE', [storeId, couponId, member.id])).rows[0];
+      if (await this.birthdaySchemaReady(client) && (await client.query('SELECT 1 FROM tamaya.birthday_coupon_issues WHERE store_id=$1 AND coupon_id=$2', [storeId, couponId])).rowCount) {
+        throw failure('BIRTHDAY_CONFIRMATION_REQUIRED', 409, '誕生日クーポンは500円以上のお買い上げを確認して専用ボタンから使用してください。');
+      }
       this.purchase(purchaseAmountYen, coupon.redemption_minimum_purchase_yen);
       const now = await this.now(client);
       if (coupon.used_at) throw failure('COUPON_USED', 409, 'この特典は使用済みです。');
@@ -381,6 +472,37 @@ export class PostgresDatabase implements ProductionDatabasePort {
       coupon.used_at = now;
       await this.log(client, storeId, mutation.actor.uid, 'coupon.redeem', couponId, now, member.id, purchaseAmountYen);
       return { result: { member: await this.memberView(client, member, now), coupon: this.couponView(coupon, now) }, memberId: member.id };
+    });
+  }
+
+  /** Staff explicitly confirm the pre-discount税込500円 threshold; no invented purchase amount. */
+  async redeemBirthdayCoupon(storeId: string, couponId: string, eligiblePurchaseConfirmed: boolean, mutation: ProductionMutation): Promise<CouponResult> {
+    if (eligiblePurchaseConfirmed !== true) throw failure('PURCHASE_CONFIRMATION_REQUIRED', 400, '割引前・税込500円以上のお買い上げであることを確認してください。');
+    return this.mutate(storeId, mutation, async (client, store) => {
+      if (!/^[0-9a-f-]{36}$/i.test(couponId)) throw failure('COUPON_NOT_FOUND', 404, '特典が見つかりません。');
+      const found = (await client.query<CouponRow>('SELECT * FROM tamaya.coupons WHERE store_id=$1 AND id=$2', [storeId, couponId])).rows[0];
+      if (!found?.member_id) throw failure('COUPON_NOT_FOUND', 404, '特典が見つかりません。');
+      const member = await this.member(client, store.id, found.member_id, true);
+      const coupon = (await client.query<CouponRow>('SELECT * FROM tamaya.coupons WHERE store_id=$1 AND id=$2 AND member_id=$3 FOR UPDATE', [storeId, couponId, member.id])).rows[0];
+      const issue = (await client.query<{ issue_year: number; birth_month: number }>(
+        `SELECT b.issue_year,p.birth_month FROM tamaya.birthday_coupon_issues b
+         JOIN tamaya.member_birthdays p ON p.store_id=b.store_id AND p.member_id=b.member_id
+         WHERE b.store_id=$1 AND b.member_id=$2 AND b.coupon_id=$3`, [storeId, member.id, couponId])).rows[0];
+      if (!issue) throw failure('NOT_BIRTHDAY_COUPON', 409, 'この特典は誕生日クーポンではありません。');
+      const now = await this.now(client);
+      const calendar = birthdayCalendar(now);
+      if (coupon.used_at) throw failure('COUPON_USED', 409, 'この特典は使用済みです。');
+      if (issue.issue_year !== calendar.year || issue.birth_month !== calendar.month || coupon.expires_at.getTime() <= now.getTime() || coupon.issued_at.getTime() > now.getTime()) {
+        throw failure('COUPON_EXPIRED', 409, '誕生日クーポンはお誕生月の間だけ使用できます。');
+      }
+      await client.query('UPDATE tamaya.coupons SET used_at=$3,used_purchase_amount_yen=NULL WHERE store_id=$1 AND id=$2 AND used_at IS NULL AND expires_at>$3', [storeId, couponId, now]);
+      coupon.used_at = now;
+      coupon.used_purchase_amount_yen = null;
+      coupon.birthday_year = issue.issue_year;
+      return { result: { member: await this.memberView(client, member, now, true), coupon: this.couponView(coupon, now) }, memberId: member.id };
+    }, false, async (client, store) => {
+      if (!await this.birthdaySchemaReady(client)) throw failure('UPDATE_REQUIRED', 503, 'お誕生月特典の更新設定が未完了です。');
+      this.birthdayOperations(store);
     });
   }
 

@@ -1,5 +1,5 @@
 import type {
-  AccountDeletion, AccountSnapshot, AuditRecord, CouponResult, MemberSummary,
+  AccountDeletion, AccountSnapshot, AuditRecord, BirthdayMonthInput, CouponResult, MemberSummary,
   ServerMember, ServerNotice, StaffAccount, StaffRole, StampResult, StoreInfo, StoreStats,
 } from '../../../shared/contracts.js';
 
@@ -26,6 +26,9 @@ export interface DeletionJob { id: string; uid: string; projectId: string }
 export interface ProductionDatabasePort {
   getStore(storeId: string): Promise<StoreInfo>;
   amountlessStampReady(): Promise<boolean>;
+  birthdayRewardsReady?(): Promise<boolean>;
+  registerBirthdayMonth?(storeId: string, input: BirthdayMonthInput, mutation: ProductionMutation): Promise<AccountSnapshot>;
+  redeemBirthdayCoupon?(storeId: string, couponId: string, eligiblePurchaseConfirmed: boolean, mutation: ProductionMutation): Promise<CouponResult>;
   getMe(storeId: string, identity: ProductionIdentity): Promise<AccountSnapshot>;
   getStaff(storeId: string, identity: ProductionIdentity): Promise<StaffAccount | null>;
   register(storeId: string, identity: ProductionIdentity, input: RegistrationInput): Promise<ServerMember>;

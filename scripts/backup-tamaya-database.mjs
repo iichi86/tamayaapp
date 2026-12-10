@@ -1,4 +1,4 @@
-// Owner-PC backup only. Saved credentials stay in this process and pg_dump's environment.
+// Owner-PC backup only. A password is either read from saved settings or entered directly into pg_dump.
 import { spawn } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, open, readFile, realpath, rename } from 'node:fs/promises';
@@ -17,8 +17,9 @@ const fail = message => new BackupError(message);
 const inside = (base, path) => { const part = relative(base, path); return part !== '..' && !part.startsWith('..' + (process.platform === 'win32' ? '\\' : '/')) && !isAbsolute(part); };
 
 export function parseArguments(args) {
-  if (args.length !== 2 || args[0] !== '--project' || !args[1] || args[1].startsWith('--')) throw fail('--project に既存の玉屋フォルダーを指定してください。');
-  return { root: resolve(args[1]) };
+  const promptPassword = args.length === 3 && args[2] === '--prompt-password';
+  if ((!promptPassword && args.length !== 2) || args[0] !== '--project' || !args[1] || args[1].startsWith('--')) throw fail('--project に既存の玉屋フォルダーを指定してください。必要な場合だけ末尾に --prompt-password を指定できます。');
+  return { root: resolve(args[1]), ...(promptPassword ? { promptPassword: true } : {}) };
 }
 async function regular(path, max = 1_000_000) {
   const info = await lstat(path);
@@ -43,7 +44,7 @@ export function savedOwnerPassword(contents) {
   } catch { throw fail('保存済みの管理用DB接続設定を確認できません。未入力・仮の値・接続先を確認してください。設定内容はチャットへ送らないでください。'); }
 }
 
-async function inspect(root, inherited) {
+async function inspect(root, inherited, promptPassword) {
   try {
     root = await realpath(root);
     const app = JSON.parse(await textFile(join(root, 'app.json')))?.expo;
@@ -56,8 +57,10 @@ async function inspect(root, inherited) {
       || [values.EAS_PROJECT_ID, inherited.EAS_PROJECT_ID].some(value => value && value !== PROJECT)) throw new Error();
   } catch { throw fail('玉屋の元フォルダーと本番接続先が一致するか確認してください。'); }
   let password;
-  try { password = savedOwnerPassword(await textFile(join(root, 'server', '.env.production'))); }
-  catch (error) { if (error instanceof BackupError) throw error; throw fail('server\\.env.production の保存済み管理用DB設定を読み取れません。'); }
+  if (!promptPassword) {
+    try { password = savedOwnerPassword(await textFile(join(root, 'server', '.env.production'))); }
+    catch (error) { if (error instanceof BackupError) throw error; throw fail('server\\.env.production の保存済み管理用DB設定を読み取れません。'); }
+  }
   const ca = join(root, 'server', 'supabase-ca.crt');
   try { new X509Certificate(await textFile(ca)); }
   catch { throw fail('接続用の証明書 server\\supabase-ca.crt が見つからないか、証明書の形式を確認できません。'); }
@@ -70,9 +73,11 @@ export function connectionEnvironment(inherited, ca, password) {
     PGAPPNAME: 'tamaya-owner-backup', ...(password === undefined ? {} : { PGPASSWORD: password }) };
 }
 
-function runProgram(program, args, env) {
+function runProgram(program, args, env, { interactiveStdin = false } = {}) {
   return new Promise((accept, reject) => {
-    const child = spawn(program, args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 10 * 60_000 });
+    // pg_dump itself controls terminal echo; Node never receives the typed password.
+    // Keep stderr captured so a failed connection is still reported without upstream details.
+    const child = spawn(program, args, { env, stdio: [interactiveStdin ? 'inherit' : 'ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 10 * 60_000 });
     let stdout = '', stderr = '', oversized = false;
     child.stdout.on('data', chunk => { if (stdout.length + chunk.length > 2_000_000) { oversized = true; child.kill(); } else stdout += chunk; });
     child.stderr.on('data', chunk => { if (stderr.length + chunk.length > 200_000) { oversized = true; child.kill(); } else stderr += chunk; });
@@ -80,12 +85,12 @@ function runProgram(program, args, env) {
     child.once('close', code => accept({ code: oversized ? -1 : code, stdout, stderr }));
   });
 }
-async function checkedRun(run, program, args, env, message) {
+async function checkedRun(run, program, args, env, message, options) {
   let result;
-  try { result = await run(program, args, env); }
+  try { result = await run(program, args, env, options); }
   catch { throw fail(message); }
   if (result?.code !== 0) {
-    if (/password authentication failed|no password supplied/i.test(result?.stderr ?? '')) throw fail('保存済みのDBパスワードで接続できませんでした。バックアップは未完了です。パスワードは表示していません。');
+    if (/password authentication failed|no password supplied/i.test(result?.stderr ?? '')) throw fail('DBパスワードで接続できませんでした。バックアップは未完了です。パスワードは表示していません。');
     if (/certificate|SSL|TLS/i.test(result?.stderr ?? '')) throw fail('証明書とTLS接続を確認できませんでした。検証を無効化せず停止しました。');
     throw fail(message);
   }
@@ -113,8 +118,9 @@ async function backupDirectory(localAppData, root) {
 }
 
 /** Archives the fixed owner database. No SQL migration, restore, app build or deployment occurs. */
-export async function backupDatabase({ root, inherited = process.env, log = console.log, ports = {} } = {}) {
-  const project = await inspect(root, inherited);
+export async function backupDatabase({ root, promptPassword = false, inherited = process.env, log = console.log, ports = {} } = {}) {
+  const project = await inspect(root, inherited, promptPassword);
+  if (promptPassword && !(ports.isInteractive?.() ?? Boolean(process.stdin.isTTY))) throw fail('--prompt-password は本人のパソコンのコマンドプロンプトで実行してください。パスワードをコマンドやチャットへ書かないでください。');
   const programFiles = inherited.ProgramFiles ?? inherited.PROGRAMFILES;
   if (!programFiles || !isAbsolute(programFiles)) throw fail('PostgreSQL 17の保存場所を確認できません。');
   const bin = join(programFiles, 'PostgreSQL', '17', 'bin');
@@ -132,10 +138,12 @@ export async function backupDatabase({ root, inherited = process.env, log = cons
   catch (error) { if (error instanceof BackupError) throw error; throw fail('個人用のバックアップ保存先を準備できません。'); }
   const partial = join(directory, 'tamaya.dump.partial'), finished = join(directory, 'tamaya.dump');
   const file = await open(partial, 'wx', 0o600); await file.close();
-  log('保存済みの管理用設定でバックアップを取得します。パスワードの入力・表示はありません。');
+  log(promptPassword
+    ? 'SupabaseのDBパスワードを入力し、Enterを押してください。入力文字は表示されず、設定ファイルにも保存しません。'
+    : '保存済みの管理用設定でバックアップを取得します。パスワードの入力・表示はありません。');
   const dumpArgs = ['--host=' + DATABASE.host, '--port=' + DATABASE.port, '--username=' + DATABASE.user,
-    '--dbname=' + DATABASE.name, '--no-password', '--schema=tamaya', '--format=custom', '--no-owner', '--no-acl', '--enable-row-security', '--file=' + partial];
-  await checkedRun(run, dump, dumpArgs, connectionEnvironment(inherited, project.ca, project.password), 'バックアップを取得できませんでした。未完了ファイルを残し、更新は行っていません。');
+    '--dbname=' + DATABASE.name, promptPassword ? '--password' : '--no-password', '--schema=tamaya', '--format=custom', '--no-owner', '--no-acl', '--enable-row-security', '--file=' + partial];
+  await checkedRun(run, dump, dumpArgs, connectionEnvironment(inherited, project.ca, project.password), 'バックアップを取得できませんでした。未完了ファイルを残し、更新は行っていません。', promptPassword ? { interactiveStdin: true } : undefined);
   const info = await regular(partial, Infinity);
   if (!info.size) throw fail('バックアップが空のため停止しました。');
   const toc = await checkedRun(run, restore, ['--list', partial], readEnv, 'バックアップの目録を確認できませんでした。');

@@ -1,5 +1,5 @@
 import type {
-  AccountDeletion, AccountSnapshot, AuditRecord, CouponResult, MemberPresentation,
+  AccountDeletion, AccountSnapshot, AuditRecord, BirthdayMonthInput, CouponResult, MemberPresentation,
   MemberSummary, ServerMember, ServerNotice, StaffAccount, StaffRole, StampResult,
   StoreInfo, StoreStats,
 } from '../../shared/contracts';
@@ -22,6 +22,10 @@ export interface AuthPort {
 export interface ProductionApi {
   /** Absent on legacy/local adapters; the production HTTP client supplies it. */
   commerce?: CommerceApi;
+  birthday?: {
+    register(input: BirthdayMonthInput): Promise<AccountSnapshot>;
+    redeem(couponId: string, eligiblePurchaseConfirmed: boolean): Promise<CouponResult>;
+  };
   store(): Promise<StoreInfo>;
   notices(): Promise<ServerNotice[]>;
   me(): Promise<AccountSnapshot>;

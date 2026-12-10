@@ -21,8 +21,10 @@ import { CommerceCustomerScreen } from './CommerceCustomerScreen';
 import { PushNotificationSettings } from './PushNotificationSettings';
 import { usePushNotifications } from './usePushNotifications';
 import { reservationNotificationIntent, type NotificationTarget } from './pushNotificationCore';
+import { PasswordField } from './PasswordField';
+import { BirthdayRewardCard } from './BirthdayRewardCard';
 
-const tabs = ['ホーム', '会員証', 'お取り置き', '特典', 'お店'] as const;
+const tabs = ['ホーム', '会員証', 'メニューリスト', '特典', 'お店'] as const;
 const tabIllustrations: WagashiTabKind[] = ['home', 'member', 'pickup', 'rewards', 'shop'];
 type Tab = typeof tabs[number];
 type LegalPage = 'terms' | 'privacy' | 'support';
@@ -30,6 +32,7 @@ const labels = { available: '未使用', used: '使用済み', expired: '期限�
 const date = (value: string) => new Date(value).toLocaleString('ja-JP', {
   timeZone: 'Asia/Tokyo', year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
 });
+const couponDeadline = (coupon: ServerCoupon) => date(coupon.source === 'birthday' ? new Date(Date.parse(coupon.expiresAt) - 1).toISOString() : coupon.expiresAt);
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : '情報を取得できませんでした。少し待ってから、もう一度お試しください。';
 }
@@ -40,6 +43,7 @@ function isUnauthorized(error: unknown) {
 function Field({ label, value, onChange, secure = false, email = false, editable = true, maxLength = secure ? undefined : 254 }: {
   label: string; value: string; onChange: (value: string) => void; secure?: boolean; email?: boolean; editable?: boolean; maxLength?: number;
 }) {
+  if (secure) return <PasswordField label={label} value={value} onChange={onChange} editable={editable} maxLength={maxLength} />;
   return <View style={s.field}>
     <Text style={styles.label}>{label}</Text>
     <TextInput accessibilityLabel={label} value={value} onChangeText={onChange} editable={editable}
@@ -111,7 +115,7 @@ function Authentication({ auth, busy, run, onLegal, legalReady }: {
     <Heading>{mode === 'signup' ? '会員登録をはじめる' : mode === 'reset' ? 'パスワードを再設定' : '会員ログイン'}</Heading>
     <Muted>{mode === 'signup' ? 'メールアドレスで登録します。メールの確認後にニックネームを登録すると、会員証を使えます。' : mode === 'reset' ? '登録したメールアドレスを入力してください。再設定の案内を送信します。' : '機種変更した場合も、同じメールアドレスとパスワードで会員証を引き継げます。'}</Muted>
     <Field label="メールアドレス" email value={email} onChange={setEmail} editable={!busy} />
-    {mode !== 'reset' && <Field label="パスワード" secure value={password} onChange={setPassword} editable={!busy} />}
+    {mode !== 'reset' && <Field key={mode} label="パスワード" secure value={password} onChange={setPassword} editable={!busy} />}
     {mode === 'signup' && <><Muted>{PASSWORD_REQUIREMENT_TEXT}</Muted><Consent checked={agreed} onChange={setAgreed} onLegal={onLegal} /></>}
     {mode === 'signup' && !legalReady && <Muted>利用規約の最新版を確認してから登録できます。</Muted>}
     <Button label={mode === 'signup' ? '確認メールを送って登録する' : mode === 'reset' ? '再設定メールを送る' : 'ログインする'}
@@ -286,20 +290,20 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
     if (!pendingPushOpenUid || pendingPushOpenUid !== user?.uid || accountStatus?.state !== 'ready' || accountStatus.uid !== user.uid) return;
     // A push only opens a screen. Its payload never supplies member data or payment state.
     if (account?.staff?.active) { setStaffCommerceRequested(true); setStaffMode(true); }
-    else { setStaffMode(false); setTab('お取り置き'); }
+    else { setStaffMode(false); setTab('メニューリスト'); }
     setMenu(false); setPendingPushOpenUid(null);
   }, [pendingPushOpenUid, user?.uid, accountStatus, account?.staff?.active]);
   useEffect(() => {
     // A tap should reveal the reservation even when this tab was scrolled down.
     // Foreground deliveries refresh quietly without moving a reader's position.
-    if (staffMode || tab !== 'お取り置き' || !(requestedReservationId || requestedChatReservationId)) return;
+    if (staffMode || tab !== 'メニューリスト' || !(requestedReservationId || requestedChatReservationId)) return;
     contentScroll.current?.scrollTo({ y: 0, animated: false });
   }, [tab, staffMode, requestedReservationId, requestedChatReservationId, commerceRefreshKey]);
   useEffect(() => {
     setAccountRecord(null); setAccountStatus(null); setQrRecord(null); setQrFailure(null); setCouponId(null); setStaffMode(false); setMenu(false);
     // Leave registration, verification and the member-card route in place on login.
     // Only the private pickup session needs to leave its tab when identity changes.
-    setTab(current => current === 'お取り置き' ? 'ホーム' : current);
+    setTab(current => current === 'メニューリスト' ? 'ホーム' : current);
     setPendingPushOpenUid(null); setStaffCommerceRequested(false); setRequestedReservationId(null); setRequestedChatReservationId(null);
     setAccountFailure(null);
     setDeleting(false); setDeletePassword(''); setDeleteConfirmation('');
@@ -437,9 +441,11 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
         return <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`${item.benefit.label}、${labels[status]}。詳細を開く`}
           onPress={() => setCouponId(item.id)} style={({ pressed }) => [s.couponCard, pressed && { opacity: .75 }]}>
           <Tag tone={status === 'available' ? 'green' : 'muted'}>{labels[status]}</Tag>
-          <Text style={s.couponTitle}>{item.benefit.label}</Text><Muted>有効期限 {date(item.expiresAt)}</Muted><Text style={s.link}>詳細を開く →</Text>
+          <Text style={s.couponTitle}>{item.benefit.label}</Text>{item.source === 'birthday' && <Muted>誕生日特典・割引前の税込500円以上で使えます</Muted>}<Muted>有効期限 {couponDeadline(item)}</Muted><Text style={s.link}>詳細を開く →</Text>
         </Pressable>;
       })}
+      {store && user?.emailVerified && api.birthday && <BirthdayRewardCard api={api.birthday} profile={account?.birthday}
+        store={store} accountKey={user.uid} onRegistered={() => refresh()} onLegal={setLegal} />}
       {store && <RuleNote store={store} />}
     </>;
   }
@@ -479,10 +485,10 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       {staffMode && account?.staff?.active && store && storeFresh ? <ProductionStaffScreen api={api} store={store} staff={account.staff} onChanged={refresh} onNoticeDeleted={(id) => setNotices((current) => current.filter((notice) => notice.id !== id))} onBack={() => { setStaffMode(false); setStaffCommerceRequested(false); onRequestedReservationHandled(); }} commerceRequested={staffCommerceRequested} commerceRefreshKey={commerceRefreshKey} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedReservationHandled} />
           : <ScrollView ref={contentScroll} key={tab} style={{ flex: 1 }} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setCommerceRefreshKey(value => value + 1); void refresh(); }} tintColor={theme.green} />}>
-            {tab === 'お取り置き' && (api.commerce ? <><CommerceCustomerScreen api={api.commerce} accountKey={user?.emailVerified ? user.uid : null} canReserve={!!member} refreshKey={commerceRefreshKey}
+            {tab === 'メニューリスト' && (api.commerce ? <><CommerceCustomerScreen api={api.commerce} accountKey={user?.emailVerified ? user.uid : null} canReserve={!!member} refreshKey={commerceRefreshKey}
               onRequireLogin={requireLogin} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedReservationHandled} />
               {user?.emailVerified && member && <PushNotificationSettings controller={notifications.controller} snapshot={notifications.snapshot} />}
-            </> : <Card><Heading>お取り置き</Heading><Muted>ただいま受付の準備中です。時間をおいて、もう一度ご確認ください。</Muted></Card>)}
+            </> : <Card><Heading>メニューリスト</Heading><Muted>ただいま受付の準備中です。時間をおいて、もう一度ご確認ください。</Muted></Card>)}
             {tab === 'ホーム' && <>
               <View style={s.welcome}><Text style={s.welcomeText}>いつものお菓子に、{`\n`}小さなお楽しみを。</Text><Muted>{member ? `${member.nickname}さん、こんにちは。` : 'むさしの玉屋の会員サービスへようこそ。'}</Muted></View>
               {member ? <Card>{store && <Progress member={member} store={store} />}<Button label="会員証をひらく" onPress={requireLogin} /></Card>
@@ -496,7 +502,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
           </ScrollView>}
       {!staffMode && <View style={s.tabs} accessibilityRole="tablist">{tabs.map((item, index) => <Pressable key={item} accessibilityRole="tab" aria-selected={item === tab} accessibilityState={{ selected: item === tab }} accessibilityLabel={item}
         onPress={() => { setTab(item); setPendingPushOpenUid(null); onRequestedReservationHandled(); }} style={[s.tab, item === tab && { backgroundColor: theme.pale }]}>
-        <WagashiTabIcon kind={tabIllustrations[index]} selected={item === tab} size={32} /><Text style={[s.tabLabel, item === tab && { color: theme.green, fontWeight: '700' }]}>{item === 'お取り置き' ? '取り置き' : item}</Text>
+        <WagashiTabIcon kind={tabIllustrations[index]} selected={item === tab} size={32} /><Text style={[s.tabLabel, item === tab && { color: theme.green, fontWeight: '700' }]}>{item === 'メニューリスト' ? 'メニュー\nリスト' : item}</Text>
       </Pressable>)}</View>}
     </View>
     <Sheet visible={activeSheet !== null} title={sheetTitle} onClose={closeSheet}>
@@ -520,8 +526,9 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       </>}
       {activeSheet === 'coupon' && <>
       {coupon && couponStatus && <><Tag tone={couponStatus === 'available' ? 'green' : 'muted'}>{labels[couponStatus]}</Tag><Text style={s.couponTitle}>{coupon.benefit.label}</Text><Text selectable style={styles.body}>特典番号 {coupon.id}</Text>
-        <Text style={styles.body}>有効期限 {date(coupon.expiresAt)}</Text><Muted>対象商品：{coupon.eligibleProducts.join('・')}</Muted><Muted>併用条件：{coupon.combinationRule}</Muted>
-        {coupon.redemptionMinimumPurchaseYen > 0 ? <Muted>利用時のお会計条件：{coupon.redemptionMinimumPurchaseYen.toLocaleString('ja-JP')}円以上</Muted>
+        {coupon.source === 'birthday' && <Muted>誕生日特典・年1枚、1回限り。誕生月の月末まで使えます。</Muted>}
+        <Text style={styles.body}>有効期限 {couponDeadline(coupon)}</Text><Muted>対象商品：{coupon.eligibleProducts.join('・')}</Muted><Muted>併用条件：{coupon.combinationRule}</Muted>
+        {coupon.source === 'birthday' ? <Muted>割引前の税込500円以上のお買い上げ時に300円引き</Muted> : coupon.redemptionMinimumPurchaseYen > 0 ? <Muted>利用時のお会計条件：{coupon.redemptionMinimumPurchaseYen.toLocaleString('ja-JP')}円以上</Muted>
           : <Muted>特典の交換時に追加の購入は必要ありません。</Muted>}
         {couponStatus === 'available' ? <Muted>この画面をスタッフにお見せください。スタッフが会員と特典番号を照合し、使用済みにします。</Muted> : <Muted>この特典は利用できません。</Muted>}
         {coupon.usedAt && <Muted>使用日時 {date(coupon.usedAt)}</Muted>}
@@ -561,8 +568,8 @@ const s = StyleSheet.create({
   field: { gap: 8 }, checkRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8 },
   check: { width: 28, height: 28, borderWidth: 1, borderColor: theme.green, borderRadius: 5, alignItems: 'center', justifyContent: 'center' }, checkText: { fontFamily: theme.bodyFont, color: theme.white, fontWeight: '700', fontSize: 20 },
   overlay: { flex: 1, backgroundColor: '#3E2934BB', justifyContent: 'center', alignItems: 'center', padding: 14 }, sheet: { backgroundColor: theme.cream, maxHeight: '92%', maxWidth: 520, width: '100%', borderRadius: 19, overflow: 'hidden' },
-  tabs: { flexDirection: 'row', padding: 6, paddingTop: 8, borderTopWidth: 1, borderColor: theme.line, backgroundColor: theme.white }, tab: { minWidth: 0, minHeight: 72, paddingVertical: 7, paddingHorizontal: 2, flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3, borderRadius: 12 },
-  tabLabel: { fontFamily: theme.bodyFont, maxWidth: '100%', flexShrink: 1, fontSize: 14, lineHeight: 22, color: theme.muted, textAlign: 'center' },
+  tabs: { flexDirection: 'row', padding: 6, paddingTop: 8, borderTopWidth: 1, borderColor: theme.line, backgroundColor: theme.white }, tab: { minWidth: 0, minHeight: 72, paddingVertical: 7, paddingHorizontal: 2, flex: 1, alignItems: 'center', justifyContent: 'flex-start', gap: 3, borderRadius: 12 },
+  tabLabel: { minHeight: 44, fontFamily: theme.bodyFont, maxWidth: '100%', flexShrink: 1, fontSize: 14, lineHeight: 22, color: theme.muted, textAlign: 'center' },
   failure: { padding: 15, gap: 10, backgroundColor: '#FFF4E6' }, warning: { fontFamily: theme.bodyFont, fontSize: 15, lineHeight: 25, color: '#815120' },
   cacheStatus: { paddingHorizontal: 20, paddingVertical: 7, backgroundColor: theme.sakuraSoft },
 });

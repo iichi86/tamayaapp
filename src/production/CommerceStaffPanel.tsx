@@ -5,11 +5,16 @@ import { Button, Card, Heading, Muted, Tag, styles, theme } from '../ui';
 import { CommerceField, ReservationDetails, commerceStyles } from './CommerceUi';
 import { isCommerceAccessError, mergeReservation, positiveWholeNumber, yen } from './commercePresentation';
 import { ReservationChat } from './ReservationChat';
+import { StaffManagementContents } from './StaffManagementContents';
+
+export type CommerceStaffSection = 'contents' | 'requests' | 'products' | 'sale';
 
 export interface CommerceStaffPanelProps {
   api: CommerceApi;
   accountKey: string;
   initiallyOpen?: boolean;
+  initialSection?: CommerceStaffSection;
+  onBackToContents?: () => void;
   onChanged?: () => void | Promise<void>;
   refreshKey?: number;
   /** Lets the parent immediately disable its other staff tools after an access failure. */
@@ -25,10 +30,10 @@ export function CommerceStaffPanel(props: CommerceStaffPanelProps) {
 }
 
 /** Kept collapsed by default so extra management reads never block the normal staff startup. */
-function StaffCommerceSession({ api, accountKey, initiallyOpen = false, onChanged, refreshKey = 0, onPermissionLost, requestedChatReservationId = null, onRequestedChatHandled, requestedReservationId = null, onRequestedReservationHandled }: CommerceStaffPanelProps) {
+function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialSection = 'contents', onBackToContents, onChanged, refreshKey = 0, onPermissionLost, requestedChatReservationId = null, onRequestedChatHandled, requestedReservationId = null, onRequestedReservationHandled }: CommerceStaffPanelProps) {
   const requestedId = requestedReservationId ?? requestedChatReservationId;
   const [open, setOpen] = useState(initiallyOpen);
-  const [section, setSection] = useState<'requests' | 'products' | 'sale'>('requests');
+  const [section, setSection] = useState<CommerceStaffSection>(initialSection);
   const [filter, setFilter] = useState<'all' | 'requested' | 'approved' | 'history'>('all');
   const [capabilities, setCapabilities] = useState<CommerceCapabilities | null>(null);
   const [offers, setOffers] = useState<PickupOffer[]>([]);
@@ -189,31 +194,38 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, onChange
     { key: 'approved', label: '確定済み', count: reservations.filter(row => row.status === 'approved').length },
     { key: 'history', label: '終了した依頼', count: reservations.filter(row => !['requested', 'approved'].includes(row.status)).length },
   ] as const;
+  const sectionTitle = section === 'products' ? 'メニューリスト' : section === 'requests' ? 'お客様からの取り置き依頼' : 'タイムセール配信';
+  const returnToContents = () => {
+    if (busy) return;
+    setSection('contents'); setFocusedReservationId(null); setOpenChatId(null); setEditing(null); setSalePreview(null);
+    setError(null); setMessage(null);
+    onBackToContents?.();
+  };
 
   return <Card style={commerceStyles.smallCard}>
-    <Heading>お取り置きの管理</Heading>
-    <Muted>依頼への返答、商品の掲載、お知らせの配信をここで行えます。</Muted>
-    <Button label={open ? '管理を閉じる' : '管理を開く'} variant="secondary" disabled={busy} onPress={() => {
+    {!open && <><Heading>メニューと取り置きの管理</Heading><Muted>お菓子の追加・編集と、お客様へのお返事は別の画面で行えます。</Muted></>}
+    {!initiallyOpen && <Button label={open ? '管理を閉じる' : '管理を開く'} variant="secondary" disabled={busy} onPress={() => {
       if (open) { generation.current++; setLoading(false); setOpenChatId(null); setFocusedReservationId(null); }
       setOpen((value) => !value);
-    }} />
+    }} />}
     {open && <View style={commerceStyles.root}>
+      {section !== 'contents' && <View style={s.workspaceHeader}>
+        <Button label="目次へ戻る" variant="ghost" disabled={busy} onPress={returnToContents} />
+        <Text style={s.breadcrumb}>店舗の管理 ／ {sectionTitle}</Text>
+      </View>}
       <Button label="取り置き管理を更新" variant="ghost" loading={loading} disabled={busy} onPress={() => { void refresh(); }} />
       {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
       {message && <Text accessibilityRole="alert" style={commerceStyles.message}>{message}</Text>}
       {capabilities && !capabilities.schemaReady && <Muted>{capabilities.unavailableReason ?? '取り置き管理は準備中です。'}</Muted>}
       {capabilities?.schemaReady && !blocked && <>
         {!capabilities.reservationsEnabled && <Muted>{capabilities.unavailableReason ?? 'お客様からの取り置き受付は準備中です。'}</Muted>}
-        <View style={s.sections} accessibilityRole="tablist" accessibilityLabel="取り置き管理メニュー">
-          {([{ key: 'requests', label: '依頼一覧' }, { key: 'products', label: '商品管理' }, { key: 'sale', label: 'セール配信' }] as const).map(item =>
-            <Pressable key={item.key} accessibilityRole="tab" accessibilityLabel={item.label} aria-selected={section === item.key}
-              accessibilityState={{ selected: section === item.key, disabled: busy }} disabled={busy}
-              onPress={() => { setSection(item.key); setFocusedReservationId(null); }} style={[s.section, section === item.key && s.sectionSelected]}>
-              <Text style={[s.sectionLabel, section === item.key && s.sectionLabelSelected]}>{item.label}</Text>
-            </Pressable>)}
-        </View>
+        {section === 'contents' && <StaffManagementContents disabled={busy} entries={[
+          { key: 'products', title: 'メニューリスト', description: 'お菓子の追加・編集、価格や公開状況の変更', badge: `公開中 ${offers.filter(offer => offer.published).length}品` },
+          { key: 'requests', title: 'お客様からの取り置き依頼', description: 'お申し込み内容の確認・受付可否のお返事・チャット', badge: `確認待ち ${reservations.filter(row => row.status === 'requested').length}件` },
+          { key: 'sale', title: 'タイムセール配信', description: '通知を希望するお客様へのお知らせ' },
+        ] as const} onSelect={next => { setSection(next); setError(null); setMessage(null); }} />}
         {section === 'requests' && <View style={commerceStyles.inner}>
-        <Heading>取り置きの依頼</Heading>
+        <Heading>お客様からの取り置き依頼</Heading>
         <Muted>内容を確認して、受付の可否をお返事してください。お客様への通知でも結果が伝わります。</Muted>
         <View style={s.filters}>
           {filters.map(item => <Pressable key={item.key} accessibilityRole="button"
@@ -241,14 +253,14 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, onChange
         </View>}
 
         {section === 'products' && <View style={commerceStyles.inner}>
-        <Heading>取り置きの商品</Heading>
-        <Muted>商品名・説明・税込単価を入力すると、お客様の一覧に表示できます。</Muted>
-        <Button label="商品を追加する" variant="secondary" disabled={!canEdit} onPress={() => edit('new')} />
+        <Heading>メニューリスト</Heading>
+        <Muted>お菓子の名前・説明・税込単価を登録します。ここでは商品の掲載内容だけを編集します。</Muted>
+        <Button label="お菓子を追加する" variant="secondary" disabled={!canEdit} onPress={() => edit('new')} />
         {editing && <View style={commerceStyles.inset}>
           <CommerceField label="商品名" value={name} onChange={setName} maxLength={80} editable={!busy} />
           <CommerceField label="商品の説明" value={description} onChange={setDescription} maxLength={1000} multiline editable={!busy} />
           <CommerceField label="税込単価（円）" value={price} onChange={setPrice} keyboardType="number-pad" maxLength={9} placeholder="300" editable={!busy} />
-          <Button label={published ? 'お客様に公開する：オン' : 'お客様に公開する：オフ'} variant="secondary" disabled={busy} onPress={() => setPublished((value) => !value)} />
+          <Button label={published ? 'お客様に公開：オン' : 'お客様に公開：オフ'} variant="secondary" disabled={busy} onPress={() => setPublished((value) => !value)} />
           <Button label="商品を保存する" disabled={busy || !name.trim() || !price.trim()} loading={busy} onPress={() => { void run(() => save()); }} />
           <Button label="編集を閉じる" variant="ghost" disabled={busy} onPress={() => setEditing(null)} />
         </View>}
@@ -285,10 +297,8 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, onChange
 }
 
 const s = StyleSheet.create({
-  sections: { flexDirection: 'row', padding: 4, gap: 3, borderRadius: 14, backgroundColor: theme.cream, borderWidth: 1, borderColor: theme.line },
-  section: { flex: 1, minWidth: 0, minHeight: 48, paddingHorizontal: 5, paddingVertical: 10, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
-  sectionSelected: { backgroundColor: theme.pale },
-  sectionLabel: { fontFamily: theme.bodyFont, fontSize: 14, lineHeight: 22, fontWeight: '600', color: theme.muted, textAlign: 'center' },
+  workspaceHeader: { gap: 9 },
+  breadcrumb: { fontFamily: theme.bodyFont, fontSize: 13, lineHeight: 22, color: theme.muted },
   sectionLabelSelected: { color: theme.green, fontWeight: '700' },
   filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   filter: { minHeight: 44, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 22, borderWidth: 1, borderColor: theme.line, alignItems: 'center', justifyContent: 'center' },

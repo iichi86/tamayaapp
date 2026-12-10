@@ -29,8 +29,8 @@ async function fixture(t) {
   const args = { root, inherited: { ProgramFiles: programFiles, LOCALAPPDATA: local,
     PGHOST: 'wrong-host.invalid', pgpassword: 'never-use-inherited-password', PGSERVICE: 'wrong-service',
     PGOPTIONS: '-c dangerous_option=1', HTTPS_PROXY: 'http://normal-proxy.invalid', NORMAL_PC_SETTING: 'preserve' },
-    log: value => logs.push(value), ports: { run: async (program, arguments_, env) => {
-      calls.push({ program, args: [...arguments_], env: { ...env } });
+    log: value => logs.push(value), ports: { run: async (program, arguments_, env, options) => {
+      calls.push({ program, args: [...arguments_], env: { ...env }, options });
       if (arguments_[0] === '--version') return { code: 0, stdout: `${basename(program, '.exe')} (PostgreSQL) 17.12\n`, stderr: '' };
       if (basename(program) === 'pg_dump.exe') await writeFile(arguments_.find(value => value.startsWith('--file=')).slice(7), 'synthetic-test-archive');
       return { code: 0, stdout: arguments_[0] === '--list' ? toc : '', stderr: '' };
@@ -109,6 +109,65 @@ test('missing owner config never falls back to runtime credentials', async t => 
   assert.deepEqual(f.calls, []);
 });
 
+test('explicit prompt mode bypasses placeholder or missing saved passwords without changing settings or passing a password', async t => {
+  for (const saved of ['placeholder', 'missing']) {
+    const f = await fixture(t);
+    if (saved === 'missing') await rm(f.envFile);
+    else await writeFile(f.envFile, `DATABASE_MIGRATION_URL=${ownerUrl.replace(encodeURIComponent(password), '[YOUR-PASSWORD]')}\n`);
+    const before = saved === 'missing' ? null : await readFile(f.envFile);
+    f.args.promptPassword = true;
+    f.args.ports.isInteractive = () => true;
+    const result = await backupDatabase(f.args);
+    assert.equal(result.archiveReadable, true);
+    assert.equal(await readFile(result.path, 'utf8'), 'synthetic-test-archive');
+    const dump = f.calls.find(call => call.args.includes('--format=custom'));
+    assert.ok(dump.args.includes('--password'));
+    assert.equal(dump.args.includes('--no-password'), false);
+    assert.deepEqual(dump.options, { interactiveStdin: true });
+    assert.equal(dump.env.PGSSLMODE, 'verify-full');
+    assert.equal(dump.env.PGSSLROOTCERT, join(f.root, 'server', 'supabase-ca.crt'));
+    assert.ok(dump.args.includes('--host=' + DATABASE.host));
+    assert.ok(dump.args.includes('--username=' + DATABASE.user));
+    assert.ok(dump.args.includes('--port=5432'));
+    assert.ok(f.calls.every(call => !Object.keys(call.env).some(name => /^pgpassword$/i.test(name))));
+    assert.ok(f.calls.filter(call => call !== dump).every(call => !call.options?.interactiveStdin));
+    const output = f.logs.join('\n') + JSON.stringify(f.calls) + JSON.stringify(result);
+    for (const secret of [password, encodeURIComponent(password), ownerUrl, 'never-use-inherited-password', 'never-use-runtime-password']) assert.equal(output.includes(secret), false);
+    assert.match(f.logs.join('\n'), /入力文字は表示されず/);
+    assert.deepEqual(saved === 'missing' ? null : await readFile(f.envFile), before);
+    if (saved === 'missing') await assert.rejects(lstat(f.envFile), { code: 'ENOENT' });
+  }
+});
+
+test('prompt mode requires an interactive owner terminal and retains identity and certificate checks', async t => {
+  const nonInteractive = await fixture(t);
+  nonInteractive.args.promptPassword = true;
+  nonInteractive.args.ports.isInteractive = () => false;
+  await assert.rejects(backupDatabase(nonInteractive.args), /コマンドプロンプト/);
+  assert.deepEqual(nonInteractive.calls, []);
+  assert.deepEqual(await readdir(nonInteractive.local), []);
+  for (const invalid of ['identity', 'certificate']) {
+    const f = await fixture(t);
+    f.args.promptPassword = true; f.args.ports.isInteractive = () => true;
+    if (invalid === 'identity') await writeFile(join(f.root, '.env'), (await readFile(join(f.root, '.env'), 'utf8')).replace('https://tamayaapp.onrender.com', 'https://other-shop.invalid'));
+    else await rm(join(f.root, 'server', 'supabase-ca.crt'));
+    await assert.rejects(backupDatabase(f.args), BackupError);
+    assert.deepEqual(f.calls, []); assert.deepEqual(await readdir(f.local), []);
+  }
+});
+
+test('a prompted authentication failure keeps an incomplete archive and does not finalize or disclose errors', async t => {
+  const f = await fixture(t), run = f.args.ports.run;
+  f.args.promptPassword = true; f.args.ports.isInteractive = () => true;
+  f.args.ports.run = (program, args, env, options) => args.includes('--format=custom')
+    ? { code: 1, stdout: '', stderr: `password authentication failed: ${ownerUrl}` } : run(program, args, env, options);
+  await assert.rejects(backupDatabase(f.args), error => /DBパスワードで接続できません/.test(error.message) && !error.message.includes(password));
+  const dirs = await readdir(join(f.local, 'Tamaya', 'Backups'));
+  assert.deepEqual(await readdir(join(f.local, 'Tamaya', 'Backups', dirs[0])), ['tamaya.dump.partial']);
+  assert.equal(f.logs.join('\n').includes(password), false);
+  assert.equal(f.logs.join('\n').includes('保存・読み取り確認が完了'), false);
+});
+
 test('missing or invalid certificate stops before any tool or database connection', async t => {
   for (const invalid of [null, 'not a certificate']) {
     const f = await fixture(t), ca = join(f.root, 'server', 'supabase-ca.crt');
@@ -160,7 +219,10 @@ test('symlinked config and private output paths cannot escape to another locatio
 
 test('the strict CLI has no restore, alternate host, destination, or command options', () => {
   assert.deepEqual(parseArguments(['--project', '/tmp/existing-project']), { root: '/tmp/existing-project' });
-  for (const args of [[], ['--restore'], ['--project', '/tmp/a', '--dbname', 'postgres'], ['--project', '/tmp/a', '--destination', '/tmp/b']]) assert.throws(() => parseArguments(args), BackupError);
+  assert.deepEqual(parseArguments(['--project', '/tmp/existing-project', '--prompt-password']), { root: '/tmp/existing-project', promptPassword: true });
+  for (const args of [[], ['--restore'], ['--project', '/tmp/a', '--dbname', 'postgres'], ['--project', '/tmp/a', '--destination', '/tmp/b'],
+    ['--project', '/tmp/a', '--password', password], ['--project', '/tmp/a', '--prompt-password', password],
+    ['--project', '/tmp/a', '--prompt-password', '--prompt-password']]) assert.throws(() => parseArguments(args), BackupError);
   const env = connectionEnvironment({ PGHOST: 'wrong', pgpassword: 'wrong', PgSslMode: 'disable', HTTPS_PROXY: 'keep' }, '/test/ca');
   assert.deepEqual(env, { HTTPS_PROXY: 'keep', PGSSLMODE: 'verify-full', PGSSLROOTCERT: '/test/ca', PGCONNECT_TIMEOUT: '20', PGAPPNAME: 'tamaya-owner-backup' });
 });
