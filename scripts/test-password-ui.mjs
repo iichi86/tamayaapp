@@ -8,30 +8,11 @@ import { build } from 'vite';
 import { chromium } from 'playwright';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const result = await build({
-  configFile: false, root, logLevel: 'error',
-  resolve: { alias: [{ find: /^react-native$/, replacement: 'react-native-web' }] },
-  define: { 'process.env.NODE_ENV': JSON.stringify('development'), __DEV__: 'true', global: 'globalThis' },
-  build: { write: false, minify: false, lib: { entry: path.join(root, 'tests/fixtures/password-ui-entry.tsx'), name: 'PasswordUiFixture', formats: ['iife'] } },
-});
-const chunks = Array.isArray(result) ? result.flatMap(entry => entry.output ?? []) : result.output ?? [];
-const bundle = chunks.find(entry => entry.type === 'chunk' && entry.isEntry)?.code;
-assert(bundle, 'password fixture bundle missing');
-const server = http.createServer((request, response) => {
-  response.setHeader('cache-control', 'no-store');
-  if (new URL(request.url ?? '/', 'http://localhost').pathname === '/fixture.js') {
-    response.setHeader('content-type', 'application/javascript; charset=utf-8'); response.end(bundle);
-  } else {
-    response.setHeader('content-type', 'text/html; charset=utf-8');
-    response.end('<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Local password fixture</title><body style="margin:0;background:#fff7fa"><div id="root"></div><script src="/fixture.js"></script></body></html>');
-  }
-});
-await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-const address = server.address(); assert(address && typeof address === 'object');
-const base = `http://127.0.0.1:${address.port}`;
-const executablePath = process.env.CHROMIUM_PATH || await fs.access('/usr/bin/chromium').then(() => '/usr/bin/chromium', () => undefined);
+let server;
+let base;
 let browser;
 let count = 0;
+let scenario = 'build the offline password fixture';
 const inventedPassword = '試験用だけ Ab1&!? かな';
 const alternatePassword = '別の架空アカウント 6b!?';
 const pageErrors = new WeakMap();
@@ -60,10 +41,36 @@ async function unchanged(page, expected = inventedPassword) {
   assert.equal(await field(page).inputValue(), expected);
   assert.equal(await page.evaluate(() => window.passwordFixture.state().value), expected);
 }
-async function check(name, action) { await action(); count++; console.log(`PASS ${name}`); }
+async function check(name, action) { scenario = name; await action(); count++; console.log(`PASS ${name}`); }
+const annotationText = value => String(value).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
 
 try {
+  const result = await build({
+    configFile: false, root, logLevel: 'error',
+    resolve: { alias: [{ find: /^react-native$/, replacement: 'react-native-web' }] },
+    define: { 'process.env.NODE_ENV': JSON.stringify('development'), __DEV__: 'true', global: 'globalThis' },
+    build: { write: false, minify: false, lib: { entry: path.join(root, 'tests/fixtures/password-ui-entry.tsx'), name: 'PasswordUiFixture', formats: ['iife'] } },
+  });
+  const chunks = Array.isArray(result) ? result.flatMap(entry => entry.output ?? []) : result.output ?? [];
+  const bundle = chunks.find(entry => entry.type === 'chunk' && entry.isEntry)?.code;
+  assert(bundle, 'password fixture bundle missing');
+  scenario = 'start the local password fixture server';
+  server = http.createServer((request, response) => {
+    response.setHeader('cache-control', 'no-store');
+    if (new URL(request.url ?? '/', 'http://localhost').pathname === '/fixture.js') {
+      response.setHeader('content-type', 'application/javascript; charset=utf-8'); response.end(bundle);
+    } else {
+      response.setHeader('content-type', 'text/html; charset=utf-8');
+      response.end('<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Local password fixture</title><body style="margin:0;background:#fff7fa"><div id="root"></div><script src="/fixture.js"></script></body></html>');
+    }
+  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  const address = server.address(); assert(address && typeof address === 'object');
+  base = `http://127.0.0.1:${address.port}`;
+  scenario = 'launch Chromium for password privacy checks';
+  const executablePath = process.env.CHROMIUM_PATH || await fs.access('/usr/bin/chromium').then(() => '/usr/bin/chromium', () => undefined);
   browser = await chromium.launch({ ...(executablePath ? { executablePath } : {}), headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  console.log(`[password-ui] Chromium ${browser.version()}; executable=${executablePath ?? 'Playwright default'}`);
   await check('the initial field is masked and typing never reveals it automatically', async () => {
     const page = await pageFor();
     await inputType(page, 'password'); assert.equal(await field(page).inputValue(), '');
@@ -165,6 +172,25 @@ try {
     await page.screenshot({ path: path.join(captures, 'password-field-masked-320.png'), fullPage: true }); await closePage(page);
   });
   console.log(JSON.stringify({ scenarios: count, result: 'passed', scope: 'offline PasswordField fixture; invented values only, no authentication or live services' }));
+} catch (cause) {
+  const error = cause instanceof Error ? cause : new Error(String(cause));
+  // Workflow annotations remain visible even when a runner's full log/artifact
+  // download is unavailable. This fixture only contains invented passwords.
+  console.error(`::error title=Password UI failure::${annotationText(`${scenario}: ${error.message}`)}`);
+  console.error(`[password-ui] Failed scenario: ${scenario}`);
+  console.error(error.stack ?? error.message);
+  process.exitCode = 1;
 } finally {
-  await browser?.close(); await new Promise(resolve => server.close(resolve));
+  const cleanup = await Promise.allSettled([
+    browser?.close(),
+    server?.listening ? new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())) : undefined,
+  ]);
+  for (const result of cleanup) {
+    if (result.status === 'rejected') {
+      const error = result.reason instanceof Error ? result.reason : new Error(String(result.reason));
+      console.error(`::error title=Password UI cleanup failure::${annotationText(error.message)}`);
+      console.error(error.stack ?? error.message);
+      process.exitCode = 1;
+    }
+  }
 }
