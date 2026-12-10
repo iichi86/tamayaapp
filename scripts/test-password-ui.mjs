@@ -13,6 +13,7 @@ let base;
 let browser;
 let count = 0;
 let scenario = 'build the offline password fixture';
+let step = 'start';
 const inventedPassword = '試験用だけ Ab1&!? かな';
 const alternatePassword = '別の架空アカウント 6b!?';
 const pageErrors = new WeakMap();
@@ -34,14 +35,33 @@ async function closePage(page) {
   assert.deepEqual(pageErrors.get(page), [], 'password fixture raised a browser error');
   await page.close();
 }
-async function inputType(page, type) {
-  await page.waitForFunction(expected => document.querySelector('input')?.type === expected, type);
+async function inputType(page, type, transition = `wait for input.type=${type}`) {
+  step = transition;
+  try {
+    await page.waitForFunction(expected => document.querySelector('input')?.type === expected, type);
+  } catch (cause) {
+    const actual = await page.evaluate(() => {
+      const input = document.querySelector('input');
+      const active = document.activeElement;
+      const toggle = document.querySelector('[role="button"]');
+      return {
+        input: input ? { type: input.type, value: input.value, disabled: input.disabled, readOnly: input.readOnly } : null,
+        fixture: window.passwordFixture?.state(),
+        visibility: document.visibilityState,
+        documentHasFocus: document.hasFocus(),
+        activeElement: active ? { tag: active.tagName, role: active.getAttribute('role'), label: active.getAttribute('aria-label'), type: active.getAttribute('type') } : null,
+        toggle: toggle ? { label: toggle.getAttribute('aria-label'), pressed: toggle.getAttribute('aria-pressed'), disabled: toggle.getAttribute('aria-disabled') } : null,
+      };
+    }).catch(error => ({ diagnosticError: error instanceof Error ? error.message : String(error) }));
+    const error = cause instanceof Error ? cause : new Error(String(cause));
+    throw new Error(`${transition}: expected input.type=${type}; actual=${JSON.stringify(actual)}; ${error.message}`, { cause: error });
+  }
 }
 async function unchanged(page, expected = inventedPassword) {
   assert.equal(await field(page).inputValue(), expected);
   assert.equal(await page.evaluate(() => window.passwordFixture.state().value), expected);
 }
-async function check(name, action) { scenario = name; await action(); count++; console.log(`PASS ${name}`); }
+async function check(name, action) { scenario = name; step = 'start'; await action(); count++; console.log(`PASS ${name}`); }
 const annotationText = value => String(value).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
 
 try {
@@ -87,9 +107,12 @@ try {
   });
   await check('clearing a revealed field resets visibility before the next password is entered', async () => {
     const page = await pageFor('?prefilled');
-    await show(page).click(); await inputType(page, 'text');
-    await field(page).fill(''); await inputType(page, 'password');
-    await field(page).fill(alternatePassword); await inputType(page, 'password');
+    step = 'click show before clearing';
+    await show(page).click(); await inputType(page, 'text', 'after show, before clearing');
+    step = 'fill the revealed input with an empty string';
+    await field(page).fill(''); await inputType(page, 'password', 'after clearing the revealed input');
+    step = 'fill the cleared field with the next invented password';
+    await field(page).fill(alternatePassword); await inputType(page, 'password', 'after refilling the cleared input');
     await unchanged(page, alternatePassword); await closePage(page);
   });
   await check('a disabled field cannot reveal its existing value, even through a dispatched click', async () => {
@@ -176,8 +199,8 @@ try {
   const error = cause instanceof Error ? cause : new Error(String(cause));
   // Workflow annotations remain visible even when a runner's full log/artifact
   // download is unavailable. This fixture only contains invented passwords.
-  console.error(`::error title=Password UI failure::${annotationText(`${scenario}: ${error.message}`)}`);
-  console.error(`[password-ui] Failed scenario: ${scenario}`);
+  console.error(`::error title=Password UI failure::${annotationText(`${scenario} / ${step}: ${error.message}`)}`);
+  console.error(`[password-ui] Failed scenario: ${scenario}; step: ${step}`);
   console.error(error.stack ?? error.message);
   process.exitCode = 1;
 } finally {

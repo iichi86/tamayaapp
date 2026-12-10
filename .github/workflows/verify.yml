@@ -71,9 +71,9 @@ jobs:
       - run: npm --prefix server ci --no-audit --no-fund
       - run: npm --prefix tools ci --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
+      - run: node scripts/test-password-ui.mjs
       - run: node scripts/test-commerce-ui.mjs
       - run: node scripts/test-birthday-ui.mjs
-      - run: node scripts/test-password-ui.mjs
       - run: npm run test:production:browser
       - uses: actions/upload-artifact@v4
         if: always()
