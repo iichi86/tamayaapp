@@ -157,6 +157,10 @@ export function createProductionApi(options: ApiClientOptions): ProductionApi {
   }
   return {
     commerce: createCommerceClient(request),
+    birthday: {
+      register: (input) => request('/me/birthday', 'POST', input),
+      redeem: (id, eligiblePurchaseConfirmed) => request(`/staff/coupons/${encodeURIComponent(id)}/redeem-birthday`, 'POST', { eligiblePurchaseConfirmed }),
+    },
     store: () => request('', 'GET', undefined, true),
     notices: () => request('/notices', 'GET', undefined, true),
     me: () => request('/me?include=member-qr'),

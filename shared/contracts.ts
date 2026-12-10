@@ -30,6 +30,8 @@ export interface ServerCoupon {
   benefit: RewardBenefit; eligibleProducts: string[]; combinationRule: string;
   policyVersion: string;
   redemptionMinimumPurchaseYen: number;
+  source?: 'stamp' | 'birthday';
+  birthdayYear?: number;
 }
 export interface ServerMember {
   id: string; number: string; nickname: string; stamps: number; createdAt: string;
@@ -40,6 +42,12 @@ export interface AccountSnapshot {
   member: ServerMember | null; staff: StaffAccount | null;
   /** Optional opt-in: saves a second authenticated request when opening the card. */
   memberPresentation?: MemberPresentation | null;
+  birthday?: BirthdayProfile;
+}
+/** Only exposed to the signed-in member; no date of birth is collected. */
+export interface BirthdayProfile { ready: boolean; month: number | null; year: number }
+export interface BirthdayMonthInput {
+  month: number; acceptedTermsVersion: string; acceptedPrivacyVersion: string;
 }
 export interface StoreStats { members: number; stampsToday: number; redemptionsToday: number }
 export interface AuditRecord { id: string; actorUid: string; action: string; targetId: string; createdAt: string; purchaseAmountYen?: number | null }

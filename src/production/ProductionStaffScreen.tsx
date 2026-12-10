@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Modal, Platform, ScrollView, StyleSheet, Text, TextInput, View,
+  Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type {
@@ -12,6 +12,7 @@ import { Button, Card, Heading, Muted, Tag, styles, theme } from '../ui';
 import type { ProductionApi } from './ports';
 import { scanStaffVisit } from './staffScan';
 import { CommerceStaffPanel } from './CommerceStaffPanel';
+import { StaffManagementContents, type StaffManagementEntry } from './StaffManagementContents';
 
 interface Props {
   api: ProductionApi;
@@ -31,8 +32,15 @@ interface Props {
 
 type Confirmation =
   | { kind: 'coupon'; couponId: string; nickname: string; label: string }
+  | { kind: 'birthdayCoupon'; couponId: string; nickname: string; label: string; expiresAt: string }
   | { kind: 'staff'; uid: string; role: StaffRole; active: boolean }
   | { kind: 'notice'; noticeId: string; title: string };
+
+type StaffWorkspace = 'contents' | 'members' | 'products' | 'requests' | 'sale' | 'notices' | 'owner';
+const workspaceTitles: Record<Exclude<StaffWorkspace, 'contents'>, string> = {
+  members: '会員証・スタンプ', products: 'メニューリスト', requests: 'お客様からの取り置き依頼',
+  sale: 'タイムセール配信', notices: 'お知らせ', owner: 'スタッフ管理',
+};
 
 function isAccessError(cause: unknown): boolean {
   if (typeof cause !== 'object' || cause === null) return false;
@@ -45,8 +53,14 @@ function dateTime(value: string): string {
   return new Date(value).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
 }
 
+function birthdayExpiry(value: string): string {
+  // Birthday expiry is the first instant of the following month (exclusive).
+  return dateTime(new Date(Date.parse(value) - 1).toISOString());
+}
+
 /** Customer data and all role decisions come from authenticated server responses. */
 export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDeleted, onBack, onError, commerceRequested = false, commerceRefreshKey = 0, requestedReservationId, onRequestedReservationHandled, requestedChatReservationId, onRequestedChatHandled }: Props) {
+  const [workspace, setWorkspace] = useState<StaffWorkspace>(commerceRequested && api.commerce ? 'requests' : 'contents');
   const [stats, setStats] = useState<StoreStats | null>(null);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<MemberSummary[]>([]);
@@ -57,6 +71,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   const [scanner, setScanner] = useState(false);
   const [editing, setEditing] = useState<{ id?: string; title: string; body: string } | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [birthdayPurchaseConfirmed, setBirthdayPurchaseConfirmed] = useState(false);
   const [newUid, setNewUid] = useState('');
   const [newRole, setNewRole] = useState<StaffRole>('staff');
   const [busy, setBusy] = useState(false);
@@ -69,9 +84,15 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   const contentScroll = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
 
   useEffect(() => {
-    if (!(requestedReservationId || requestedChatReservationId)) return;
+    if (!api.commerce || !(requestedReservationId || requestedChatReservationId)) return;
+    setWorkspace('requests');
+    setScanner(false); setEditing(null); setConfirmation(null);
+    setMember(null); setResults([]); setSearched(false); setQuery('');
+    setError(null); setMessage(null);
     contentScroll.current?.scrollTo({ y: 0, animated: false });
-  }, [requestedReservationId, requestedChatReservationId, commerceRefreshKey]);
+  }, [api.commerce, requestedReservationId, requestedChatReservationId, commerceRefreshKey]);
+
+  useEffect(() => { setBirthdayPurchaseConfirmed(false); }, [confirmation]);
 
   useEffect(() => {
     alive.current = true;
@@ -189,9 +210,15 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   async function confirm() {
     const action = confirmation;
     if (!action) return;
+    if (action.kind === 'birthdayCoupon' && (!birthdayPurchaseConfirmed || !api.birthday)) return;
     await run(async () => {
       // The API client preserves the request ID on uncertain network outcomes.
-      if (action.kind === 'coupon') {
+      if (action.kind === 'birthdayCoupon') {
+        const result = await api.birthday!.redeem(action.couponId, true);
+        if (!alive.current) return;
+        setMember(result.member);
+        setMessage('お誕生日300円クーポンを使用済みにしました。');
+      } else if (action.kind === 'coupon') {
         const result = await api.redeemCoupon(action.couponId);
         if (!alive.current) return;
         setMember(result.member);
@@ -218,6 +245,24 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
     timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(new Date());
   const stampedToday = member?.stampHistory.some((stamp) => stamp.japanDate === today);
+  const commerceWorkspace = workspace === 'products' || workspace === 'requests' || workspace === 'sale';
+  const contents: StaffManagementEntry<StaffWorkspace>[] = [
+    { key: 'members', title: '会員証・スタンプ', description: '会員QRの読み取り、スタンプ付与、特典の利用' },
+    ...(api.commerce ? [
+      { key: 'products' as const, title: 'メニューリスト', description: 'お菓子の追加・編集、価格や公開状況の設定' },
+      { key: 'requests' as const, title: 'お客様からの取り置き依頼', description: '申込内容の確認、受付可否のお返事、チャット' },
+      { key: 'sale' as const, title: 'タイムセール配信', description: '希望するお客様へのお知らせ通知' },
+    ] : []),
+    { key: 'notices', title: 'お知らせ', description: 'アプリに掲載するお知らせの追加・編集・削除' },
+    ...(staff.role === 'owner' ? [{ key: 'owner' as const, title: 'スタッフ管理', description: 'スタッフ権限の追加・停止' }] : []),
+  ];
+  function openWorkspace(next: StaffWorkspace) {
+    if (lock.current || disabled || (next === 'owner' && staff.role !== 'owner')) return;
+    setWorkspace(next); setScanner(false); setEditing(null); setConfirmation(null);
+    setError(null); setMessage(null);
+    if (next !== 'members') { setMember(null); setResults([]); setSearched(false); setQuery(''); }
+    contentScroll.current?.scrollTo({ y: 0, animated: false });
+  }
 
   return (
     <ScrollView
@@ -230,7 +275,8 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
         <Heading eyebrow={staff.role === 'owner' ? 'オーナー' : 'スタッフ'}>お店の管理</Heading>
         <Button label="お客さんの画面へ" variant="secondary" onPress={onBack} disabled={busy} />
       </View>
-      <Muted>ご来店のお客様へのスタンプ付与や特典利用を行えます。</Muted>
+      {!commerceWorkspace && <Muted>{workspace === 'contents' ? '目次から、行いたい操作をすぐに開けます。' : `店舗の管理 ／ ${workspaceTitles[workspace]}`}</Muted>}
+      {workspace !== 'contents' && !commerceWorkspace && <Button label="目次へ戻る" variant="secondary" disabled={disabled} onPress={() => openWorkspace('contents')} />}
       {error && <View accessibilityRole="alert" style={s.errorBox}><Text style={styles.error}>{error}</Text></View>}
       {message && <View accessibilityRole="alert" style={s.messageBox}><Text style={styles.body}>{message}</Text></View>}
       {permissionLost ? (
@@ -241,8 +287,10 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
         </Card>
       ) : (
         <>
-          {api.commerce && <CommerceStaffPanel key={staff.uid + ':' + String(commerceRequested)} api={api.commerce} accountKey={staff.uid}
-            initiallyOpen={commerceRequested} refreshKey={commerceRefreshKey} onChanged={onChanged} onPermissionLost={reportError} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedChatHandled} />}
+          {workspace === 'contents' && <StaffManagementContents entries={contents} onSelect={openWorkspace} disabled={disabled} />}
+          {api.commerce && commerceWorkspace && <CommerceStaffPanel key={staff.uid + ':' + workspace} api={api.commerce} accountKey={staff.uid}
+            initiallyOpen initialSection={workspace} onBackToContents={() => openWorkspace('contents')} refreshKey={commerceRefreshKey} onChanged={onChanged} onPermissionLost={reportError} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedChatHandled} />}
+          {(workspace === 'contents' || workspace === 'members') && <>
           <View style={s.metrics}>
             {[
               ['会員数', stats?.members], ['本日の付与', stats?.stampsToday], ['本日の特典利用', stats?.redemptionsToday],
@@ -261,6 +309,8 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
               await onChanged();
             });
           }} />
+          </>}
+          {workspace === 'members' && <>
           {!store.reward.operationsEnabled && (
             <Card>
               <Tag tone="gold">特典条件の確認待ち</Tag>
@@ -326,26 +376,35 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
               {member.coupons.length === 0 && <Muted>特典はまだありません。</Muted>}
               {member.coupons.map((coupon) => (
                 <View key={coupon.id} style={s.section}>
+                  {coupon.source === 'birthday' && <Tag>お誕生日特典</Tag>}
                   <Text style={s.subheading}>{coupon.benefit.label}</Text>
                   <Tag tone={coupon.status === 'available' ? 'green' : 'muted'}>
                     {coupon.status === 'available' ? '未使用' : coupon.status === 'used' ? '使用済み' : '期限切れ'}
                   </Tag>
                   <Text selectable style={styles.muted}>特典番号 {coupon.id}</Text>
-                  <Muted>有効期限 {dateTime(coupon.expiresAt)}</Muted>
+                  <Muted>有効期限 {coupon.source === 'birthday' ? birthdayExpiry(coupon.expiresAt) : dateTime(coupon.expiresAt)}{coupon.source === 'birthday' ? 'まで（誕生日月限定）' : ''}</Muted>
                   <Muted>対象：{coupon.eligibleProducts.join('・')}</Muted>
                   <Muted>併用条件：{coupon.combinationRule}</Muted>
-                  {coupon.redemptionMinimumPurchaseYen > 0 && <Muted>この特典には{coupon.redemptionMinimumPurchaseYen.toLocaleString('ja-JP')}円以上のお会計条件があります。店舗の管理者へ確認してください。</Muted>}
+                  {coupon.source === 'birthday'
+                    ? <Muted>割引前の税込500円以上のお買い上げで、300円引きになります。</Muted>
+                    : coupon.redemptionMinimumPurchaseYen > 0 && <Muted>この特典には{coupon.redemptionMinimumPurchaseYen.toLocaleString('ja-JP')}円以上のお会計条件があります。店舗の管理者へ確認してください。</Muted>}
                   <Button
-                    label={coupon.status === 'available' ? '特典利用の確認へ' : 'この特典は利用できません'}
+                    label={coupon.status === 'available' ? coupon.source === 'birthday' ? '誕生日クーポンの使用確認へ' : '特典利用の確認へ' : 'この特典は利用できません'}
                     variant="secondary"
-                    disabled={disabled || coupon.status !== 'available' || !store.reward.operationsEnabled || coupon.redemptionMinimumPurchaseYen > 0}
-                    onPress={() => setConfirmation({ kind: 'coupon', couponId: coupon.id, nickname: member.nickname, label: coupon.benefit.label })}
+                    disabled={disabled || coupon.status !== 'available' || !store.reward.operationsEnabled || (coupon.source === 'birthday' ? !api.birthday : coupon.redemptionMinimumPurchaseYen > 0)}
+                    onPress={() => {
+                      setBirthdayPurchaseConfirmed(false);
+                      setConfirmation(coupon.source === 'birthday'
+                        ? { kind: 'birthdayCoupon', couponId: coupon.id, nickname: member.nickname, label: coupon.benefit.label, expiresAt: coupon.expiresAt }
+                        : { kind: 'coupon', couponId: coupon.id, nickname: member.nickname, label: coupon.benefit.label });
+                    }}
                   />
                 </View>
               ))}
             </Card>
           )}
-          <Card>
+          </>}
+          {workspace === 'notices' && <Card>
             <Heading>お知らせ</Heading>
             <Button label="お知らせを追加" variant="secondary" disabled={disabled} onPress={() => setEditing({ title: '', body: '' })} />
             {notices.length === 0 && <Muted>公開中のお知らせはありません。</Muted>}
@@ -358,8 +417,8 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
                 <Button label={`「${notice.title}」を削除`} variant="ghost" disabled={disabled} onPress={() => { setScanner(false); setConfirmation({ kind: 'notice', noticeId: notice.id, title: notice.title }); }} />
               </View>
             ))}
-          </Card>
-          {staff.role === 'owner' && (
+          </Card>}
+          {workspace === 'owner' && staff.role === 'owner' && (
             <>
               <Card>
                 <Heading>スタッフ権限の管理</Heading>
@@ -406,11 +465,32 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
         <View style={s.overlay}>
           <SafeAreaView style={s.modal}>
             <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.modalContent}>
-              <Heading>{confirmation?.kind === 'coupon' ? '特典を使用しますか？' : confirmation?.kind === 'notice' ? 'お知らせを削除しますか？' : '権限を変更しますか？'}</Heading>
+              <Heading>{confirmation?.kind === 'birthdayCoupon' ? '誕生日クーポンを使用しますか？' : confirmation?.kind === 'coupon' ? '特典を使用しますか？' : confirmation?.kind === 'notice' ? 'お知らせを削除しますか？' : '権限を変更しますか？'}</Heading>
               {confirmation?.kind === 'coupon' && <>
                 <Text style={styles.body}>{confirmation.nickname}さんの「{confirmation.label}」を使用済みにします。対象商品とお客さんの画面の特典番号をご確認ください。</Text>
                 <Text selectable style={s.uid}>特典番号 {confirmation.couponId}</Text>
                 <Muted>使用済みにすると再利用できません。</Muted>
+              </>}
+              {confirmation?.kind === 'birthdayCoupon' && <>
+                <Tag>お誕生日特典・300円引き</Tag>
+                <Text style={styles.body}>{confirmation.nickname}さんの「{confirmation.label}」を使用済みにします。お客さんの画面の特典番号と、お会計をご確認ください。</Text>
+                <Text selectable style={s.uid}>特典番号 {confirmation.couponId}</Text>
+                <Muted>有効期限 {birthdayExpiry(confirmation.expiresAt)}まで。誕生日月に1回だけ使えます。</Muted>
+                <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityLabel="割引前の税込500円以上のお買い上げを確認しました"
+                  accessibilityState={{ checked: birthdayPurchaseConfirmed, disabled }}
+                  aria-checked={birthdayPurchaseConfirmed}
+                  disabled={disabled}
+                  onPress={() => setBirthdayPurchaseConfirmed((current) => !current)}
+                  style={[s.purchaseConfirmation, birthdayPurchaseConfirmed && s.purchaseConfirmed]}
+                >
+                  <View style={[s.checkBox, birthdayPurchaseConfirmed && s.checkedBox]}>
+                    <Text style={s.checkMark}>{birthdayPurchaseConfirmed ? '✓' : ''}</Text>
+                  </View>
+                  <Text style={s.purchaseConfirmationText}>割引前の税込500円以上のお買い上げを確認しました</Text>
+                </Pressable>
+                <Muted>金額の入力は不要です。使用済みにすると再利用できません。</Muted>
               </>}
               {confirmation?.kind === 'staff' && <>
                 <Text selectable style={s.uid}>対象UID {confirmation.uid}</Text>
@@ -420,7 +500,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
                 <Text style={styles.body}>「{confirmation.title}」を削除します。</Text>
                 <Muted>お客様向けのお知らせ一覧からも削除されます。</Muted>
               </>}
-              <Button label={confirmation?.kind === 'coupon' ? '確認して使用済みにする' : confirmation?.kind === 'notice' ? '確認してお知らせを削除' : '確認して権限を変更'} loading={busy} disabled={disabled} onPress={() => { void confirm(); }} />
+              <Button label={confirmation?.kind === 'coupon' || confirmation?.kind === 'birthdayCoupon' ? '確認して使用済みにする' : confirmation?.kind === 'notice' ? '確認してお知らせを削除' : '確認して権限を変更'} loading={busy} disabled={disabled || (confirmation?.kind === 'birthdayCoupon' && (!birthdayPurchaseConfirmed || !api.birthday))} onPress={() => { void confirm(); }} />
               <Button label="キャンセル" variant="secondary" disabled={busy} onPress={() => setConfirmation(null)} />
               {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
             </ScrollView>
@@ -487,6 +567,12 @@ const s = StyleSheet.create({
   section: { paddingTop: 16, gap: 12, borderTopWidth: 1, borderColor: theme.line },
   uid: { fontFamily: theme.bodyFont, fontSize: 14, lineHeight: 24, color: theme.muted, flexShrink: 1 },
   roleChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  purchaseConfirmation: { minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 12, borderWidth: 1, borderColor: theme.line, backgroundColor: theme.white },
+  purchaseConfirmed: { backgroundColor: theme.pale, borderColor: theme.green },
+  checkBox: { width: 26, height: 26, borderRadius: 6, borderWidth: 1, borderColor: theme.muted, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.white },
+  checkedBox: { backgroundColor: theme.green, borderColor: theme.green },
+  checkMark: { fontFamily: theme.bodyFont, fontSize: 18, fontWeight: '700', lineHeight: 24, color: theme.white },
+  purchaseConfirmationText: { flex: 1, flexShrink: 1, fontFamily: theme.bodyFont, fontSize: 15, lineHeight: 25, color: theme.ink },
   errorBox: { padding: 16, borderRadius: 12, backgroundColor: '#FFF0EA' },
   messageBox: { padding: 16, borderRadius: 12, backgroundColor: theme.pale },
   overlay: { flex: 1, backgroundColor: '#3E2934BB', justifyContent: 'center', alignItems: 'center', padding: 16 },

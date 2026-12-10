@@ -1,6 +1,7 @@
 /** Offline component-browser checks. Mock transport only, never live payments or push. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,7 +30,7 @@ await new Promise((resolve, reject) => { server.once('error', reject); server.li
 const address = server.address();
 assert(address && typeof address === 'object');
 const base = `http://127.0.0.1:${address.port}`;
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined), headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
 let count = 0;
 const captures = path.join(root, 'test-results/commerce-ui');
 await fs.mkdir(captures, { recursive: true });
@@ -38,8 +39,17 @@ async function pageFor(query = '', width = 390, section = query.includes('seed=n
   page.setDefaultTimeout(10_000);
   await page.goto(base + '/' + query);
   await page.getByRole('button', { name: query.includes('view=staff') ? '取り置き管理を更新' : '最新状態に更新', exact: true }).waitFor();
-  if (!query.includes('view=staff') && section === 'reservations') await showReservations(page);
+  if (query.includes('view=staff')) {
+    if (section !== 'contents' && !query.includes('staffSection=')) await openStaffWorkspace(page, section === 'reservations' ? 'requests' : section);
+  } else if (section === 'reservations') await showReservations(page);
   return page;
+}
+async function openStaffWorkspace(page, section) {
+  const title = { products: 'メニューリスト', requests: 'お客様からの取り置き依頼', sale: 'タイムセール配信' }[section];
+  assert(title, `unknown staff workspace ${section}`);
+  const entry = page.getByRole('button', { name: title, exact: true });
+  if (!await entry.count()) await page.getByRole('button', { name: '目次へ戻る', exact: true }).click();
+  await entry.click();
 }
 async function showReservations(page) { await page.getByRole('button', { name: '申込状況', exact: true }).click(); }
 async function chooseProduct(page) {
@@ -59,6 +69,92 @@ async function noOnlinePayment(page) {
   assert.equal((await state(page)).calls.filter((call) => call.name === 'checkout').length, 0);
 }
 try {
+  await check('the customer entry is named menu list while product selection and reservation status stay distinct', async () => {
+    const page = await pageFor('?seed=none', 320, 'products');
+    await page.getByRole('heading', { name: 'メニューリスト', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'お菓子の一覧', exact: true }).waitFor();
+    assert.equal(await page.getByRole('heading', { name: 'お取り置き', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: '商品を選ぶ', exact: true }).getAttribute('aria-pressed'), 'true');
+    await showReservations(page);
+    assert.equal(await page.getByRole('button', { name: '申込状況', exact: true }).getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.getByRole('button', { name: 'いちご大福を選ぶ', exact: true }).count(), 0);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)); await page.close();
+  });
+  await check('the staff contents opens separate menu editing, customer requests, and sale workspaces at 320px', async () => {
+    const page = await pageFor('?view=staff', 320, 'contents');
+    await page.getByRole('heading', { name: '目次', exact: true }).waitFor();
+    for (const title of ['メニューリスト', 'お客様からの取り置き依頼', 'タイムセール配信']) {
+      await page.getByRole('button', { name: title, exact: true }).waitFor();
+    }
+    assert.equal(await page.getByRole('button', { name: '取り置きを承認する', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'お菓子を追加する', exact: true }).count(), 0);
+    assert.equal(await page.getByLabel('タイムセールの案内文', { exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: '管理を閉じる', exact: true }).count(), 0);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({ path: path.join(captures, 'staff-contents-320.png'), fullPage: true });
+    await openStaffWorkspace(page, 'products');
+    await page.getByRole('heading', { name: 'メニューリスト', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'お菓子を追加する', exact: true }).click();
+    await page.getByLabel('商品名', { exact: true }).fill('保存しないお菓子');
+    assert.equal(await page.getByRole('button', { name: '取り置きを承認する', exact: true }).count(), 0);
+    assert.equal(await page.getByText('お名前：予約者A', { exact: true }).count(), 0);
+    assert.equal(await page.getByLabel('タイムセールの案内文', { exact: true }).count(), 0);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({ path: path.join(captures, 'staff-menu-edit-320.png'), fullPage: true });
+    await openStaffWorkspace(page, 'requests');
+    await page.getByRole('heading', { name: 'お客様からの取り置き依頼', exact: true }).waitFor();
+    await hasText(page, 'お名前：予約者A');
+    assert.equal(await page.getByLabel('商品名', { exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'お菓子を追加する', exact: true }).count(), 0);
+    assert.equal(await page.getByLabel('タイムセールの案内文', { exact: true }).count(), 0);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({ path: path.join(captures, 'staff-requests-320.png'), fullPage: true });
+    await openStaffWorkspace(page, 'products');
+    assert.equal(await page.getByLabel('商品名', { exact: true }).count(), 0);
+    await page.getByRole('button', { name: 'お菓子を追加する', exact: true }).click();
+    assert.equal(await page.getByLabel('商品名', { exact: true }).inputValue(), '');
+    assert.equal((await state(page)).calls.filter(call => call.name === 'saveOffer').length, 0);
+    await openStaffWorkspace(page, 'sale');
+    await page.getByLabel('タイムセールの案内文', { exact: true }).waitFor();
+    assert.equal(await page.getByLabel('商品名', { exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: '取り置きを承認する', exact: true }).count(), 0);
+    assert.equal(await page.getByTestId('back-to-contents').textContent(), '3'); await page.close();
+  });
+  await check('a new menu item can be saved and published without exposing customer request tools in its editor', async () => {
+    const page = await pageFor('?view=staff', 390, 'products');
+    await page.getByRole('button', { name: 'お菓子を追加する', exact: true }).click();
+    await page.getByLabel('商品名', { exact: true }).fill('桜もち');
+    await page.getByLabel('商品の説明', { exact: true }).fill('香りのよい桜の葉で包みました。');
+    await page.getByLabel('税込単価（円）', { exact: true }).fill('250');
+    await page.getByRole('button', { name: 'お客様に公開：オフ', exact: true }).click();
+    assert.equal(await page.getByRole('button', { name: '取り置きを承認する', exact: true }).count(), 0);
+    await page.getByRole('button', { name: '商品を保存する', exact: true }).click();
+    await hasText(page, '商品を保存し、お客様に公開しました。');
+    await page.getByRole('button', { name: '桜もちを編集', exact: true }).waitFor();
+    assert.deepEqual((await state(page)).calls.find(call => call.name === 'saveOffer').input,
+      { name: '桜もち', description: '香りのよい桜の葉で包みました。', priceYen: 250, published: true });
+    await openStaffWorkspace(page, 'requests'); await hasText(page, 'お名前：予約者A');
+    assert.equal(await page.getByRole('button', { name: '桜もちを編集', exact: true }).count(), 0);
+    assert.equal((await state(page)).calls.filter(call => call.name === 'decision').length, 0); await page.close();
+  });
+  await check('a chat notification replaces an embedded product editor only after checking the matching store reservation', async () => {
+    const page = await pageFor('?view=staff&staffSection=products');
+    await page.getByRole('button', { name: 'お菓子を追加する', exact: true }).click();
+    await page.getByLabel('商品名', { exact: true }).fill('通知前のお菓子の下書き');
+    await page.evaluate(() => { window.commerceFixture.delayRead(); window.commerceFixture.requestChat('order-b'); });
+    await page.waitForFunction(() => window.commerceFixture.state().pendingRead);
+    assert.equal((await state(page)).calls.filter(call => call.name === 'chatRead').length, 0);
+    assert.equal(await page.getByLabel('商品名', { exact: true }).count(), 0);
+    await page.evaluate(() => window.commerceFixture.resolveRead());
+    await hasText(page, 'order-bのお客様だけの連絡');
+    await page.waitForFunction(() => window.commerceFixture.state().requestedChatHandled === 1);
+    await page.getByRole('heading', { name: 'お客様からの取り置き依頼', exact: true }).waitFor();
+    assert((await state(page)).calls.filter(call => call.name === 'chatRead').every(call => call.input.id === 'order-b' && call.input.staffView));
+    assert.equal((await state(page)).calls.filter(call => call.name === 'saveOffer').length, 0);
+    await page.getByRole('button', { name: '目次へ戻る', exact: true }).click();
+    assert.equal(await page.getByTestId('back-to-contents').textContent(), '1');
+    assert.equal(await page.getByLabel('メッセージ', { exact: true }).count(), 0); await page.close();
+  });
   await check('required contact validation prevents requests until a name and valid phone are entered', async () => {
     const page = await pageFor('?seed=none');
     await chooseProduct(page);
@@ -181,7 +277,7 @@ try {
     assert.equal(await page.getByTestId('permission-lost').textContent(), '1'); await page.close();
   });
   await check('time-sale announcement is previewed and accepted is not described as delivered', async () => {
-    const page = await pageFor('?view=staff'); await page.getByRole('tab', { name: 'セール配信', exact: true }).click();
+    const page = await pageFor('?view=staff'); await openStaffWorkspace(page, 'sale');
     await page.getByLabel('タイムセールの案内文', { exact: true }).fill('本日のタイムセールを実施します。');
     await page.getByRole('button', { name: 'タイムセールの実施案内を確認', exact: true }).click();
     assert.equal((await state(page)).calls.filter((call) => call.name === 'announce').length, 0);
@@ -189,7 +285,7 @@ try {
     assert.equal((await state(page)).calls.filter((call) => call.name === 'announce').length, 1); await page.close();
   });
   await check('disabled push cannot submit a time-sale while reservations remain available', async () => {
-    const page = await pageFor('?view=staff'); await page.getByRole('tab', { name: 'セール配信', exact: true }).click();
+    const page = await pageFor('?view=staff'); await openStaffWorkspace(page, 'sale');
     await page.evaluate(() => window.commerceFixture.disablePush());
     await page.getByRole('button', { name: '取り置き管理を更新', exact: true }).click();
     await hasText(page, 'プッシュ通知の接続準備が完了すると配信できます。');
@@ -200,7 +296,7 @@ try {
     for (const query of ['?seed=none', '?view=staff']) {
       const page = await pageFor(query, 320);
       if (!query.includes('staff')) { await chooseProduct(page); await fillContact(page); }
-      else { await page.getByRole('tab', { name: 'セール配信', exact: true }).click(); await page.getByLabel('タイムセールの案内文', { exact: true }).waitFor(); }
+      else { await openStaffWorkspace(page, 'sale'); await page.getByLabel('タイムセールの案内文', { exact: true }).waitFor(); }
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.screenshot({ path: path.join(captures, query.includes('staff') ? 'staff-320.png' : 'customer-form-320.png'), fullPage: true }); await page.close();
     }
@@ -415,11 +511,15 @@ try {
   });
   await check('staff status notification leaves product management and shows the matching request without opening chat', async () => {
     const page = await pageFor('?view=staff');
-    await page.getByRole('tab', { name: '商品管理', exact: true }).click();
+    await openStaffWorkspace(page, 'products');
+    await page.getByRole('button', { name: 'お菓子を追加する', exact: true }).click();
+    await page.getByLabel('商品名', { exact: true }).fill('編集中のお菓子');
     await page.evaluate(() => window.commerceFixture.requestReservation('order-b'));
     await page.getByTestId('staff-reservation-order-b').waitFor(); await hasText(page, 'お名前：予約者B');
     await page.waitForFunction(() => window.commerceFixture.state().requestedReservationId === null && window.commerceFixture.state().requestedReservationHandled === 1);
     assert.equal(await page.getByLabel('メッセージ', { exact: true }).count(), 0);
+    assert.equal(await page.getByLabel('商品名', { exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: '商品を保存する', exact: true }).count(), 0);
     assert.equal((await state(page)).calls.filter(call => call.name === 'chatRead').length, 0); await page.close();
   });
   await check('generic foreign notification and account switches cannot expose another customers reservation', async () => {

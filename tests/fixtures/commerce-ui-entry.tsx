@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { CommerceApi, CommerceCapabilities, PickupChatMessage, PickupChatPage, PickupOffer, PickupReservation, RequestPickupReservation } from '../../shared/commerce';
 import { CommerceCustomerScreen } from '../../src/production/CommerceCustomerScreen';
-import { CommerceStaffPanel } from '../../src/production/CommerceStaffPanel';
+import { CommerceStaffPanel, type CommerceStaffSection } from '../../src/production/CommerceStaffPanel';
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const calls: { name: string; input?: unknown }[] = [];
@@ -145,6 +145,7 @@ function Fixture() {
   const [lost, setLost] = useState(0);
   const [requestedId, setRequestedId] = useState<string | null>(null);
   const [requestedReservationId, setRequestedReservationId] = useState<string | null>(null);
+  const [backToContents, setBackToContents] = useState(0);
   requestedChatValue = requestedId;
   requestChatTarget = setRequestedId;
   requestedReservationValue = requestedReservationId;
@@ -152,11 +153,15 @@ function Fixture() {
   const handleRequestedChat = () => { requestedChatHandled++; setRequestedId(null); };
   const handleRequestedReservation = () => { requestedReservationHandled++; setRequestedReservationId(null); setRequestedId(null); };
   const staff = new URLSearchParams(location.search).get('view') === 'staff';
+  const initialValue = new URLSearchParams(location.search).get('staffSection');
+  const initialSection: CommerceStaffSection = initialValue === 'products' || initialValue === 'requests' || initialValue === 'sale' ? initialValue : 'contents';
   return <div style={{ maxWidth: 700, margin: '0 auto', padding: 16 }}>
     <button data-testid="switch-account" onClick={() => { actor = 'customer-b'; setRequestedId(null); setRequestedReservationId(null); setAccount(actor); }}>テスト会員切替</button>
     <button data-testid="signout" onClick={() => { actor = null; setRequestedId(null); setRequestedReservationId(null); setAccount(null); }}>テストログアウト</button>
     <output data-testid="permission-lost">{lost}</output>
-    {staff ? <CommerceStaffPanel api={api} accountKey={account ?? 'signed-out'} initiallyOpen onPermissionLost={() => setLost((value) => value + 1)}
+    <output data-testid="back-to-contents">{backToContents}</output>
+    {staff ? <CommerceStaffPanel api={api} accountKey={account ?? 'signed-out'} initiallyOpen initialSection={initialSection}
+      onBackToContents={() => setBackToContents(value => value + 1)} onPermissionLost={() => setLost((value) => value + 1)}
       requestedReservationId={requestedReservationId} onRequestedReservationHandled={requestedReservationId ? handleRequestedReservation : undefined}
       requestedChatReservationId={requestedId} onRequestedChatHandled={handleRequestedChat} />
       : <CommerceCustomerScreen api={api} accountKey={account} canReserve={Boolean(account)}

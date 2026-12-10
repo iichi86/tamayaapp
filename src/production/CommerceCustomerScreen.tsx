@@ -203,13 +203,13 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
   </Card>;
   return <View style={commerceStyles.root}>
     <View style={commerceStyles.intro}>
-      <Heading>お取り置き</Heading>
+      <Heading>メニューリスト</Heading>
       <Text style={styles.body}>お好きなお菓子を、来店前に。</Text>
       <Muted>商品を選んで申し込み、お店からの返答をお待ちください。</Muted>
       <Text style={commerceStyles.paymentNote}>お支払いは受取時に店頭で</Text>
     </View>
     {onBack && <Button label="戻る" variant="ghost" onPress={onBack} disabled={busy} />}
-    <View style={commerceStyles.segments} accessibilityLabel="お取り置き表示の切り替え">
+    <View style={commerceStyles.segments} accessibilityLabel="メニューと申込状況の切り替え">
       {([['products', '商品を選ぶ'], ['reservations', '申込状況']] as const).map(([value, label]) => <Pressable key={value}
         accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: section === value, disabled: busy }} aria-pressed={section === value} disabled={busy}
         style={[commerceStyles.segment, section === value && commerceStyles.segmentSelected]} onPress={() => chooseSection(value)}>
@@ -260,7 +260,7 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
         <Button label="商品一覧に戻る" variant="ghost" disabled={busy} onPress={clearSelection} />
       </View>
     </Card> : <>
-      <View style={commerceStyles.intro}><Text accessibilityRole="header" style={commerceStyles.sectionTitle}>取り置きできる商品</Text><Muted>商品を選ぶと、数量と受取希望日時を入力できます。</Muted></View>
+      <View style={commerceStyles.intro}><Text accessibilityRole="header" style={commerceStyles.sectionTitle}>お菓子の一覧</Text><Muted>商品を選ぶと、数量と受取希望日時を入力できます。</Muted></View>
       {offers.length ? offers.map((offer) => <Card key={offer.id} style={commerceStyles.smallCard}>
         <Text accessibilityRole="header" style={commerceStyles.productTitle}>{offer.name}</Text>
         {offer.description ? <Text style={styles.body}>{offer.description}</Text> : null}

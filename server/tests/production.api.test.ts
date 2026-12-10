@@ -26,11 +26,56 @@ describe('production API boundary', () => {
   it('reports amountless capability only when the live database is migrated', async () => {
     const { options, db } = setup();
     const app = await createProductionApp(options);
-    expect((await app.inject({ url: '/health' })).json().features).toEqual({ amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true, operationalAudit: false, commerceApiVersion: 3, pushTestVersion: 1, distinctReservationNotifications: true, commerceSchemaReady: false, commerceChatReady: false });
+    expect((await app.inject({ url: '/health' })).json().features).toEqual({ amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true, operationalAudit: false, commerceApiVersion: 3, pushTestVersion: 1, distinctReservationNotifications: true, birthdayRewardsVersion: 1, birthdayRewardsReady: false, commerceSchemaReady: false, commerceChatReady: false });
     vi.mocked(db.amountlessStampReady).mockResolvedValue(false);
     const health = await app.inject({ url: '/health' });
     expect(health.statusCode).toBe(200);
     expect(health.json().features.amountlessStampReady).toBe(false);
+    await app.close();
+  });
+  it('registers only a month with consent and an authenticated durable operation', async () => {
+    const { options, db } = setup();
+    db.birthdayRewardsReady = vi.fn(async () => true);
+    db.registerBirthdayMonth = vi.fn(async () => ({ member, staff: null, birthday: { ready: true, month: 12, year: 2026 } }));
+    const app = await createProductionApp(options);
+    const payload = { month: 12, acceptedTermsVersion: 'latest-terms', acceptedPrivacyVersion: 'latest-privacy' };
+    expect((await app.inject({ url: '/health' })).json().features).toMatchObject({ birthdayRewardsVersion: 1, birthdayRewardsReady: true });
+    expect((await app.inject({ method: 'POST', url: `${path}/me/birthday`, payload })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: `${path}/me/birthday`, headers: { authorization: headers.authorization }, payload })).statusCode).toBe(400);
+    for (const invalid of [{ ...payload, month: 0 }, { ...payload, month: 13 }, { ...payload, month: '12' }, { ...payload, month: 1.5 }, { ...payload, year: 1985 }, { month: 12 }]) {
+      expect((await app.inject({ method: 'POST', url: `${path}/me/birthday`, headers, payload: invalid })).statusCode).toBe(400);
+    }
+    expect(db.registerBirthdayMonth).not.toHaveBeenCalled();
+    const registered = await app.inject({ method: 'POST', url: `${path}/me/birthday`, headers, payload });
+    expect(registered.statusCode).toBe(200);
+    expect(registered.json().birthday).toEqual({ ready: true, month: 12, year: 2026 });
+    expect(db.registerBirthdayMonth).toHaveBeenCalledWith('tamaya', payload, { actor, idempotencyKey: 'action-001', fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect((await app.inject({ method: 'POST', url: '/v1/stores/another/me/birthday', headers, payload })).statusCode).toBe(404);
+    await app.close();
+  });
+  it('requires active staff and an explicit threshold confirmation for birthday redemption', async () => {
+    const { options, db } = setup();
+    db.redeemBirthdayCoupon = vi.fn(async () => ({ member, coupon: { id: 'birthday' } as ServerMember['coupons'][number] }));
+    const app = await createProductionApp(options), url = `${path}/staff/coupons/birthday/redeem-birthday`;
+    expect((await app.inject({ method: 'POST', url, headers, payload: { eligiblePurchaseConfirmed: true } })).statusCode).toBe(403);
+    vi.mocked(db.getStaff).mockResolvedValue({ uid: actor.uid, role: 'staff', active: true });
+    for (const payload of [{}, { eligiblePurchaseConfirmed: false }, { eligiblePurchaseConfirmed: 'true' }, { eligiblePurchaseConfirmed: true, purchaseAmountYen: 500 }]) {
+      expect((await app.inject({ method: 'POST', url, headers, payload })).statusCode).toBe(400);
+    }
+    expect(db.redeemBirthdayCoupon).not.toHaveBeenCalled();
+    expect((await app.inject({ method: 'POST', url, headers, payload: { eligiblePurchaseConfirmed: true } })).statusCode).toBe(200);
+    expect(db.redeemBirthdayCoupon).toHaveBeenCalledWith('tamaya', 'birthday', true, { actor, idempotencyKey: 'action-001', fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(db.redeemCoupon).not.toHaveBeenCalled();
+    await app.close();
+  });
+  it('keeps legacy adapters usable and returns update-required for unsupported birthday mutations', async () => {
+    const { options, db } = setup(), app = await createProductionApp(options);
+    expect((await app.inject({ url: `${path}/me`, headers })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `${path}/me/birthday`, headers, payload: { month: 12, acceptedTermsVersion: 't', acceptedPrivacyVersion: 'p' } })).statusCode).toBe(503);
+    vi.mocked(db.getStaff).mockResolvedValue({ uid: actor.uid, role: 'staff', active: true });
+    const response = await app.inject({ method: 'POST', url: `${path}/staff/coupons/birthday/redeem-birthday`, headers, payload: { eligiblePurchaseConfirmed: true } });
+    expect(response.statusCode).toBe(503);
+    expect(response.json().error.code).toBe('UPDATE_REQUIRED');
     await app.close();
   });
   it('optionally combines an authenticated member snapshot and stable QR without changing legacy responses', async () => {
