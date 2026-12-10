@@ -21,7 +21,7 @@ export function CommerceField({ label, displayLabel, hint, value, onChange, edit
 export function ReservationDetails({ reservation, staff = false }: { reservation: PickupReservation; staff?: boolean }) {
   const approved = reservation.status === 'approved';
   const declined = reservation.status === 'rejected';
-  const cancellation = pickupCancellationNotice(reservation);
+  const cancellation = pickupCancellationNotice(reservation, staff);
   const explanation = reservation.status === 'requested'
     ? staff ? 'お名前・商品・日時を確認し、受付できるかお返事してください。' : 'まだ確定していません。お店からの返答をお待ちください。'
     : approved ? staff ? 'お取り置きは確定済みです。商品をお渡ししたら完了にしてください。' : 'お取り置きできます。受取希望日時にお店へお越しください。'

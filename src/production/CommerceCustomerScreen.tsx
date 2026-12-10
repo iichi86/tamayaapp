@@ -4,7 +4,7 @@ import type { CommerceApi, CommerceCapabilities, PickupOffer, PickupReservation 
 import { normalizePickupName, normalizePickupPhone } from '../../shared/pickupContact';
 import { Button, Card, Heading, Muted, styles } from '../ui';
 import { CommerceField, ReservationDetails, commerceStyles } from './CommerceUi';
-import { defaultPickupFields, isCommerceAccessError, mergeReservation, parsePickupDateTime, pickupDateChoices, pickupPolicyState, positiveWholeNumber, yen } from './commercePresentation';
+import { defaultPickupFields, isCommerceAccessError, mergeReservation, parsePickupDateTime, pickupDateChoices, pickupPolicyState, pickupRequestResultMessage, positiveWholeNumber, yen } from './commercePresentation';
 import { ReservationChat } from './ReservationChat';
 import { PickupIllustration } from './PickupIllustration';
 
@@ -187,7 +187,7 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
     clearSelection();
     setFocusedReservationId(null);
     setSection('reservations');
-    setMessage('お店へ取り置きを依頼しました。お店の承認後に確定します。お支払いは受取時に店頭でお願いします。');
+    setMessage(pickupRequestResultMessage(requested));
   }
 
   const canRequest = capabilities?.schemaReady && capabilities.reservationsEnabled && capabilities.paymentMode === 'in_store'

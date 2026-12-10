@@ -59,16 +59,19 @@ try {
     assert.equal(calls[0].customerName, '試験のお客様');
     await hasText(page, '自動キャンセル予定'); await page.close();
   });
-  await check('a policy update revokes consent without deleting contact or pickup drafts', async () => {
+  await check('an unknown policy revokes consent and blocks submission while preserving contact and pickup drafts', async () => {
     const page = await pageFor(); await product(page); await fillContact(page); await consent(page).click();
     const pickup = await page.getByLabel('受取希望時刻（HH:mm・日本時間）', { exact: true }).inputValue();
     await page.evaluate(() => window.pickupPolicyFixture.changePolicy());
-    await page.waitForFunction(label => document.querySelector(`[aria-label="${label}"]`)?.getAttribute('aria-checked') === 'false', consentLabel);
+    await page.waitForFunction(label => !document.querySelector(`[aria-label="${label}"]`), consentLabel);
     assert.equal(await submit(page).isDisabled(), true);
     assert.equal(await page.getByLabel('お名前（必須）', { exact: true }).inputValue(), '試験のお客様');
     assert.equal(await page.getByLabel('受取希望時刻（HH:mm・日本時間）', { exact: true }).inputValue(), pickup);
-    await consent(page).click(); await submit(page).click(); await hasText(page, '自動キャンセル予定');
-    assert.equal((await state(page)).calls[0].acceptedPickupPolicyVersion, '2026-12-11-1'); await page.close();
+    assert.equal(await consent(page).count(), 0);
+    await submit(page).evaluate(element => element.click());
+    assert.equal((await state(page)).calls.length, 0);
+    await hasText(page, '取り置きの受付ルールを確認できません。「最新状態に更新」から、もう一度ご確認ください。');
+    await page.close();
   });
   await check('switching accounts or leaving a draft never carries private fields or policy consent', async () => {
     const page = await pageFor(); await product(page); await fillContact(page); await consent(page).click();
@@ -86,6 +89,16 @@ try {
     assert.equal(await consent(page).getAttribute('aria-checked'), 'true');
     assert.equal(await page.getByLabel('電話番号（必須）', { exact: true }).inputValue(), '09012345678');
     await submit(page).click(); await hasText(page, '自動キャンセル予定');
+    const calls = (await state(page)).calls; assert.equal(calls.length, 2); assert.deepEqual(calls[0], calls[1]); await page.close();
+  });
+  await check('an uncertain retry shows the returned cancellation instead of claiming a fresh pending booking', async () => {
+    const page = await pageFor(); await product(page); await fillContact(page); await consent(page).click();
+    await page.evaluate(() => window.pickupPolicyFixture.failNextRequest()); await submit(page).click();
+    await hasText(page, '通信を確認できませんでした。同じ内容で再試行できます。');
+    await page.evaluate(() => window.pickupPolicyFixture.replayNextRequestAsCancelled()); await submit(page).click();
+    await hasText(page, 'このお取り置きは自動キャンセルされています。最新の申込状況をご確認ください。');
+    await hasText(page, '自動キャンセル済み');
+    assert.equal(await page.getByText('お店へ取り置きを依頼しました。お店の承認後に確定します。お支払いは受取時に店頭でお願いします。', { exact: true }).count(), 0);
     const calls = (await state(page)).calls; assert.equal(calls.length, 2); assert.deepEqual(calls[0], calls[1]); await page.close();
   });
   await check('older servers and bookings do not acquire a new cancellation rule silently', async () => {

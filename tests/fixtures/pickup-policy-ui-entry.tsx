@@ -11,6 +11,7 @@ const offer: PickupOffer = { id: 'offer-policy', name: 'いちご大福', descri
 let policyVersion = '2026-12-10-1';
 let account = 'policy-member-a';
 let failRequest = false;
+let replayCancelled = false;
 const calls: RequestPickupReservation[] = [];
 const reservations = new Map<string, PickupReservation[]>();
 const booking = (input: RequestPickupReservation): PickupReservation => ({
@@ -33,7 +34,12 @@ const api: CommerceApi = {
   requestReservation: async input => {
     calls.push(clone(input));
     if (failRequest) { failRequest = false; throw new Error('通信を確認できませんでした。同じ内容で再試行できます。'); }
-    const row = booking(input); reservations.set(account, [...(reservations.get(account) ?? []), row]); return clone(row);
+    const row = booking(input);
+    if (replayCancelled) {
+      replayCancelled = false; row.status = 'cancelled';
+      if (row.lifecycle) row.lifecycle.autoCancelledAt = new Date().toISOString();
+    }
+    reservations.set(account, [...(reservations.get(account) ?? []), row]); return clone(row);
   },
   listStaffOffers: async () => [], saveOffer: async () => { throw new Error('unused'); }, listStaffReservations: async () => [],
   decideReservation: async () => { throw new Error('unused'); }, collectReservation: async () => { throw new Error('unused'); },
@@ -59,6 +65,7 @@ const fixture = {
   changePolicy: () => { policyVersion = '2026-12-11-1'; refresh(); },
   switchAccount: () => switchAccount(),
   failNextRequest: () => { failRequest = true; },
+  replayNextRequestAsCancelled: () => { replayCancelled = true; },
   seedLifecycle: (state: 'paused' | 'cancelled' | 'legacy') => {
     const now = new Date();
     const row = booking({ offerId: offer.id, expectedOfferVersion: 1, quantity: 2,
