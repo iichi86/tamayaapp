@@ -11,7 +11,7 @@ import { chromium } from 'playwright';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const result = await build({
   configFile: false, root, logLevel: 'error',
-  resolve: { alias: [{ find: /^react-native$/, replacement: 'react-native-web' }] },
+  resolve: { extensions: ['.web.tsx', '.web.ts', '.web.js', '.tsx', '.ts', '.js', '.jsx', '.json'], alias: [{ find: /^react-native$/, replacement: 'react-native-web' }, { find: /^react-native-svg$/, replacement: path.join(root, 'node_modules/react-native-svg/lib/module/elements.web.js') }, { find: /^.*\/NativeSvgSoundModule(?:\.js)?$/, replacement: path.join(root, 'tests/fixtures/svg-sound-web.ts') }, { find: /^@react-native\/assets-registry\/registry$/, replacement: path.join(root, 'node_modules/react-native-web/dist/modules/AssetRegistry/index.js') }] },
   define: { 'process.env.NODE_ENV': JSON.stringify('development'), __DEV__: 'true', global: 'globalThis' },
   build: { write: false, minify: false, lib: { entry: path.join(root, 'tests/fixtures/commerce-ui-entry.tsx'), name: 'CommerceUiFixture', formats: ['iife'] } },
 });
@@ -58,7 +58,10 @@ async function chooseProduct(page) {
 }
 async function state(page) { return page.evaluate(() => window.commerceFixture.state()); }
 async function hasText(page, text) { await page.getByText(text, { exact: true }).first().waitFor(); }
-async function check(name, work) { await work(); count++; console.log(`PASS ${name}`); }
+async function check(name, work) {
+  try { await work(); count++; console.log(`PASS ${name}`); }
+  catch (cause) { const message = cause instanceof Error ? cause.message : String(cause); console.error(`::error title=Commerce UI failure::${(`${name}: ${message}`).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')}`); throw cause; }
+}
 async function fillContact(page, name = '  テスト会員  ', phone = '０９０－１２３４－５６７８') {
   await page.getByLabel('お名前（必須）', { exact: true }).fill(name);
   await page.getByLabel('電話番号（必須）', { exact: true }).fill(phone);
@@ -548,6 +551,140 @@ try {
     await page.waitForFunction(completed => window.commerceFixture.state().reservationReadsCompleted > completed, snapshot.reservationReadsCompleted);
     assert.equal(await page.getByLabel('メッセージ', { exact: true }).count(), 0);
     assert.equal((await state(page)).requestedReservationHandled, 1); await page.close();
+  });
+  await check('today uses server Japan time, lists both active states chronologically, and exposes compact details at 320px', async () => {
+    const page = await pageFor('?view=staff&lifecycle&staffSection=requests&staffFilter=today', 320);
+    await page.getByRole('heading', { name: '今日のお渡し一覧', exact: true }).waitFor();
+    await page.getByTestId('staff-reservation-order-b').waitFor();
+    assert.deepEqual(await page.locator('[data-testid^="staff-reservation-"]').evaluateAll(elements => elements.map(element => element.dataset.testid)), ['staff-reservation-order-b', 'staff-reservation-order-a']);
+    await page.getByRole('button', { name: '今日のお渡し 2件', exact: true }).waitFor();
+    await page.getByRole('button', { name: '受取時刻超過 1件', exact: true }).waitFor();
+    const row = page.getByTestId('staff-reservation-order-b');
+    assert.equal(await row.getByText('電話番号：08033334444', { exact: true }).count(), 0);
+    await row.getByRole('button', { name: '予約の詳細を開く', exact: true }).click();
+    await row.getByText('電話番号：08033334444', { exact: true }).waitFor();
+    await row.getByRole('button', { name: '予約の詳細をたたむ', exact: true }).click();
+    assert.equal(await row.getByText('電話番号：08033334444', { exact: true }).count(), 0);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    for (const button of await page.getByRole('button').all()) {
+      if (['switch-account', 'signout'].includes(await button.getAttribute('data-testid'))) continue;
+      const box = await button.boundingBox(); if (!box) continue;
+      assert(box.height >= 48 && box.x >= 0 && box.x + box.width <= 320, `staff control ${await button.getAttribute('aria-label')} must fit and remain touchable: ${JSON.stringify(box)}`);
+    }
+    assert.equal((await state(page)).calls.filter(call => call.name === 'staffPage')[0].input.filter, 'today');
+    await page.screenshot({ path: path.join(captures, 'staff-today-320.png'), fullPage: true }); await page.close();
+  });
+  await check('staff can stop cancellation in one tap while resuming requires a review and can be abandoned', async () => {
+    const page = await pageFor('?view=staff&lifecycle&staffSection=requests');
+    const row = page.getByTestId('staff-reservation-order-b');
+    await row.getByRole('button', { name: '自動キャンセルを停止', exact: true }).click();
+    await hasText(page, '自動キャンセル停止中です。お客様との連絡後、お渡し状況を確認してください。');
+    await page.getByRole('button', { name: '停止中 1件', exact: true }).waitFor();
+    const pauses = (await state(page)).calls.filter(call => call.name === 'pause');
+    assert.deepEqual(pauses.map(call => call.input), [{ id: 'order-b', expectedVersion: 1, paused: true }]);
+    await row.getByRole('button', { name: '自動キャンセル再開の確認へ', exact: true }).click();
+    await row.getByRole('heading', { name: '自動キャンセルを再開しますか？', exact: true }).waitFor();
+    assert.equal((await state(page)).calls.filter(call => call.name === 'pause').length, 1);
+    await row.getByRole('button', { name: '停止を続ける', exact: true }).click();
+    assert.equal((await state(page)).calls.filter(call => call.name === 'pause').length, 1);
+    assert.equal(await row.getByRole('heading', { name: '自動キャンセルを再開しますか？', exact: true }).count(), 0);
+    await page.screenshot({ path: path.join(captures, 'staff-cancellation-held-390.png'), fullPage: true }); await page.close();
+  });
+  await check('resuming a held reservation past its deadline explicitly confirms immediate cancellation', async () => {
+    const page = await pageFor('?view=staff&lifecycle&staffSection=requests');
+    const row = page.getByTestId('staff-reservation-order-b');
+    await row.getByRole('button', { name: '自動キャンセルを停止', exact: true }).click();
+    await row.getByRole('button', { name: '自動キャンセル再開の確認へ', exact: true }).waitFor();
+    await page.evaluate(() => window.commerceFixture.setNow(window.commerceFixture.state().now + 11 * 60_000));
+    await page.getByRole('button', { name: '取り置き管理を更新', exact: true }).click();
+    await row.getByRole('button', { name: '自動キャンセル再開の確認へ', exact: true }).click();
+    await row.getByText('受取時刻から30分を過ぎているため、再開すると、この取り置きはすぐに自動キャンセルされます。お客様との連絡内容を確認してください。', { exact: true }).waitFor();
+    assert.equal((await state(page)).rows.find(value => value.id === 'order-b').status, 'approved');
+    await row.getByRole('button', { name: '再開して自動キャンセルする', exact: true }).click();
+    await hasText(page, '受取時刻から30分を過ぎたため、この取り置きは自動キャンセルされています。');
+    assert.deepEqual((await state(page)).calls.filter(call => call.name === 'pause').at(-1).input,
+      { id: 'order-b', expectedVersion: 2, paused: false, confirmImmediateCancel: true });
+    assert.equal((await state(page)).rows.find(value => value.id === 'order-b').status, 'cancelled'); await page.close();
+  });
+  await check('a server deadline crossed after review refreshes the page without silently confirming immediate cancellation', async () => {
+    const page = await pageFor('?view=staff&lifecycle&staffSection=requests');
+    const row = page.getByTestId('staff-reservation-order-b');
+    await row.getByRole('button', { name: '自動キャンセルを停止', exact: true }).click();
+    await row.getByRole('button', { name: '自動キャンセル再開の確認へ', exact: true }).click();
+    await row.getByRole('button', { name: '自動キャンセルを再開する', exact: true }).waitFor();
+    await page.evaluate(() => window.commerceFixture.setNow(window.commerceFixture.state().now + 11 * 60_000));
+    await row.getByRole('button', { name: '自動キャンセルを再開する', exact: true }).click();
+    await page.waitForFunction(() => window.commerceFixture.state().calls.filter(call => call.name === 'pause').length === 2);
+    await row.getByRole('button', { name: '自動キャンセル再開の確認へ', exact: true }).waitFor();
+    assert.equal((await state(page)).rows.find(value => value.id === 'order-b').lifecycle.autoCancelPaused, true);
+    assert.equal((await state(page)).calls.filter(call => call.name === 'pause').at(-1).input.confirmImmediateCancel, undefined);
+    await row.getByRole('button', { name: '自動キャンセル再開の確認へ', exact: true }).click();
+    await row.getByRole('button', { name: '再開して自動キャンセルする', exact: true }).waitFor(); await page.close();
+  });
+  await check('past-deadline unheld reservations cannot be stopped or handed over from stale controls', async () => {
+    const page = await pageFor('?view=staff&lifecycle&staffSection=requests');
+    await page.evaluate(() => window.commerceFixture.setNow(window.commerceFixture.state().now + 11 * 60_000));
+    await page.getByRole('button', { name: '取り置き管理を更新', exact: true }).click();
+    const row = page.getByTestId('staff-reservation-order-b');
+    await row.getByText('受取時刻から30分を過ぎています。最新状態に更新してください。', { exact: true }).waitFor();
+    assert.equal(await row.getByRole('button', { name: '自動キャンセルを停止', exact: true }).isDisabled(), true);
+    assert.equal(await row.getByRole('button', { name: 'お渡し完了にする', exact: true }).isDisabled(), true);
+    await row.getByRole('button', { name: '自動キャンセルを停止', exact: true }).evaluate(element => element.click());
+    assert.equal((await state(page)).calls.filter(call => call.name === 'pause').length, 0); await page.close();
+  });
+  await check('pagination retains exact server totals, loads additional active reservations, and preserves loaded pages on refresh', async () => {
+    const page = await pageFor('?view=staff&lifecycle&staffSection=requests&pageSize=1');
+    await page.getByTestId('staff-reservation-order-a').waitFor();
+    await page.getByRole('button', { name: '確定済み 1件', exact: true }).waitFor();
+    assert.equal(await page.getByTestId('staff-reservation-order-b').count(), 0);
+    await page.getByRole('button', { name: '取り置きをさらに表示', exact: true }).click();
+    await page.getByTestId('staff-reservation-order-b').waitFor();
+    assert.equal(await page.getByRole('button', { name: '取り置きをさらに表示', exact: true }).count(), 0);
+    await page.getByRole('button', { name: '取り置き管理を更新', exact: true }).click();
+    await page.getByTestId('staff-reservation-order-b').waitFor();
+    assert.equal(await page.locator('[data-testid^="staff-reservation-"]').count(), 2);
+    assert((await state(page)).calls.some(call => call.name === 'staffPage' && call.input.cursor === '1'));
+    await page.evaluate(() => window.commerceFixture.revokeStaff());
+    await page.getByRole('button', { name: '取り置き管理を更新', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="permission-lost"]')?.textContent === '1');
+    assert.equal(await page.locator('[data-testid^="staff-reservation-"]').count(), 0); await page.close();
+  });
+  await check('a notification target beyond the first page uses authenticated detail before opening its own chat', async () => {
+    const page = await pageFor('?view=staff&lifecycle&staffSection=products&pageSize=1');
+    await page.evaluate(() => window.commerceFixture.requestChat('order-b'));
+    await hasText(page, 'order-bのお客様だけの連絡');
+    const calls = (await state(page)).calls;
+    const detailAt = calls.findIndex(call => call.name === 'staffDetail' && call.input.id === 'order-b');
+    const chatAt = calls.findIndex(call => call.name === 'chatRead' && call.input.id === 'order-b');
+    assert(detailAt >= 0 && chatAt > detailAt);
+    assert.equal((await state(page)).requestedChatHandled, 1); await page.close();
+  });
+  await check('a fresh cancelled replay never claims that automatic cancellation was stopped', async () => {
+    const page = await pageFor('?view=staff&lifecycle&staffSection=requests');
+    await page.evaluate(() => window.commerceFixture.pauseReturnsCancelled());
+    await page.getByTestId('staff-reservation-order-b').getByRole('button', { name: '自動キャンセルを停止', exact: true }).click();
+    await hasText(page, '受取時刻から30分を過ぎたため、この取り置きは自動キャンセルされています。');
+    assert.equal(await page.getByText('自動キャンセル停止中です。お客様との連絡後、お渡し状況を確認してください。', { exact: true }).count(), 0); await page.close();
+  });
+  await check('dashboard counts discard a late response after UID changes and clear after staff permission loss', async () => {
+    const page = await browser.newPage({ viewport: { width: 320, height: 1000 } });
+    await page.goto(base + '/?view=dashboard&lifecycle');
+    await hasText(page, '確認待ち 1件');
+    await page.evaluate(() => { window.commerceFixture.delayDashboard(); window.commerceFixture.refreshDashboard(); });
+    await page.waitForFunction(() => window.commerceFixture.state().pendingDashboard);
+    await page.evaluate(() => { window.commerceFixture.approve('order-a'); window.commerceFixture.refreshDashboard(); window.commerceFixture.resolveDashboard(); });
+    await hasText(page, '確認待ち 0件');
+    assert.equal((await state(page)).calls.filter(call => call.name === 'dashboard').length, 3);
+    await page.evaluate(() => { window.commerceFixture.delayDashboard(); window.commerceFixture.refreshDashboard(); });
+    await page.waitForFunction(() => window.commerceFixture.state().pendingDashboard);
+    await page.evaluate(() => window.commerceFixture.patchReservation('order-a', { status: 'requested', version: 3 }));
+    await page.getByTestId('switch-account').click(); await hasText(page, '確認待ち 1件');
+    await page.evaluate(() => window.commerceFixture.resolveDashboard());
+    await page.waitForFunction(() => !window.commerceFixture.state().pendingDashboard);
+    assert.equal(await page.getByTestId('dashboard-pending').textContent(), '1');
+    await page.evaluate(() => { window.commerceFixture.revokeStaff(); window.commerceFixture.refreshDashboard(); });
+    await page.waitForFunction(() => document.querySelector('[data-testid="permission-lost"]')?.textContent === '1');
+    assert.equal(await page.getByTestId('dashboard-pending').textContent(), '—'); await page.close();
   });
   console.log(JSON.stringify({ scenarios: count, result: 'passed', scope: 'isolated components with fake transport; no online payment or live notifications' }));
 } finally {

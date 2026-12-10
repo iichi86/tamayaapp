@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { StoreInfo } from '../../shared/contracts.js';
-import type { PickupChatMessage, PickupReservation, RequestPickupReservation } from '../../shared/commerce.js';
+import { PICKUP_POLICY_VERSION, type PickupChatMessage, type PickupReservation, type RequestPickupReservation } from '../../shared/commerce.js';
 import { createProductionApp } from '../src/production/app.js';
 import type { CommerceRuntimeOptions } from '../src/production/commerceRoutes.js';
 import type { ProductionDatabasePort, ProductionIdentity, ProductionVerifier } from '../src/production/types.js';
@@ -38,7 +38,7 @@ const staffChatPath = base + '/staff/reservations/' + reservationId + '/messages
 const apps: FastifyInstance[] = [];
 afterEach(async () => { await Promise.all(apps.splice(0).map(app => app.close())); });
 
-async function setup(input: { runtime?: boolean; ready?: boolean; chatReady?: boolean; staff?: boolean; commerce?: Partial<CommerceRuntimeOptions> } = {}) {
+async function setup(input: { runtime?: boolean; ready?: boolean; chatReady?: boolean; staff?: boolean; lifecycleReady?: boolean; commerce?: Partial<CommerceRuntimeOptions> } = {}) {
   const db: ProductionDatabasePort = {
     getStore: vi.fn(async () => ({ id: 'tamaya', name: 'むさしの玉屋' } as StoreInfo)),
     amountlessStampReady: vi.fn(async () => true), getMe: vi.fn(async () => ({ member: null, staff: null })),
@@ -52,6 +52,11 @@ async function setup(input: { runtime?: boolean; ready?: boolean; chatReady?: bo
   type Repository = CommerceRuntimeOptions['db'];
   const commerceDb = {
     schemaReady: vi.fn<Repository['schemaReady']>(async () => input.ready !== false),
+    lifecycleSchemaReady: vi.fn(async () => input.lifecycleReady === true),
+    getStaffDashboard: vi.fn(async () => ({ now: instant, japanDate: '2026-12-07', counts: { all: 1, requested: 1, approved: 0, today: 1, overdue: 0, held: 0, history: 0 } })),
+    listStaffReservationsPage: vi.fn(async () => ({ reservations: [reservation], nextCursor: null, total: 1, now: instant })),
+    getStaffReservation: vi.fn(async () => reservation),
+    setReservationAutoCancelPaused: vi.fn(async (_store, _id, value) => ({ ...reservation, version: 2, lifecycle: { policyVersion: PICKUP_POLICY_VERSION, autoCancelAt: '2026-12-07T06:30:00.000Z', autoCancelPaused: value.paused, autoCancelPausedAt: value.paused ? instant : null, autoCancelledAt: null } })),
     chatSchemaReady: vi.fn<Repository['chatSchemaReady']>(async () => input.chatReady !== false),
     listOffers: vi.fn<Repository['listOffers']>(async () => [{ ...offerBody, id: offerId, version: 1, updatedAt: instant }]),
     saveOffer: vi.fn<Repository['saveOffer']>(async () => ({ ...offerBody, id: offerId, version: 1, updatedAt: instant })),
@@ -96,7 +101,7 @@ describe('in-store pickup HTTP readiness', () => {
   it('accepts pickup without any payment gateway or push configuration', async () => {
     const { app, commerceDb } = await setup({ commerce: { pushEnabled: false } });
     const capabilities = (await app.inject({ url: base + '/capabilities' })).json();
-    expect(capabilities).toEqual({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: false, pushTestEnabled: false, chatEnabled: true, unavailableReason: null });
+    expect(capabilities).toEqual({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: false, pushTestEnabled: false, chatEnabled: true, pickupLifecycleReady: false, pickupLifecycleVersion: 1, pickupPolicyVersion: PICKUP_POLICY_VERSION, unavailableReason: null });
     expect(capabilities).not.toHaveProperty('paymentsReady');
     expect(capabilities).not.toHaveProperty('paymentMethods');
     const response = await app.inject({ method: 'POST', url: memberPath, headers, payload: requestBody });
@@ -555,5 +560,79 @@ describe('per-reservation conversation HTTP contract', () => {
     expect(commerceDb.listReservationMessages).not.toHaveBeenCalled();
     expect(commerceDb.sendReservationMessage).not.toHaveBeenCalled();
     expect(verifier.verify).not.toHaveBeenCalled();
+  });
+});
+
+describe('pickup lifecycle and complete staff management HTTP contract', () => {
+  const pagePath = base + '/staff/reservations/page';
+  const dashboardPath = base + '/staff/dashboard';
+  const detailPath = base + '/staff/reservations/' + reservationId;
+  const pausePath = detailPath + '/auto-cancel';
+  it('advertises optional lifecycle capability without closing legacy pickup before SQL008', async () => {
+    const { app, commerceDb } = await setup();
+    expect((await app.inject({ url: base + '/capabilities' })).json()).toMatchObject({ pickupLifecycleReady: false, pickupLifecycleVersion: 1, pickupPolicyVersion: PICKUP_POLICY_VERSION });
+    expect((await app.inject({ method: 'POST', url: memberPath, headers, payload: requestBody })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: memberPath, headers, payload: { ...requestBody, acceptedPickupPolicyVersion: PICKUP_POLICY_VERSION } })).statusCode).toBe(503);
+    expect(commerceDb.requestReservation).toHaveBeenCalledOnce();
+  });
+  it('sends the explicit accepted policy only for a ready server and rejects a stale policy', async () => {
+    const { app, commerceDb } = await setup({ lifecycleReady: true });
+    const payload = { ...requestBody, acceptedPickupPolicyVersion: PICKUP_POLICY_VERSION };
+    expect((await app.inject({ method: 'POST', url: memberPath, headers, payload })).statusCode).toBe(200);
+    expect(commerceDb.requestReservation).toHaveBeenCalledWith('tamaya', payload, expect.objectContaining({ actor }));
+    expect((await app.inject({ method: 'POST', url: memberPath, headers, payload: { ...payload, acceptedPickupPolicyVersion: 'old' } })).statusCode).toBe(409);
+  });
+  it('keeps dashboard, pages, notification target detail and pause operations private to staff', async () => {
+    const { app, commerceDb } = await setup({ lifecycleReady: true });
+    for (const url of [dashboardPath, pagePath + '?filter=today', detailPath]) {
+      expect((await app.inject({ url })).statusCode).toBe(401);
+      expect((await app.inject({ url, headers })).statusCode).toBe(403);
+    }
+    expect((await app.inject({ method: 'POST', url: pausePath, headers, payload: { expectedVersion: 1, paused: true } })).statusCode).toBe(403);
+    expect(commerceDb.getStaffDashboard).not.toHaveBeenCalled(); expect(commerceDb.setReservationAutoCancelPaused).not.toHaveBeenCalled();
+  });
+  it('accepts a paginated staff filter, forwards only bounded cursor fields, and resolves one owned target', async () => {
+    const { app, commerceDb } = await setup({ staff: true, lifecycleReady: true });
+    expect((await app.inject({ url: dashboardPath, headers })).json()).toMatchObject({ counts: { requested: 1, today: 1 } });
+    expect((await app.inject({ url: pagePath + '?filter=today&cursor=fixture-cursor', headers })).statusCode).toBe(200);
+    expect(commerceDb.listStaffReservationsPage).toHaveBeenCalledWith('tamaya', actor, { filter: 'today', cursor: 'fixture-cursor' });
+    expect((await app.inject({ url: detailPath, headers })).statusCode).toBe(200);
+    expect(commerceDb.getStaffReservation).toHaveBeenCalledWith('tamaya', reservationId, actor);
+    for (const query of ['?filter=foreign', '?filter=all&uid=other', '?filter=all&cursor=' + 'x'.repeat(513), '?cursor=missing-filter']) {
+      expect((await app.inject({ url: pagePath + query, headers })).statusCode).toBe(400);
+    }
+  });
+  it('requires the literal pause boolean, expected version, authenticated operation and matching store', async () => {
+    const { app, commerceDb, onQueued } = await setup({ staff: true, lifecycleReady: true });
+    expect((await app.inject({ method: 'POST', url: pausePath, headers, payload: { expectedVersion: 1, paused: true } })).statusCode).toBe(200);
+    expect(commerceDb.setReservationAutoCancelPaused).toHaveBeenCalledWith('tamaya', reservationId, { expectedVersion: 1, paused: true }, expect.objectContaining({ actor }));
+    expect(onQueued).toHaveBeenCalledOnce();
+    for (const payload of [{ expectedVersion: 1, paused: 'true' }, { expectedVersion: 1 }, { paused: true }, { expectedVersion: 1, paused: true, uid: 'other' }, { expectedVersion: 1, paused: true, autoCancelAt: instant }, { expectedVersion: 1, paused: false, confirmImmediateCancel: 'true' }]) {
+      expect((await app.inject({ method: 'POST', url: pausePath, headers, payload })).statusCode).toBe(400);
+    }
+    expect((await app.inject({ method: 'POST', url: pausePath, headers: { authorization: headers.authorization }, payload: { expectedVersion: 1, paused: false } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: pausePath.replace('/tamaya/', '/other/'), headers, payload: { expectedVersion: 1, paused: true } })).statusCode).toBe(404);
+    expect(commerceDb.setReservationAutoCancelPaused).toHaveBeenCalledOnce();
+  });
+  it('forwards immediate cancellation consent only as a literal optional boolean', async () => {
+    const { app, commerceDb } = await setup({ staff: true, lifecycleReady: true });
+    const payload = { expectedVersion: 2, paused: false, confirmImmediateCancel: true };
+    expect((await app.inject({ method: 'POST', url: pausePath, headers, payload })).statusCode).toBe(200);
+    expect(commerceDb.setReservationAutoCancelPaused).toHaveBeenCalledWith('tamaya', reservationId, payload, expect.objectContaining({ actor }));
+  });
+  it('keeps old membership, chat and pickup available while new lifecycle APIs return preparation status', async () => {
+    const { app, commerceDb } = await setup({ staff: true });
+    for (const url of [dashboardPath, pagePath + '?filter=all']) expect((await app.inject({ url, headers })).statusCode).toBe(503);
+    expect((await app.inject({ method: 'POST', url: pausePath, headers, payload: { expectedVersion: 1, paused: true } })).statusCode).toBe(503);
+    expect((await app.inject({ url: memberPath, headers })).statusCode).toBe(200);
+    expect((await app.inject({ url: staffChatPath, headers })).statusCode).toBe(200);
+    expect(commerceDb.setReservationAutoCancelPaused).not.toHaveBeenCalled();
+  });
+  it('does not turn a repository missing/foreign target into a detail or pause success', async () => {
+    const { app, commerceDb } = await setup({ staff: true, lifecycleReady: true });
+    commerceDb.getStaffReservation.mockRejectedValue(new DomainError('RESERVATION_NOT_FOUND', 404, '取り置きが見つかりません。'));
+    commerceDb.setReservationAutoCancelPaused.mockRejectedValue(new DomainError('RESERVATION_NOT_FOUND', 404, '取り置きが見つかりません。'));
+    expect((await app.inject({ url: detailPath, headers })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: pausePath, headers, payload: { expectedVersion: 1, paused: true } })).statusCode).toBe(404);
   });
 });

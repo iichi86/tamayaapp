@@ -18,6 +18,63 @@ function setup(fetchImpl: typeof fetch) {
 }
 
 describe('commerce uses the existing authenticated, idempotent transport', () => {
+  it('keeps dashboard and page reads private and encodes cursor without accepting new query fields', async () => {
+    const fetcher = vi.fn(async () => json({})) as unknown as typeof fetch;
+    const s = setup(fetcher), api = s.api.commerce!;
+    await api.getStaffDashboard!();
+    await api.getStaffReservationsPage!({ filter: 'today', cursor: 'cursor&storeId=foreign/private' });
+    await api.getStaffReservation!('reservation/private');
+    const calls = vi.mocked(fetcher).mock.calls;
+    expect(new URL(String(calls[0][0])).pathname).toBe('/v1/stores/tamaya/commerce/staff/dashboard');
+    const pageUrl = new URL(String(calls[1][0]));
+    expect(pageUrl.pathname).toBe('/v1/stores/tamaya/commerce/staff/reservations/page');
+    expect([...pageUrl.searchParams.entries()]).toEqual([['filter', 'today'], ['cursor', 'cursor&storeId=foreign/private']]);
+    expect(new URL(String(calls[2][0])).pathname).toBe('/v1/stores/tamaya/commerce/staff/reservations/reservation%2Fprivate');
+    for (const [, input] of calls) {
+      expect(input?.headers).toHaveProperty('Authorization', 'Bearer fixture-token');
+      expect(input?.method).toBe('GET'); expect(input?.body).toBeUndefined();
+    }
+  });
+  it('sends pickup policy acknowledgement and protects pause/resume as a staff mutation', async () => {
+    const fetcher = vi.fn(async () => json({})) as unknown as typeof fetch;
+    const s = setup(fetcher), api = s.api.commerce!;
+    const input = { offerId: 'offer-a', expectedOfferVersion: 3, quantity: 1,
+      desiredPickupAt: '2026-12-12T03:00:00Z', note: '', customerName: '架空 太郎', customerPhone: '09000000000',
+      acceptedPickupPolicyVersion: '2026-12-10-1' };
+    await api.requestReservation(input);
+    await api.setReservationAutoCancelPaused!('reservation/a', { expectedVersion: 2, paused: true });
+    await api.setReservationAutoCancelPaused!('reservation/a', { expectedVersion: 3, paused: false, confirmImmediateCancel: true });
+    const calls = vi.mocked(fetcher).mock.calls;
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual(input);
+    expect(String(calls[1][0])).toMatch(/\/staff\/reservations\/reservation%2Fa\/auto-cancel$/);
+    expect(JSON.parse(String(calls[1][1]?.body))).toEqual({ expectedVersion: 2, paused: true });
+    expect(JSON.parse(String(calls[2][1]?.body))).toEqual({ expectedVersion: 3, paused: false, confirmImmediateCancel: true });
+    for (const [, options] of calls) {
+      expect(options?.headers).toHaveProperty('Idempotency-Key');
+      expect(options?.headers).toHaveProperty('Authorization', 'Bearer fixture-token');
+      expect(options?.method).toBe('POST');
+    }
+    expect(String(calls[1][1]?.body)).not.toContain('autoCancelAt');
+  });
+  it('retains an uncertain pause operation across restart and rejects private dashboard results after account switch', async () => {
+    let lost = true; const keys: unknown[] = [];
+    const fetcher = vi.fn(async (_url, input) => {
+      keys.push((input?.headers as Record<string, string>)['Idempotency-Key']);
+      if (lost) { lost = false; throw new Error('response lost'); }
+      return json({ id: 'reservation-a', lifecycle: { autoCancelPaused: true } });
+    }) as unknown as typeof fetch;
+    const s = setup(fetcher), input = { expectedVersion: 2, paused: true };
+    await expect(s.api.commerce!.setReservationAutoCancelPaused!('reservation-a', input)).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    await createProductionApi(s.options).commerce!.setReservationAutoCancelPaused!('reservation-a', input);
+    expect(keys).toEqual(['commerce-op-1', 'commerce-op-1']);
+    let complete!: (response: Response) => void;
+    const later = vi.fn(() => new Promise<Response>(resolve => { complete = resolve; })) as unknown as typeof fetch;
+    const changed = setup(later), pending = changed.api.commerce!.getStaffDashboard!();
+    await vi.waitFor(() => expect(later).toHaveBeenCalledOnce());
+    changed.changeUser(); complete(json({ counts: { requested: 42 } }));
+    await expect(pending).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
+  });
+
   it('treats only a missing capabilities route on a previous server as not ready', async () => {
     const fetcher = vi.fn(async () => json({ error: { code: 'NOT_FOUND', message: '旧サーバー' } }, 404)) as unknown as typeof fetch;
     const api = setup(fetcher).api.commerce!;

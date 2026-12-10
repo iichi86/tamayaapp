@@ -47,6 +47,9 @@ async function main(): Promise<void> {
           if (result.failed) app!.log.warn({ event: 'account_deletion_retry', count: result.failed }, '未完了の退会処理を次回再試行します。');
         } catch { app!.log.warn({ event: 'account_deletion_worker_failed' }, '退会処理の再試行を次回実行します。'); }
         try {
+          if (await commerceDb.processPickupLifecycle()) pushWorker?.wake();
+        } catch { app!.log.warn({ event: 'pickup_lifecycle_failed' }, '取り置きの時刻確認を次回再試行します。'); }
+        try {
           if (await commerceDb.expirePendingReservations()) pushWorker?.wake();
         } catch { app!.log.warn({ event: 'reservation_expiry_failed' }, '取り置きの期限確認を次回再試行します。'); }
         if (Date.now() >= nextRetentionRun) {

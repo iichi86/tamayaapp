@@ -1,9 +1,9 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type {
   CommerceCapabilities, DecidePickupReservation, RegisterPushDevice,
-  RequestPickupReservation, SavePickupOffer, TimeSaleInput, PushTestCategory,
+  RequestPickupReservation, SavePickupOffer, TimeSaleInput, PushTestCategory, StaffReservationPageInput, SetReservationAutoCancelPaused,
 } from '../../../shared/commerce.js';
-import { commerceRoutes } from '../../../shared/commerce.js';
+import { commerceRoutes, PICKUP_POLICY_VERSION, PICKUP_LIFECYCLE_VERSION } from '../../../shared/commerce.js';
 import { DomainError } from '../types.js';
 import type { PostgresCommerceDatabase } from './commerceDatabase.js';
 import type { ProductionIdentity, ProductionMutation } from './types.js';
@@ -11,7 +11,8 @@ import type { ProductionIdentity, ProductionMutation } from './types.js';
 type Repository = Pick<PostgresCommerceDatabase,
   'schemaReady' | 'listOffers' | 'saveOffer' | 'requestReservation' | 'listReservations'
   | 'decideReservation' | 'collectReservation' | 'registerPushDevice' | 'unregisterPushDevice' | 'announceTimeSale'
-  | 'chatSchemaReady' | 'listReservationMessages' | 'sendReservationMessage' | 'queuePushTest' | 'getPushTest'>;
+  | 'chatSchemaReady' | 'listReservationMessages' | 'sendReservationMessage' | 'queuePushTest' | 'getPushTest'>
+  & Partial<Pick<PostgresCommerceDatabase, 'lifecycleSchemaReady' | 'getStaffDashboard' | 'listStaffReservationsPage' | 'getStaffReservation' | 'setReservationAutoCancelPaused'>>;
 export interface CommerceRuntimeOptions {
   db: Repository;
   reservationsEnabled?: boolean;
@@ -48,6 +49,8 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
       pushEnabled: schemaReady && runtime?.pushEnabled === true,
       pushTestEnabled: schemaReady && runtime?.pushEnabled === true,
       chatEnabled: schemaReady && Boolean(await runtime?.db.chatSchemaReady()),
+      pickupLifecycleReady: schemaReady && Boolean(await runtime?.db.lifecycleSchemaReady?.()),
+      pickupLifecycleVersion: PICKUP_LIFECYCLE_VERSION, pickupPolicyVersion: PICKUP_POLICY_VERSION,
       unavailableReason: reservationsEnabled ? null : 'お取り置きは現在準備中です。',
     };
   }
@@ -64,6 +67,13 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
     const db = await database(request);
     if (!await db.chatSchemaReady()) throw new DomainError('CHAT_NOT_READY', 503, '取り置きのメッセージは現在準備中です。');
     return db;
+  }
+  async function lifecycleDatabase(request: FastifyRequest) {
+    const db = await database(request);
+    if (!db.lifecycleSchemaReady || !await db.lifecycleSchemaReady() || !db.getStaffDashboard || !db.listStaffReservationsPage || !db.setReservationAutoCancelPaused) {
+      throw new DomainError('PICKUP_LIFECYCLE_NOT_READY', 503, '取り置きの時間管理は準備中です。');
+    }
+    return db as Repository & Required<Pick<Repository, 'getStaffDashboard' | 'listStaffReservationsPage' | 'setReservationAutoCancelPaused'>>;
   }
   function wakePush() {
     try {
@@ -83,9 +93,15 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
     schema: { params: params(), body: object({
       offerId: identifier, expectedOfferVersion: integer, quantity: { type: 'integer', minimum: 1, maximum: 99 },
       desiredPickupAt: str(40, 20), note: str(500), customerName: str(80, 1), customerPhone: str(64, 1),
-    }) },
+      acceptedPickupPolicyVersion: str(128, 1),
+    }, ['offerId','expectedOfferVersion','quantity','desiredPickupAt','note','customerName','customerPhone']) },
   }, async request => {
     const db = await orders(request), actor = await options.identity(request);
+    const input = request.body as RequestPickupReservation;
+    if (input.acceptedPickupPolicyVersion !== undefined) {
+      if (input.acceptedPickupPolicyVersion !== PICKUP_POLICY_VERSION) throw new DomainError('PICKUP_POLICY_REQUIRED', 409, '最新の取り置きルールを確認して同意してください。');
+      await lifecycleDatabase(request);
+    }
     const result = await db.requestReservation(options.storeId, request.body as RequestPickupReservation, options.mutation(request, actor));
     wakePush(); return result;
   });
@@ -106,6 +122,28 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
   app.get(base + commerceRoutes.staffReservations, { schema: { params: params() } }, async request => {
     const db = await database(request);
     return db.listReservations(options.storeId, await options.staff(request), true);
+  });
+  app.get(base + commerceRoutes.staffDashboard, { schema: { params: params() } }, async request => {
+    const actor = await options.staff(request), db = await lifecycleDatabase(request);
+    return db.getStaffDashboard(options.storeId, actor);
+  });
+  app.get(base + commerceRoutes.staffReservations + '/page', {
+    schema: { params: params(), querystring: object({ filter: { type: 'string', enum: ['all','requested','approved','today','overdue','held','history'] }, cursor: str(512,1) }, ['filter']) },
+  }, async request => {
+    const actor = await options.staff(request), db = await lifecycleDatabase(request);
+    return db.listStaffReservationsPage(options.storeId, actor, request.query as StaffReservationPageInput);
+  });
+  app.get(base + commerceRoutes.staffReservations + '/:id', { schema: { params: params({ id: identifier }) } }, async request => {
+    const actor = await options.staff(request), db = await database(request);
+    if (!db.getStaffReservation) throw new DomainError('PICKUP_LIFECYCLE_NOT_READY', 503, '取り置きの時間管理は準備中です。');
+    return db.getStaffReservation(options.storeId, pathParams(request).id, actor);
+  });
+  app.post(base + commerceRoutes.staffReservations + '/:id/auto-cancel', {
+    schema: { params: params({ id: identifier }), body: object({ expectedVersion: integer, paused: { type: 'boolean' }, confirmImmediateCancel: { type: 'boolean' } }, ['expectedVersion','paused']) },
+  }, async request => {
+    const actor = await options.staff(request), db = await lifecycleDatabase(request);
+    const result = await db.setReservationAutoCancelPaused(options.storeId, pathParams(request).id, request.body as SetReservationAutoCancelPaused, options.mutation(request, actor));
+    wakePush(); return result;
   });
   app.post(base + commerceRoutes.staffReservations + '/:id/decision', {
     schema: { params: params({ id: identifier }), body: object({ decision: { type: 'string', enum: ['approve', 'reject'] }, expectedVersion: integer }) },

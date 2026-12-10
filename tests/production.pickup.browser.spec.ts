@@ -90,6 +90,8 @@ async function pickupFields(page: Page, customerName: string, phone: string, qua
 async function submit(page: Page): Promise<PickupReservation> {
   const response = page.waitForResponse(response => response.url() === apiBase + '/commerce/me/reservations'
     && response.request().method() === 'POST');
+  const policyConsent = page.getByRole('checkbox', { name: '受取時刻30分後の自動キャンセルについて確認し、同意する', exact: true });
+  if (await policyConsent.count() && await policyConsent.getAttribute('aria-checked') !== 'true') await policyConsent.click();
   await page.getByRole('button', { name: 'この内容で取り置きを依頼', exact: true }).click();
   const result = await response;
   expect(result.status()).toBe(200);
@@ -206,6 +208,8 @@ test('required contact validation prevents submission and a rejected request nev
   try {
     await customerPickup(customer.page, secondOffer);
     const submitButton = customer.page.getByRole('button', { name: 'この内容で取り置きを依頼', exact: true });
+    const policyConsent = customer.page.getByRole('checkbox', { name: '受取時刻30分後の自動キャンセルについて確認し、同意する', exact: true });
+    if (await policyConsent.count()) { await expect(submitButton).toBeDisabled(); await policyConsent.click(); }
     await submitButton.click();
     await expect(customer.page.getByText('お名前を入力してください。', { exact: true })).toBeVisible();
     await customer.page.getByRole('textbox', { name: 'お名前（必須）', exact: true }).fill('試験専用 受取花子');
