@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { styles, theme } from '../ui';
 
@@ -7,17 +7,35 @@ export function PasswordField({ label, value, onChange, editable = true, maxLeng
   label: string; value: string; onChange(value: string): void; editable?: boolean; maxLength?: number;
 }) {
   const [visible, setVisible] = useState(false);
-  useEffect(() => { if (!value || !editable) setVisible(false); }, [value, editable]);
+  const input = useRef<React.ComponentRef<typeof TextInput> | null>(null);
+  const restoreClearedFocus = useRef(false);
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', state => { if (state !== 'active') setVisible(false); });
-    const hide = () => setVisible(false);
+    if (!editable) { restoreClearedFocus.current = false; setVisible(false); }
+    else if (!value) setVisible(false);
+  }, [value, editable]);
+  // Replacing the web input avoids Chromium crashes when an edited empty text
+  // field changes to password. Restore focus only for that user's clear action.
+  useLayoutEffect(() => {
+    const restore = restoreClearedFocus.current;
+    restoreClearedFocus.current = false;
+    if (restore && Platform.OS === 'web' && editable && !visible && !value
+      && AppState.currentState === 'active' && document.hasFocus()) input.current?.focus();
+  }, [visible, editable]);
+  useEffect(() => {
+    const hide = () => { restoreClearedFocus.current = false; setVisible(false); };
+    const subscription = AppState.addEventListener('change', state => { if (state !== 'active') hide(); });
     if (Platform.OS === 'web') window.addEventListener('blur', hide);
-    return () => { subscription.remove(); if (Platform.OS === 'web') window.removeEventListener('blur', hide); };
+    return () => { restoreClearedFocus.current = false; subscription.remove(); if (Platform.OS === 'web') window.removeEventListener('blur', hide); };
   }, []);
   return <View style={s.field}>
     <Text style={styles.label}>{label}</Text>
     <View style={s.row}>
-      <TextInput accessibilityLabel={label} value={value} onChangeText={onChange} editable={editable}
+      <TextInput key={Platform.OS === 'web' ? String(visible) : undefined} ref={input}
+        accessibilityLabel={label} value={value} onChangeText={next => {
+          restoreClearedFocus.current = Platform.OS === 'web' && visible && !next && Boolean(input.current?.isFocused());
+          if (!next) setVisible(false);
+          onChange(next);
+        }} editable={editable}
         style={[styles.input, s.input]} secureTextEntry={!visible} autoCapitalize="none" autoCorrect={false}
         textContentType="password" maxLength={maxLength} />
       <Pressable accessibilityRole="button" accessibilityLabel={`${label}を${visible ? '隠す' : '表示する'}`}

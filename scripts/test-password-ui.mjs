@@ -14,9 +14,11 @@ let browser;
 let count = 0;
 let scenario = 'build the offline password fixture';
 let step = 'start';
+let closingBrowser = false;
 const inventedPassword = '試験用だけ Ab1&!? かな';
 const alternatePassword = '別の架空アカウント 6b!?';
 const pageErrors = new WeakMap();
+const lastInputStates = new WeakMap();
 const field = (page, label = 'パスワード') => page.getByLabel(label, { exact: true });
 const show = (page, label = 'パスワード') => page.getByRole('button', { name: `${label}を表示する`, exact: true });
 const hide = (page, label = 'パスワード') => page.getByRole('button', { name: `${label}を隠す`, exact: true });
@@ -24,6 +26,10 @@ async function pageFor(query = '', width = 390) {
   const page = await browser.newPage({ viewport: { width, height: 700 } });
   const errors = []; pageErrors.set(page, errors);
   page.on('pageerror', error => errors.push(error.message));
+  page.on('crash', () => {
+    errors.push('Chromium renderer crashed');
+    console.error(`::error title=Password UI renderer crash::${annotationText(JSON.stringify({ scenario, step, lastKnownInput: lastInputStates.get(page) ?? null }))}`);
+  });
   await page.route('**/*', route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
   page.setDefaultTimeout(10_000);
   await page.goto(`${base}/${query}`);
@@ -35,24 +41,28 @@ async function closePage(page) {
   assert.deepEqual(pageErrors.get(page), [], 'password fixture raised a browser error');
   await page.close();
 }
+async function inputState(page) {
+  return page.evaluate(() => {
+    const input = document.querySelector('input');
+    const active = document.activeElement;
+    const toggle = document.querySelector('[role="button"]');
+    return {
+      input: input ? { type: input.type, value: input.value, disabled: input.disabled, readOnly: input.readOnly } : null,
+      fixture: window.passwordFixture?.state(),
+      visibility: document.visibilityState,
+      documentHasFocus: document.hasFocus(),
+      activeElement: active ? { tag: active.tagName, role: active.getAttribute('role'), label: active.getAttribute('aria-label'), type: active.getAttribute('type') } : null,
+      toggle: toggle ? { label: toggle.getAttribute('aria-label'), pressed: toggle.getAttribute('aria-pressed'), disabled: toggle.getAttribute('aria-disabled') } : null,
+    };
+  });
+}
 async function inputType(page, type, transition = `wait for input.type=${type}`) {
   step = transition;
   try {
     await page.waitForFunction(expected => document.querySelector('input')?.type === expected, type);
+    lastInputStates.set(page, { step, ...await inputState(page) });
   } catch (cause) {
-    const actual = await page.evaluate(() => {
-      const input = document.querySelector('input');
-      const active = document.activeElement;
-      const toggle = document.querySelector('[role="button"]');
-      return {
-        input: input ? { type: input.type, value: input.value, disabled: input.disabled, readOnly: input.readOnly } : null,
-        fixture: window.passwordFixture?.state(),
-        visibility: document.visibilityState,
-        documentHasFocus: document.hasFocus(),
-        activeElement: active ? { tag: active.tagName, role: active.getAttribute('role'), label: active.getAttribute('aria-label'), type: active.getAttribute('type') } : null,
-        toggle: toggle ? { label: toggle.getAttribute('aria-label'), pressed: toggle.getAttribute('aria-pressed'), disabled: toggle.getAttribute('aria-disabled') } : null,
-      };
-    }).catch(error => ({ diagnosticError: error instanceof Error ? error.message : String(error) }));
+    const actual = await inputState(page).catch(error => ({ diagnosticError: error instanceof Error ? error.message : String(error), lastKnownInput: lastInputStates.get(page) ?? null }));
     const error = cause instanceof Error ? cause : new Error(String(cause));
     throw new Error(`${transition}: expected input.type=${type}; actual=${JSON.stringify(actual)}; ${error.message}`, { cause: error });
   }
@@ -90,6 +100,9 @@ try {
   scenario = 'launch Chromium for password privacy checks';
   const executablePath = process.env.CHROMIUM_PATH || await fs.access('/usr/bin/chromium').then(() => '/usr/bin/chromium', () => undefined);
   browser = await chromium.launch({ ...(executablePath ? { executablePath } : {}), headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  browser.on('disconnected', () => {
+    if (!closingBrowser) console.error(`::error title=Password UI browser disconnected::${annotationText(`${scenario} / ${step}: Chromium disconnected before cleanup`)}`);
+  });
   console.log(`[password-ui] Chromium ${browser.version()}; executable=${executablePath ?? 'Playwright default'}`);
   await check('the initial field is masked and typing never reveals it automatically', async () => {
     const page = await pageFor();
@@ -111,8 +124,11 @@ try {
     await show(page).click(); await inputType(page, 'text', 'after show, before clearing');
     step = 'fill the revealed input with an empty string';
     await field(page).fill(''); await inputType(page, 'password', 'after clearing the revealed input');
-    step = 'fill the cleared field with the next invented password';
-    await field(page).fill(alternatePassword); await inputType(page, 'password', 'after refilling the cleared input');
+    step = 'the cleared input retains keyboard focus';
+    assert.equal(await field(page).evaluate(element => document.activeElement === element), true, 'clearing and masking must preserve input focus');
+    step = 'type the next invented password without focusing the input again';
+    await page.keyboard.insertText(alternatePassword); await inputType(page, 'password', 'after typing into the cleared input');
+    await page.waitForFunction(expected => window.passwordFixture.state().value === expected, alternatePassword);
     await unchanged(page, alternatePassword); await closePage(page);
   });
   await check('a disabled field cannot reveal its existing value, even through a dispatched click', async () => {
@@ -204,6 +220,7 @@ try {
   console.error(error.stack ?? error.message);
   process.exitCode = 1;
 } finally {
+  closingBrowser = true;
   const cleanup = await Promise.allSettled([
     browser?.close(),
     server?.listening ? new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())) : undefined,
