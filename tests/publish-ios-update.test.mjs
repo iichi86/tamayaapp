@@ -19,9 +19,11 @@ const journalName = '.env.tamaya-update-1.3.0.json';
 const metadataPath = 'deployment/store.update-1.3.0.json';
 const healthFeatures = { amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true,
   operationalAudit: false, commerceApiVersion: 3, commerceSchemaReady: true, commerceChatReady: true,
-  distinctReservationNotifications: true, birthdayRewardsVersion: 1, birthdayRewardsReady: true };
+  distinctReservationNotifications: true, birthdayRewardsVersion: 1, birthdayRewardsReady: true,
+  pickupLifecycleVersion: 1, pickupLifecycleReady: true };
 const capabilities = { schemaReady: true, reservationsEnabled: false, paymentMode: 'in_store',
-  pushEnabled: false, chatEnabled: true, unavailableReason: 'お取り置きは現在準備中です。' };
+  pushEnabled: false, chatEnabled: true, pickupLifecycleVersion: 1, pickupLifecycleReady: true,
+  pickupPolicyVersion: '2026-12-10-1', unavailableReason: 'お取り置きは現在準備中です。' };
 const readyNotificationCapabilities = { ...capabilities, reservationsEnabled: true, pushEnabled: true,
   pushTestEnabled: true, unavailableReason: null };
 const buildRecord = { id: buildId, app: { id: project }, platform: 'IOS', appIdentifier: bundle, appVersion: '1.3.0' };
@@ -292,6 +294,37 @@ test('birthday readiness and the exact birthday protocol are required before dep
       ? { status: 200, data: { status: 'ok', authMode: 'firebase', features: { ...healthFeatures, ...changed } } }
       : f.request(url);
     await assert.rejects(publishUpdate(f.args), /バックアップ.*007_birthday_rewards\.sqlだけ/);
+    assert.deepEqual(f.commands, []);
+    await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+  }
+});
+
+test('pickup lifecycle version and readiness stop before dependencies, authentication, or build', async t => {
+  for (const changed of [
+    { pickupLifecycleVersion: undefined }, { pickupLifecycleVersion: 0 }, { pickupLifecycleVersion: 2 },
+    { pickupLifecycleVersion: '1' }, { pickupLifecycleReady: undefined },
+    { pickupLifecycleReady: false }, { pickupLifecycleReady: 'true' },
+  ]) {
+    const f = await fixture(t);
+    f.args.ports.request = async url => url === `${api}/health`
+      ? { status: 200, data: { status: 'ok', authMode: 'firebase', features: { ...healthFeatures, ...changed } } }
+      : f.request(url);
+    await assert.rejects(publishUpdate(f.args), /バックアップ.*008_pickup_lifecycle\.sql/);
+    assert.deepEqual(f.commands, []);
+    await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+  }
+});
+
+test('pickup lifecycle capabilities require the exact acknowledged policy before dependencies or login', async t => {
+  for (const changed of [
+    { pickupLifecycleVersion: undefined }, { pickupLifecycleVersion: 2 }, { pickupLifecycleVersion: '1' },
+    { pickupLifecycleReady: undefined }, { pickupLifecycleReady: false }, { pickupLifecycleReady: 'true' },
+    { pickupPolicyVersion: undefined }, { pickupPolicyVersion: 'older-policy' },
+  ]) {
+    const f = await fixture(t);
+    f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
+      ? { status: 200, data: { ...capabilities, ...changed } } : f.request(url);
+    await assert.rejects(publishUpdate(f.args), /同意対象ルール.*008_pickup_lifecycle\.sql/);
     assert.deepEqual(f.commands, []);
     await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
   }

@@ -1,4 +1,5 @@
-import type { PickupReservation, ReservationStatus } from '../../shared/commerce';
+import type { CommerceCapabilities, PickupReservation, ReservationStatus } from '../../shared/commerce';
+import { PICKUP_LIFECYCLE_VERSION, PICKUP_POLICY_VERSION } from '../../shared/commerce';
 
 const statusLabels: Record<ReservationStatus, string> = {
   requested: 'お店の確認待ち', approved: '取り置き確定',
@@ -9,6 +10,59 @@ const statusLabels: Record<ReservationStatus, string> = {
 
 export const reservationStatusLabel = (status: ReservationStatus) => statusLabels[status] ?? '状態を確認中';
 export const yen = (value: number) => `${value.toLocaleString('ja-JP')}円`;
+
+/** Missing lifecycle capability is an older server, not consent to a new rule. */
+export function pickupPolicyState(capabilities: CommerceCapabilities | null): {
+  kind: 'legacy' | 'ready' | 'unavailable'; version: string | null;
+} {
+  if (capabilities?.pickupLifecycleReady !== true) return { kind: 'legacy', version: null };
+  const version = capabilities.pickupPolicyVersion;
+  if (capabilities.pickupLifecycleVersion !== PICKUP_LIFECYCLE_VERSION || version !== PICKUP_POLICY_VERSION) return { kind: 'unavailable', version: null };
+  return { kind: 'ready', version };
+}
+
+/** Server status remains authoritative. A phone clock never cancels a booking. */
+export function pickupCancellationNotice(reservation: PickupReservation, staff = false): {
+  kind: 'deadline' | 'held' | 'cancelled'; title: string; body: string; deadline: string | null;
+} | null {
+  const lifecycle = reservation.lifecycle;
+  if (!lifecycle || lifecycle.policyVersion !== PICKUP_POLICY_VERSION) return null;
+  if (reservation.status === 'cancelled' && lifecycle.autoCancelledAt) return {
+    kind: 'cancelled', title: '自動キャンセル済み',
+    body: staff ? '受取時刻から30分を過ぎたため、自動キャンセルになりました。お客様との連絡内容を確認してください。'
+      : '受取時刻を30分過ぎたため、自動キャンセルされました。ご不明な点はチャットやお電話でお店へご相談ください。', deadline: null,
+  };
+  if (!['requested', 'approved'].includes(reservation.status)) return null;
+  if (lifecycle.autoCancelPaused) return {
+    kind: 'held', title: '自動キャンセル停止中',
+    body: staff ? reservation.status === 'requested'
+      ? '自動キャンセルを停止しています。この依頼はまだ未承認です。受付可否のお返事を確認してください。'
+      : '自動キャンセル停止中です。お客様との連絡後、お渡し状況を確認してください。'
+      : reservation.status === 'requested'
+      ? 'お店が自動キャンセルを止めています。取り置きの確定には、お店の承認が必要です。'
+      : 'お店が自動キャンセルを止め、取り置きを継続しています。受取日時のご相談はチャットやお電話でお願いします。',
+    deadline: null,
+  };
+  return {
+    kind: 'deadline', title: '自動キャンセル予定',
+    body: staff ? '受取希望時刻の30分後に自動キャンセルされます。お客様から連絡がある場合は「自動キャンセルを停止」を押してください。'
+      : '受取希望時刻から30分後に自動キャンセルされます。遅れる場合はお店へご連絡ください。メッセージの送信だけでは自動キャンセルは止まりません。',
+    deadline: Number.isFinite(Date.parse(lifecycle.autoCancelAt)) ? pickupDateTime(lifecycle.autoCancelAt) : null,
+  };
+}
+
+/** An uncertain retry may return an already completed or cancelled booking. */
+export function pickupRequestResultMessage(reservation: PickupReservation): string {
+  if (reservation.status === 'requested') return 'お店へ取り置きを依頼しました。お店の承認後に確定します。お支払いは受取時に店頭でお願いします。';
+  if (reservation.status === 'approved') return 'このお取り置きは確定しています。最新の申込状況をご確認ください。';
+  if (reservation.status === 'collected') return 'このお取り置きはお受け取り済みです。最新の申込状況をご確認ください。';
+  if (reservation.status === 'cancelled') return reservation.lifecycle?.autoCancelledAt
+    ? 'このお取り置きは自動キャンセルされています。最新の申込状況をご確認ください。'
+    : 'このお取り置きはキャンセルされています。最新の申込状況をご確認ください。';
+  if (reservation.status === 'expired') return 'この取り置き依頼は受付期限を過ぎています。最新の申込状況をご確認ください。';
+  if (reservation.status === 'rejected') return 'この取り置き依頼について、お店からお受けできない旨の返答があります。最新の申込状況をご確認ください。';
+  return '取り置きの最新状況を確認しました。詳しくはお店へご確認ください。';
+}
 
 export function pickupDateTime(value: string): string {
   const date = new Date(value);

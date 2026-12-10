@@ -9,6 +9,8 @@ export const UPDATE_VERSION = '1.3.0';
 export const UPDATE_METADATA_PATH = `deployment/store.update-${UPDATE_VERSION}.json`;
 export const COMMERCE_API_VERSION = 3;
 export const BIRTHDAY_REWARDS_VERSION = 1;
+export const PICKUP_LIFECYCLE_VERSION = 1;
+export const PICKUP_POLICY_VERSION = '2026-12-10-1';
 export const PROJECT_ID = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
 export const BUNDLE_ID = 'jp.oneeight.tamaya.members';
 export const API_URL = 'https://tamayaapp.onrender.com';
@@ -102,8 +104,17 @@ export async function verifyBackend(expectedStore, request = requestJson) {
         || health.data.features?.birthdayRewardsReady !== true)) {
       throw fail('誕生日特典のAPI・DBの準備を確認できません。バックアップを保存してから、Supabaseへ007_birthday_rewards.sqlだけを適用し、Renderの既存サービスへ1.3.0対応のサーバーを反映してください。適用済みのSQL 001〜006を再実行せず、準備状態を確認するまでビルドは開始しません。');
     }
+    if (health.status === 200 && health.data?.status === 'ok'
+      && (health.data.features?.pickupLifecycleVersion !== PICKUP_LIFECYCLE_VERSION
+        || health.data.features?.pickupLifecycleReady !== true)) {
+      throw fail('取り置きの再通知・自動キャンセル用APIとDBの準備を確認できません。バックアップ保存後、Supabaseの適用履歴を確認し、未適用の008_pickup_lifecycle.sqlを追加してからRenderの既存サービスへ最新版を反映してください。適用済みのSQL 001〜007を再実行せず、準備状態を確認するまでビルドは開始しません。');
+    }
     const store = await request(`${API_URL}/v1/stores/tamaya`);
     const commerce = await request(`${API_URL}/v1/stores/tamaya/commerce/capabilities`);
+    if (commerce.status === 200 && (commerce.data?.pickupLifecycleVersion !== PICKUP_LIFECYCLE_VERSION
+      || commerce.data?.pickupLifecycleReady !== true || commerce.data?.pickupPolicyVersion !== PICKUP_POLICY_VERSION)) {
+      throw fail('取り置きの同意対象ルールと再通知・自動キャンセルAPIが今回の更新と一致しません。バックアップと008_pickup_lifecycle.sqlの適用状況、Renderの最新版を確認してください。npm・認証・ビルドは開始していません。');
+    }
     const invalid = await request(`${API_URL}/v1/stores/tamaya/me/qr?format=unknown`);
     const stable = await request(`${API_URL}/v1/stores/tamaya/me/qr?format=stable-v2`);
     if (health.status !== 200 || health.data?.status !== 'ok' || health.data.authMode !== 'firebase'
@@ -124,6 +135,8 @@ function validCommerceCapabilities(value) {
   return object(value) && value.schemaReady === true
     && ['reservationsEnabled', 'pushEnabled'].every(key => typeof value[key] === 'boolean')
     && value.chatEnabled === true
+    && value.pickupLifecycleReady === true && value.pickupLifecycleVersion === PICKUP_LIFECYCLE_VERSION
+    && value.pickupPolicyVersion === PICKUP_POLICY_VERSION
     && value.paymentMode === 'in_store'
     && !Object.hasOwn(value, 'paymentsReady') && !Object.hasOwn(value, 'paymentMethods')
     && (value.unavailableReason === null || typeof value.unavailableReason === 'string');

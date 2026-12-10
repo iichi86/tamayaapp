@@ -1,8 +1,10 @@
 /** Isolated browser fixture. Never imported by the application. No real accounts or services. */
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { CommerceApi, CommerceCapabilities, PickupChatMessage, PickupChatPage, PickupOffer, PickupReservation, RequestPickupReservation } from '../../shared/commerce';
+import type { CommerceApi, CommerceCapabilities, PickupChatMessage, PickupChatPage, PickupOffer, PickupReservation, RequestPickupReservation, StaffReservationFilter, PickupStaffDashboard } from '../../shared/commerce';
 import { CommerceCustomerScreen } from '../../src/production/CommerceCustomerScreen';
+import { usePickupDashboard } from '../../src/production/usePickupDashboard';
+import { StaffManagementContents } from '../../src/production/StaffManagementContents';
 import { CommerceStaffPanel, type CommerceStaffSection } from '../../src/production/CommerceStaffPanel';
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -19,6 +21,8 @@ let requestedReservationValue: string | null = null;
 let requestedReservationHandled = 0;
 let requestReservationTarget: (id: string | null) => void = () => {};
 let nextId = 1;
+const parameters = new URLSearchParams(location.search);
+let fixtureNow = parameters.has('lifecycle') ? Date.parse('2026-12-10T04:00:00Z') : Date.now();
 const cap: CommerceCapabilities = { schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: true, chatEnabled: true, unavailableReason: null };
 let offers: PickupOffer[] = [{ id: 'offer-a', name: 'いちご大福', description: '季節のお菓子です。', priceYen: 300, published: true, version: 3, updatedAt: new Date().toISOString() }];
 const seed = (id: string, owner: string): PickupReservation & { owner: string } => ({
@@ -29,6 +33,28 @@ const seed = (id: string, owner: string): PickupReservation & { owner: string } 
   customer: { nickname: owner === 'customer-a' ? '会員A' : '会員B', number: owner === 'customer-a' ? '000001' : '000002' },
 });
 let rows = new URLSearchParams(location.search).get('seed') === 'none' ? [] : [seed('order-a', 'customer-a'), seed('order-b', 'customer-b')];
+if (parameters.has('lifecycle')) {
+  Object.assign(cap, { pickupLifecycleReady: true, pickupLifecycleVersion: 1, pickupPolicyVersion: '2026-12-10-1' });
+  rows.forEach((row, index) => {
+    row.desiredPickupAt = new Date(fixtureNow + (index === 0 ? 60 : -20) * 60_000).toISOString();
+    row.status = index === 0 ? 'requested' : 'approved';
+    Object.assign(row, { lifecycle: { policyVersion: '2026-12-10-1', autoCancelAt: new Date(Date.parse(row.desiredPickupAt) + 30 * 60_000).toISOString(), autoCancelPaused: false, autoCancelPausedAt: null, autoCancelledAt: null } });
+  });
+}
+function active(row: PickupReservation) { return ['requested', 'approved'].includes(row.status); }
+const japanDate = (time: number) => new Date(time + 9 * 60 * 60_000).toISOString().slice(0, 10);
+function inFilter(row: PickupReservation, filter: StaffReservationFilter) {
+  return filter === 'all' || (filter === 'history' ? !active(row) : filter === 'today' ? active(row) && japanDate(Date.parse(row.desiredPickupAt)) === japanDate(fixtureNow)
+    : filter === 'overdue' ? active(row) && Date.parse(row.desiredPickupAt) <= fixtureNow : filter === 'held' ? active(row) && row.lifecycle?.autoCancelPaused === true : row.status === filter);
+}
+function dashboard(): PickupStaffDashboard {
+  return { now: new Date(fixtureNow).toISOString(), japanDate: japanDate(fixtureNow), counts: Object.fromEntries(['all', 'requested', 'approved', 'today', 'overdue', 'held', 'history'].map(filter => [filter, rows.filter(row => inFilter(row, filter as StaffReservationFilter)).length])) as PickupStaffDashboard['counts'] };
+}
+let returnPauseAsCancelled = false;
+let delayNextDashboard = false;
+let pendingDashboard: (() => void) | null = null;
+let refreshDashboard: () => Promise<void> = async () => {};
+
 const staffCheck = () => { if (!staffAllowed) throw Object.assign(new Error('スタッフ権限がありません。'), { status: 403, code: 'FORBIDDEN' }); };
 const find = (id: string) => { const row = rows.find((item) => item.id === id); if (!row) throw new Error('予約がありません'); return row; };
 const conversations = new Map<string, PickupChatMessage[]>();
@@ -73,6 +99,40 @@ const api: CommerceApi = {
       desiredPickupAt: input.desiredPickupAt, note: input.note, customerName: input.customerName, customerPhone: input.customerPhone };
     rows.push(row); return clone(row);
   },
+  getStaffDashboard: async () => {
+    staffCheck(); calls.push({ name: 'dashboard' }); const value = clone(dashboard());
+    if (delayNextDashboard) { delayNextDashboard = false; return new Promise(resolve => { pendingDashboard = () => { pendingDashboard = null; resolve(value); }; }); }
+    return value;
+  },
+  getStaffReservation: async id => {
+    staffCheck(); calls.push({ name: 'staffDetail', input: { id } });
+    const row = rows.find(item => item.id === id);
+    if (!row) throw Object.assign(new Error('予約がありません'), { status: 404 });
+    return clone(row);
+  },
+  getStaffReservationsPage: async input => {
+    staffCheck(); calls.push({ name: 'staffPage', input: clone(input) });
+    const priority = (row: PickupReservation) => row.status === 'requested' ? 0 : row.status === 'approved' ? 1 : 2;
+    const filtered = [...rows].filter(row => inFilter(row, input.filter)).sort((a, b) => (input.filter === 'today' ? 0 : priority(a) - priority(b)) || a.desiredPickupAt.localeCompare(b.desiredPickupAt) || a.id.localeCompare(b.id));
+    const start = Number(input.cursor ?? 0), size = Math.max(1, Math.min(100, Number(parameters.get('pageSize') ?? 100)));
+    const value = { reservations: clone(filtered.slice(start, start + size)), total: filtered.length, now: new Date(fixtureNow).toISOString(), nextCursor: start + size < filtered.length ? String(start + size) : null };
+    if (delayNextRead) { delayNextRead = false; return new Promise(resolve => { pendingRead = () => { pendingRead = null; reservationReadsCompleted++; resolve(value); }; }); }
+    reservationReadsCompleted++; return value;
+  },
+  setReservationAutoCancelPaused: async (id, input) => {
+    staffCheck(); calls.push({ name: 'pause', input: { id, ...input } });
+    const row = find(id);
+    if (!row.lifecycle || !active(row) || row.version !== input.expectedVersion) throw new Error('状態が変わりました');
+    if (input.paused && fixtureNow >= Date.parse(row.lifecycle.autoCancelAt)) throw new Error('30分を過ぎています');
+    if (!input.paused && fixtureNow >= Date.parse(row.lifecycle.autoCancelAt) && !input.confirmImmediateCancel) throw Object.assign(new Error('再開するとすぐに自動キャンセルされます。最新状態を確認してください。'), { status: 409, code: 'IMMEDIATE_CANCELLATION_CONFIRMATION_REQUIRED' });
+    row.version++;
+    if (returnPauseAsCancelled || (!input.paused && fixtureNow >= Date.parse(row.lifecycle.autoCancelAt))) {
+      row.status = 'cancelled'; row.lifecycle.autoCancelPaused = false; row.lifecycle.autoCancelledAt = new Date(fixtureNow).toISOString(); returnPauseAsCancelled = false;
+    } else {
+      row.lifecycle.autoCancelPaused = input.paused; row.lifecycle.autoCancelPausedAt = input.paused ? new Date(fixtureNow).toISOString() : null;
+    }
+    return clone(row);
+  },
   listStaffOffers: async () => { staffCheck(); return clone(offers); },
   saveOffer: async (input) => { staffCheck(); calls.push({ name: 'saveOffer', input: clone(input) }); const next = { ...input, id: input.id ?? `offer-${nextId++}`, version: (input.expectedVersion ?? 0) + 1, updatedAt: new Date().toISOString() }; offers = [next, ...offers.filter((item) => item.id !== next.id)]; return clone(next); },
   listStaffReservations: async () => {
@@ -114,8 +174,16 @@ const api: CommerceApi = {
 };
 
 const controls = {
-  state: () => ({ calls: clone(calls), rows: clone(rows), pendingRead: Boolean(pendingRead), pendingChatRead: Boolean(pendingChatRead),
+  state: () => ({ calls: clone(calls), rows: clone(rows), now: fixtureNow, pendingDashboard: Boolean(pendingDashboard), pendingRead: Boolean(pendingRead), pendingChatRead: Boolean(pendingChatRead),
     requestedChatId: requestedChatValue, requestedChatHandled, requestedReservationId: requestedReservationValue, requestedReservationHandled, reservationReadsCompleted, hasCheckoutApi: 'checkout' in api }),
+  delayDashboard: () => { delayNextDashboard = true; },
+  resolveDashboard: () => { pendingDashboard?.(); },
+  refreshDashboard: () => { void refreshDashboard(); },
+  setNow: (timestamp: number) => { fixtureNow = timestamp; },
+  pauseReturnsCancelled: () => { returnPauseAsCancelled = true; },
+  patchReservation: (id: string, changes: Partial<PickupReservation>) => { Object.assign(find(id), clone(changes)); },
+  replaceRows: (next: PickupReservation[]) => { rows = clone(next).map(row => ({ ...row, owner: 'customer-b' })); },
+  seedMore: (count: number) => { for (let index = 0; index < count; index++) { const row = seed(`order-more-${String(index).padStart(3, '0')}`, 'customer-b'); row.desiredPickupAt = new Date(fixtureNow + (index + 3) * 60_000).toISOString(); rows.push(row); } },
   approve: (id: string) => { const row = find(id); row.status = 'approved'; row.version++; },
   disable: () => { cap.reservationsEnabled = false; cap.pushEnabled = false; cap.unavailableReason = '取り置き・通知は準備中です。'; },
   disablePush: () => { cap.pushEnabled = false; },
@@ -140,6 +208,18 @@ const controls = {
 };
 (globalThis as unknown as { commerceFixture: typeof controls }).commerceFixture = controls;
 
+function DashboardProbe({ account, onLost }: { account: string; onLost(): void }) {
+  const snapshot = usePickupDashboard({ api, accountKey: account, onPermissionLost: onLost });
+  refreshDashboard = snapshot.refresh;
+  return <>
+    <output data-testid="dashboard-pending">{snapshot.dashboard?.counts.requested ?? '—'}</output>
+    <StaffManagementContents entries={[
+      { key: 'today', title: '今日のお渡し一覧', description: '今日のお受け取りを確認', illustration: 'today', badge: snapshot.dashboard ? `今日のお渡し ${snapshot.dashboard.counts.today}件` : '件数確認中' },
+      { key: 'requests', title: 'お客様からの取り置き依頼', description: 'お申し込みへのお返事', illustration: 'pending', badge: snapshot.dashboard ? `確認待ち ${snapshot.dashboard.counts.requested}件` : '件数確認中' },
+    ]} onSelect={() => {}} />
+  </>;
+}
+
 function Fixture() {
   const [account, setAccount] = useState<string | null>(actor);
   const [lost, setLost] = useState(0);
@@ -160,7 +240,8 @@ function Fixture() {
     <button data-testid="signout" onClick={() => { actor = null; setRequestedId(null); setRequestedReservationId(null); setAccount(null); }}>テストログアウト</button>
     <output data-testid="permission-lost">{lost}</output>
     <output data-testid="back-to-contents">{backToContents}</output>
-    {staff ? <CommerceStaffPanel api={api} accountKey={account ?? 'signed-out'} initiallyOpen initialSection={initialSection}
+    {parameters.get('view') === 'dashboard' ? <DashboardProbe account={account ?? 'signed-out'} onLost={() => setLost(value => value + 1)} /> : staff ? <CommerceStaffPanel api={api} accountKey={account ?? 'signed-out'} initiallyOpen initialSection={initialSection}
+      initialReservationFilter={(['today', 'overdue', 'held', 'requested', 'approved', 'history'] as const).find(value => value === parameters.get('staffFilter')) ?? 'all'}
       onBackToContents={() => setBackToContents(value => value + 1)} onPermissionLost={() => setLost((value) => value + 1)}
       requestedReservationId={requestedReservationId} onRequestedReservationHandled={requestedReservationId ? handleRequestedReservation : undefined}
       requestedChatReservationId={requestedId} onRequestedChatHandled={handleRequestedChat} />

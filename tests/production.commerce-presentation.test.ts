@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { PICKUP_POLICY_VERSION } from '../shared/commerce';
 import type { PickupReservation } from '../shared/commerce';
-import { defaultPickupFields, isCommerceAccessError, mergeReservation, parsePickupDateTime, pickupDateChoices, positiveWholeNumber, reservationStatusLabel } from '../src/production/commercePresentation';
+import { defaultPickupFields, isCommerceAccessError, mergeReservation, parsePickupDateTime, pickupCancellationNotice, pickupDateChoices, pickupPolicyState, pickupRequestResultMessage, positiveWholeNumber, reservationStatusLabel } from '../src/production/commercePresentation';
 
 const reservation = (overrides: Partial<PickupReservation> = {}): PickupReservation => ({
   id: 'reservation-a', offerId: 'offer-a', productName: 'いちご大福', unitPriceYen: 300, quantity: 2, totalAmountYen: 600,
@@ -53,5 +54,63 @@ describe('pickup presentation and boundaries', () => {
     expect(isCommerceAccessError({ status: 403 })).toBe(true);
     expect(isCommerceAccessError({ code: 'ACCOUNT_CHANGED' })).toBe(true);
     expect(isCommerceAccessError({ status: 503 })).toBe(false);
+  });
+  it('requires a known lifecycle API with a current policy version and preserves older servers', () => {
+    const capability = { schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store' as const,
+      pushEnabled: true, chatEnabled: true, unavailableReason: null };
+    expect(pickupPolicyState(capability)).toEqual({ kind: 'legacy', version: null });
+    expect(pickupPolicyState({ ...capability, pickupLifecycleReady: false })).toEqual({ kind: 'legacy', version: null });
+    expect(pickupPolicyState({ ...capability, pickupLifecycleReady: true, pickupLifecycleVersion: 1, pickupPolicyVersion: PICKUP_POLICY_VERSION }))
+      .toEqual({ kind: 'ready', version: PICKUP_POLICY_VERSION });
+    for (const variant of [{ pickupLifecycleVersion: 2, pickupPolicyVersion: PICKUP_POLICY_VERSION },
+      { pickupLifecycleVersion: 1, pickupPolicyVersion: '' },
+      { pickupLifecycleVersion: 1, pickupPolicyVersion: '2026-12-11-1' }, { pickupLifecycleVersion: 1 }]) {
+      expect(pickupPolicyState({ ...capability, pickupLifecycleReady: true, ...variant })).toEqual({ kind: 'unavailable', version: null });
+    }
+  });
+  it('describes the current returned booking status after an uncertain request retry', () => {
+    expect(pickupRequestResultMessage(reservation({ status: 'requested' }))).toContain('お店へ取り置きを依頼しました');
+    for (const status of ['approved', 'collected', 'cancelled', 'expired', 'rejected'] as const) {
+      expect(pickupRequestResultMessage(reservation({ status }))).not.toContain('承認後に確定');
+    }
+    expect(pickupRequestResultMessage(reservation({ status: 'collected' }))).toContain('お受け取り済み');
+    expect(pickupRequestResultMessage(reservation({ status: 'cancelled', lifecycle: { policyVersion: PICKUP_POLICY_VERSION,
+      autoCancelAt: '2026-12-12T03:30:00Z', autoCancelPaused: false, autoCancelPausedAt: null, autoCancelledAt: '2026-12-12T03:30:00Z' } })))
+      .toContain('自動キャンセルされています');
+  });
+  it('uses staff instructions for cancellation controls without treating a hold as approval', () => {
+    const lifecycle = { policyVersion: PICKUP_POLICY_VERSION, autoCancelAt: '2026-12-12T03:30:00Z',
+      autoCancelPaused: false, autoCancelPausedAt: null, autoCancelledAt: null };
+    expect(pickupCancellationNotice(reservation({ lifecycle }), true)?.body).toContain('「自動キャンセルを停止」を押してください');
+    expect(pickupCancellationNotice(reservation({ lifecycle }), true)?.body).not.toContain('お店へご連絡');
+    expect(pickupCancellationNotice(reservation({ status: 'requested', lifecycle: { ...lifecycle, autoCancelPaused: true } }), true)?.body)
+      .toContain('まだ未承認');
+  });
+  it('does not apply a new cancellation deadline to a legacy reservation', () => {
+    expect(pickupCancellationNotice(reservation())).toBeNull();
+    expect(pickupCancellationNotice(reservation({ status: 'expired' }))).toBeNull();
+  });
+  it('does not describe a future reservation policy using the current 30-minute wording', () => {
+    const lifecycle = { policyVersion: '2026-12-11-1', autoCancelAt: '2026-12-12T04:00:00Z',
+      autoCancelPaused: false, autoCancelPausedAt: null, autoCancelledAt: null };
+    expect(pickupCancellationNotice(reservation({ lifecycle }))).toBeNull();
+    expect(pickupCancellationNotice(reservation({ status: 'cancelled', lifecycle: { ...lifecycle, autoCancelledAt: '2026-12-12T04:00:00Z' } }))).toBeNull();
+  });
+  it('shows a paused unapproved request without claiming the store has approved it', () => {
+    const lifecycle = { policyVersion: PICKUP_POLICY_VERSION, autoCancelAt: '2026-12-12T03:30:00.000Z', autoCancelPaused: true,
+      autoCancelPausedAt: '2026-12-12T03:10:00.000Z', autoCancelledAt: null };
+    const notice = pickupCancellationNotice(reservation({ status: 'requested', lifecycle }));
+    expect(notice).toMatchObject({ kind: 'held', title: '自動キャンセル停止中', deadline: null });
+    expect(notice?.body).toContain('承認が必要');
+    expect(pickupCancellationNotice(reservation({ status: 'collected', lifecycle }))).toBeNull();
+    expect(pickupCancellationNotice(reservation({ status: 'rejected', lifecycle }))).toBeNull();
+  });
+  it('uses server lifecycle state for deadlines and distinguishes automatic from other cancellations', () => {
+    const lifecycle = { policyVersion: PICKUP_POLICY_VERSION, autoCancelAt: '2026-12-12T03:30:00.000Z', autoCancelPaused: false,
+      autoCancelPausedAt: null, autoCancelledAt: null };
+    expect(pickupCancellationNotice(reservation({ lifecycle }))).toMatchObject({ kind: 'deadline', deadline: '2026/12/12 12:30' });
+    expect(pickupCancellationNotice(reservation({ status: 'cancelled', lifecycle }))).toBeNull();
+    expect(pickupCancellationNotice(reservation({ status: 'cancelled', lifecycle: { ...lifecycle, autoCancelledAt: '2026-12-12T03:30:00Z' } })))
+      .toMatchObject({ kind: 'cancelled', title: '自動キャンセル済み', deadline: null });
   });
 });

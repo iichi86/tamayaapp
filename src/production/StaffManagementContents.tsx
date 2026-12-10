@@ -1,12 +1,15 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Heading, Muted, theme } from '../ui';
+import { PickupIllustration, type PickupIllustrationKind } from './PickupIllustration';
 
 export interface StaffManagementEntry<T extends string = string> {
   key: T;
   title: string;
   description: string;
   badge?: string;
+  illustration?: PickupIllustrationKind;
+  disabled?: boolean;
 }
 
 /** Every destination opens a separate task, rather than exposing unrelated forms together. */
@@ -20,8 +23,9 @@ export function StaffManagementContents<T extends string>({ entries, onSelect, d
     <Heading>{title}</Heading>
     <Muted>行いたい操作を選んでください。</Muted>
     {entries.map(entry => <Pressable key={entry.key} accessibilityRole="button" accessibilityLabel={entry.title}
-      accessibilityHint={entry.description} accessibilityState={{ disabled }} disabled={disabled}
-      onPress={() => onSelect(entry.key)} style={({ pressed }) => [s.entry, pressed && s.pressed, disabled && s.disabled]}>
+      accessibilityHint={entry.description} accessibilityState={{ disabled: disabled || entry.disabled }} disabled={disabled || entry.disabled}
+      onPress={() => onSelect(entry.key)} style={({ pressed }) => [s.entry, pressed && s.pressed, (disabled || entry.disabled) && s.disabled]}>
+      {entry.illustration && <PickupIllustration kind={entry.illustration} size={42} />}
       <View style={s.copy}>
         <Text style={s.title}>{entry.title}</Text>
         <Text style={s.description}>{entry.description}</Text>

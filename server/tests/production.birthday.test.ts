@@ -324,7 +324,7 @@ suite('PostgreSQL birthday rewards (real transactions and independent connection
     expect((await db.getMe(f.id, f.customer)).birthday?.month).toBe(12);
     expect((await db.getMe(f.id, f.customer)).member?.coupons.find(item => item.source === 'birthday')?.id).toBe(coupon.id);
     expect(await annualIssues(f)).toHaveLength(1);
-    expect((await admin.query('SELECT version FROM tamaya.schema_migrations ORDER BY version')).rows.map(row => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect((await admin.query('SELECT version FROM tamaya.schema_migrations ORDER BY version')).rows.map(row => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
   });
 
   it('keeps existing member and stamp operations working when birthday migration is not installed', async () => {

@@ -4,6 +4,26 @@ export type PaymentMethod = 'card' | 'paypay';
 export type ReservationStatus = 'requested' | 'approved' | 'awaiting_payment' | 'paid' | 'rejected'
   | 'cancelled' | 'expired' | 'collected' | 'refund_required' | 'refunded';
 
+export const PICKUP_POLICY_VERSION = '2026-12-10-1';
+export const PICKUP_LIFECYCLE_VERSION = 1;
+
+export interface PickupLifecycle {
+  policyVersion: string;
+  autoCancelAt: string;
+  autoCancelPaused: boolean;
+  autoCancelPausedAt: string | null;
+  autoCancelledAt: string | null;
+}
+export type StaffReservationFilter = 'all' | 'requested' | 'approved' | 'today' | 'overdue' | 'held' | 'history';
+export interface StaffReservationPageInput { filter: StaffReservationFilter; cursor?: string }
+export interface StaffReservationPage { reservations: PickupReservation[]; nextCursor: string | null; total: number; now: string }
+export interface PickupStaffDashboard {
+  now: string;
+  japanDate: string;
+  counts: Record<StaffReservationFilter, number>;
+}
+export interface SetReservationAutoCancelPaused { expectedVersion: number; paused: boolean; confirmImmediateCancel?: boolean }
+
 export interface CommerceCapabilities {
   schemaReady: boolean;
   reservationsEnabled: boolean;
@@ -13,6 +33,9 @@ export interface CommerceCapabilities {
   chatEnabled: boolean;
   /** Optional for compatibility with servers published before the own-device test API. */
   pushTestEnabled?: boolean;
+  pickupLifecycleReady?: boolean;
+  pickupLifecycleVersion?: number;
+  pickupPolicyVersion?: string;
   unavailableReason: string | null;
 }
 export interface PickupOffer {
@@ -48,6 +71,7 @@ export interface PickupReservation {
   createdAt: string;
   updatedAt: string;
   customer: { nickname: string; number: string } | null;
+  lifecycle?: PickupLifecycle;
 }
 export interface RequestPickupReservation {
   offerId: string;
@@ -57,6 +81,7 @@ export interface RequestPickupReservation {
   note: string;
   customerName: string;
   customerPhone: string;
+  acceptedPickupPolicyVersion?: string;
 }
 export interface DecidePickupReservation { decision: 'approve' | 'reject'; expectedVersion: number }
 export interface PickupChatMessage {
@@ -102,6 +127,10 @@ export interface CommerceApi {
   listStaffOffers(): Promise<PickupOffer[]>;
   saveOffer(input: SavePickupOffer): Promise<PickupOffer>;
   listStaffReservations(): Promise<PickupReservation[]>;
+  getStaffDashboard?(): Promise<PickupStaffDashboard>;
+  getStaffReservation?(id: string): Promise<PickupReservation>;
+  getStaffReservationsPage?(input: StaffReservationPageInput): Promise<StaffReservationPage>;
+  setReservationAutoCancelPaused?(id: string, input: SetReservationAutoCancelPaused): Promise<PickupReservation>;
   decideReservation(id: string, input: DecidePickupReservation): Promise<PickupReservation>;
   collectReservation(id: string, expectedVersion: number): Promise<PickupReservation>;
   listReservationMessages(id: string, staffView?: boolean, before?: string): Promise<PickupChatPage>;
@@ -119,6 +148,7 @@ export const commerceRoutes = {
   myReservations: '/commerce/me/reservations',
   staffOffers: '/commerce/staff/offers',
   staffReservations: '/commerce/staff/reservations',
+  staffDashboard: '/commerce/staff/dashboard',
   pushDevices: '/commerce/me/push-devices',
   timeSales: '/commerce/staff/time-sales',
   pushTests: '/commerce/me/push-tests',

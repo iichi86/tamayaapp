@@ -2,7 +2,8 @@ import React from 'react';
 import { StyleSheet, Text, TextInput, View, type KeyboardTypeOptions } from 'react-native';
 import type { PickupReservation } from '../../shared/commerce';
 import { Muted, styles, theme } from '../ui';
-import { pickupDateTime, reservationStatusLabel, yen } from './commercePresentation';
+import { pickupCancellationNotice, pickupDateTime, reservationStatusLabel, yen } from './commercePresentation';
+import { PickupIllustration } from './PickupIllustration';
 
 export function CommerceField({ label, displayLabel, hint, value, onChange, editable = true, multiline = false, maxLength = 254, keyboardType = 'default', placeholder }: {
   label: string; value: string; onChange(value: string): void; editable?: boolean; multiline?: boolean;
@@ -20,18 +21,24 @@ export function CommerceField({ label, displayLabel, hint, value, onChange, edit
 export function ReservationDetails({ reservation, staff = false }: { reservation: PickupReservation; staff?: boolean }) {
   const approved = reservation.status === 'approved';
   const declined = reservation.status === 'rejected';
+  const cancellation = pickupCancellationNotice(reservation, staff);
   const explanation = reservation.status === 'requested'
     ? staff ? 'お名前・商品・日時を確認し、受付できるかお返事してください。' : 'まだ確定していません。お店からの返答をお待ちください。'
     : approved ? staff ? 'お取り置きは確定済みです。商品をお渡ししたら完了にしてください。' : 'お取り置きできます。受取希望日時にお店へお越しください。'
     : declined ? '今回のご依頼はお受けできませんでした。ご不明な点はチャットでご相談ください。'
     : reservation.status === 'collected' ? '商品のお渡しが完了しています。'
     : reservation.status === 'expired' ? '確定前に受取希望日時を過ぎたご依頼です。必要な場合はお店へご相談ください。'
-    : reservation.status === 'cancelled' ? 'このお取り置きはキャンセルされています。' : '詳しい状況はお店へご確認ください。';
+    : reservation.status === 'cancelled' ? cancellation?.kind === 'cancelled' ? cancellation.body : 'このお取り置きはキャンセルされています。' : '詳しい状況はお店へご確認ください。';
   return <View style={commerceStyles.details}>
     <View style={[commerceStyles.statusBanner, !['requested', 'approved', 'rejected'].includes(reservation.status) && commerceStyles.statusPast, approved && commerceStyles.statusApproved, declined && commerceStyles.statusDeclined]}>
-      <Text style={[commerceStyles.statusTitle, declined && { color: theme.danger }]}>{reservationStatusLabel(reservation.status)}</Text>
+      <Text style={[commerceStyles.statusTitle, declined && { color: theme.danger }]}>{cancellation?.kind === 'cancelled' ? cancellation.title : reservationStatusLabel(reservation.status)}</Text>
       <Text style={commerceStyles.statusExplanation}>{explanation}</Text>
     </View>
+    {cancellation && cancellation.kind !== 'cancelled' && <View style={[commerceStyles.lifecycleNotice, cancellation.kind === 'held' && commerceStyles.lifecycleHeld]}>
+      <View style={commerceStyles.noticeHeading}><PickupIllustration kind={cancellation.kind === 'held' ? 'held' : 'today'} size={32} /><Text style={[commerceStyles.lifecycleTitle, { flex: 1 }]}>{cancellation.title}</Text></View>
+      {cancellation.deadline && <Text style={commerceStyles.lifecycleDeadline}>{cancellation.deadline}</Text>}
+      <Text style={commerceStyles.lifecycleBody}>{cancellation.body}</Text>
+    </View>}
     <Text style={commerceStyles.productTitle}>{reservation.productName}</Text>
     <View style={commerceStyles.pickupSummary}>
       <Text style={styles.label}>受取希望日時</Text>
@@ -89,4 +96,18 @@ export const commerceStyles = StyleSheet.create({
   notice: { padding: 14, gap: 6, borderRadius: 12, backgroundColor: '#F6EFE2' },
   sectionTitle: { fontFamily: theme.bodyFont, fontSize: 18, lineHeight: 29, fontWeight: '700', color: theme.ink },
   compactButton: { minHeight: 48, paddingVertical: 8, paddingHorizontal: 12, alignSelf: 'flex-end' },
+  policyNotice: { padding: 16, gap: 16, borderRadius: 14, borderWidth: 1, borderColor: theme.line, backgroundColor: theme.pale },
+  policyStep: { gap: 5, paddingTop: 10, borderTopWidth: 1, borderColor: theme.line },
+  policyStepTime: { fontFamily: theme.bodyFont, fontSize: 15, lineHeight: 25, color: theme.green, fontWeight: '700' },
+  policyConsent: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8 },
+  policyCheck: { width: 26, height: 26, borderWidth: 1, borderColor: theme.green, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
+  policyCheckSelected: { backgroundColor: theme.green },
+  policyCheckmark: { fontFamily: theme.bodyFont, color: theme.white, fontWeight: '700', fontSize: 19, lineHeight: 25 },
+  policyConsentText: { fontFamily: theme.bodyFont, flex: 1, minWidth: 0, fontSize: 15, lineHeight: 25, color: theme.ink },
+  lifecycleNotice: { padding: 14, gap: 6, borderRadius: 12, borderWidth: 1, borderColor: theme.line, backgroundColor: '#F6EFE2' },
+  lifecycleHeld: { backgroundColor: theme.pale, borderColor: theme.green },
+  lifecycleTitle: { fontFamily: theme.bodyFont, color: theme.green, fontSize: 15, lineHeight: 25, fontWeight: '700' },
+  lifecycleDeadline: { fontFamily: theme.bodyFont, color: theme.ink, fontSize: 17, lineHeight: 27, fontWeight: '600' },
+  lifecycleBody: { fontFamily: theme.bodyFont, color: theme.ink, fontSize: 14, lineHeight: 24 },
+  noticeHeading: { flexDirection: 'row', alignItems: 'center', gap: 10 },
 });

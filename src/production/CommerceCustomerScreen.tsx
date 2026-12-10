@@ -4,8 +4,9 @@ import type { CommerceApi, CommerceCapabilities, PickupOffer, PickupReservation 
 import { normalizePickupName, normalizePickupPhone } from '../../shared/pickupContact';
 import { Button, Card, Heading, Muted, styles } from '../ui';
 import { CommerceField, ReservationDetails, commerceStyles } from './CommerceUi';
-import { defaultPickupFields, isCommerceAccessError, mergeReservation, parsePickupDateTime, pickupDateChoices, positiveWholeNumber, yen } from './commercePresentation';
+import { defaultPickupFields, isCommerceAccessError, mergeReservation, parsePickupDateTime, pickupDateChoices, pickupPolicyState, pickupRequestResultMessage, positiveWholeNumber, yen } from './commercePresentation';
 import { ReservationChat } from './ReservationChat';
+import { PickupIllustration } from './PickupIllustration';
 
 export interface CommerceCustomerScreenProps {
   api: CommerceApi;
@@ -42,6 +43,7 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
   const [note, setNote] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  const [acceptedPolicyVersion, setAcceptedPolicyVersion] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,11 +62,15 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
   const scope = `${accountKey ?? 'public'}:${canReserve ? 'member' : 'visitor'}`;
   currentScope.current = scope;
   const rows = canReserve && accountKey && privateRows.key === accountKey ? privateRows.rows : [];
+  const pickupPolicy = pickupPolicyState(capabilities);
+  const policyVersion = pickupPolicy.version;
+  const policyAgreed = policyVersion !== null && acceptedPolicyVersion === policyVersion;
 
   useEffect(() => { alive.current = true; return () => { alive.current = false; generation.current++; }; }, []);
+  useEffect(() => { setAcceptedPolicyVersion(null); }, [policyVersion]);
 
   const clearSelection = useCallback(() => {
-    setSelected(null); setCustomerName(''); setCustomerPhone(''); setNote(''); setQuantity('1');
+    setSelected(null); setCustomerName(''); setCustomerPhone(''); setNote(''); setQuantity('1'); setAcceptedPolicyVersion(null);
   }, []);
 
   const report = useCallback((cause: unknown) => {
@@ -160,6 +166,8 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
 
   async function requestReservation() {
     if (!selected || !accountKey || !canReserve) return;
+    if (pickupPolicy.kind === 'unavailable') throw new Error('取り置きの受付ルールを確認できません。最新状態に更新して、もう一度ご確認ください。');
+    if (policyVersion && !policyAgreed) throw new Error('受取時刻30分後の自動キャンセルについて確認し、同意してください。');
     if (!customerName.trim()) throw new Error('お名前を入力してください。');
     const normalizedName = normalizePickupName(customerName);
     if (!normalizedName) throw new Error('お名前は80文字以内で入力してください。');
@@ -172,16 +180,18 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
       quantity: positiveWholeNumber(quantity, '数量', 99),
       desiredPickupAt: parsePickupDateTime(pickupDate, pickupTime), note: note.trim(),
       customerName: normalizedName, customerPhone: normalizedPhone,
+      ...(policyVersion ? { acceptedPickupPolicyVersion: policyVersion } : {}),
     });
     if (!alive.current || currentScope.current !== scope) return;
     setPrivateRows((current) => ({ key, rows: mergeReservation(current.key === key ? current.rows : [], requested) }));
     clearSelection();
     setFocusedReservationId(null);
     setSection('reservations');
-    setMessage('お店へ取り置きを依頼しました。お店の承認後に確定します。お支払いは受取時に店頭でお願いします。');
+    setMessage(pickupRequestResultMessage(requested));
   }
 
-  const canRequest = capabilities?.schemaReady && capabilities.reservationsEnabled && capabilities.paymentMode === 'in_store';
+  const canRequest = capabilities?.schemaReady && capabilities.reservationsEnabled && capabilities.paymentMode === 'in_store'
+    && pickupPolicy.kind !== 'unavailable';
   let quantityValue: number | null = null;
   try { quantityValue = positiveWholeNumber(quantity, '数量', 99); } catch { /* Keep invalid drafts editable. */ }
   const total = selected && quantityValue !== null ? selected.priceYen * quantityValue : null;
@@ -256,7 +266,21 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
           <Muted>税込・商品を受け取る際に店頭でお支払い</Muted>
         </View>
         <View style={commerceStyles.notice}><Text style={styles.label}>お店の承認後に確定します</Text><Muted>申し込んだ時点では確定していません。「申込状況」でお店からの返答をご確認ください。</Muted></View>
-        <Button label="この内容で取り置きを依頼" disabled={busy || !canRequest || !canReserve} loading={busy} onPress={() => { void run(requestReservation); }} />
+        {policyVersion && <View style={commerceStyles.policyNotice}>
+          <View style={commerceStyles.noticeHeading}><PickupIllustration kind="package" size={36} /><Text style={[commerceStyles.sectionTitle, { flex: 1 }]}>お受け取りのお願い</Text></View>
+          <View style={commerceStyles.policyStep}><Text style={commerceStyles.policyStepTime}>受取30分前</Text><Muted>確定した取り置きは、通知をオンにしている場合にお知らせします。</Muted></View>
+          <View style={commerceStyles.policyStep}><Text style={commerceStyles.policyStepTime}>受取時刻を過ぎたら</Text><Muted>お受け取り前の確定した取り置きについて、通知でお知らせします。</Muted></View>
+          <View style={commerceStyles.policyStep}><Text style={commerceStyles.policyStepTime}>受取時刻の30分後</Text><Text style={styles.body}>お店が停止しない限り、自動キャンセルされます。お店の承認前の依頼にも適用されます。</Text></View>
+          <Muted>遅れる場合は、早めにチャットやお電話でお店へご連絡ください。メッセージを送るだけでは自動キャンセルは止まりません。お店からの返答をご確認ください。</Muted>
+          <Pressable accessibilityRole="checkbox" accessibilityLabel="受取時刻30分後の自動キャンセルについて確認し、同意する"
+            accessibilityState={{ checked: policyAgreed, disabled: busy }} aria-checked={policyAgreed} disabled={busy}
+            style={commerceStyles.policyConsent} onPress={() => setAcceptedPolicyVersion(policyAgreed ? null : policyVersion)}>
+            <View style={[commerceStyles.policyCheck, policyAgreed && commerceStyles.policyCheckSelected]}><Text style={commerceStyles.policyCheckmark}>{policyAgreed ? '✓' : ''}</Text></View>
+            <Text style={commerceStyles.policyConsentText}>受取時刻30分後の自動キャンセルについて確認し、同意します</Text>
+          </Pressable>
+        </View>}
+        {pickupPolicy.kind === 'unavailable' && <Muted>取り置きの受付ルールを確認できません。「最新状態に更新」から、もう一度ご確認ください。</Muted>}
+        <Button label="この内容で取り置きを依頼" disabled={busy || !canRequest || !canReserve || Boolean(policyVersion && !policyAgreed)} loading={busy} onPress={() => { void run(requestReservation); }} />
         <Button label="商品一覧に戻る" variant="ghost" disabled={busy} onPress={clearSelection} />
       </View>
     </Card> : <>
@@ -267,7 +291,7 @@ function CommerceCustomerSession({ api, accountKey, canReserve, onRequireLogin, 
         <Text style={commerceStyles.price}>{yen(offer.priceYen)}<Text style={styles.muted}> / 個（税込）</Text></Text>
         <Button label={`${offer.name}を選ぶ`} disabled={busy || !canRequest} onPress={() => {
           if (!canReserve) { onRequireLogin?.(); return; }
-          const fields = defaultPickupFields(); setPickupDate(fields.date); setPickupTime(fields.time); setSelected(offer); setQuantity('1'); setNote(''); setCustomerName(''); setCustomerPhone(''); setError(null); setMessage(null);
+          const fields = defaultPickupFields(); setPickupDate(fields.date); setPickupTime(fields.time); setSelected(offer); setQuantity('1'); setNote(''); setCustomerName(''); setCustomerPhone(''); setAcceptedPolicyVersion(null); setError(null); setMessage(null);
         }} />
       </Card>) : !loading && !error && <Card style={commerceStyles.smallCard}><Text style={styles.label}>現在、取り置きできる商品はありません。</Text><Muted>商品が追加されるまでお待ちください。</Muted></Card>}
       {loading && !offers.length && <Muted>商品を読み込んでいます。</Muted>}

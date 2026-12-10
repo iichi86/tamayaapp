@@ -150,6 +150,8 @@ export async function createProductionApp(options: ProductionAppOptions) {
         commerceApiVersion: 3,
         pushTestVersion: 1,
         distinctReservationNotifications: true,
+        pickupLifecycleVersion: 1,
+        pickupLifecycleReady: Boolean(options.commerce && await options.commerce.db.lifecycleSchemaReady?.()),
         birthdayRewardsVersion: 1,
         birthdayRewardsReady: Boolean(await db.birthdayRewardsReady?.()),
         commerceSchemaReady: Boolean(options.commerce && await options.commerce.db.schemaReady()),

@@ -13,6 +13,7 @@ import type { ProductionApi } from './ports';
 import { scanStaffVisit } from './staffScan';
 import { CommerceStaffPanel } from './CommerceStaffPanel';
 import { StaffManagementContents, type StaffManagementEntry } from './StaffManagementContents';
+import { usePickupDashboard } from './usePickupDashboard';
 
 interface Props {
   api: ProductionApi;
@@ -36,17 +37,18 @@ type Confirmation =
   | { kind: 'staff'; uid: string; role: StaffRole; active: boolean }
   | { kind: 'notice'; noticeId: string; title: string };
 
-type StaffWorkspace = 'contents' | 'members' | 'products' | 'requests' | 'sale' | 'notices' | 'owner';
+type StaffWorkspace = 'contents' | 'members' | 'products' | 'requests' | 'today' | 'overdue' | 'held' | 'sale' | 'notices' | 'owner';
 const workspaceTitles: Record<Exclude<StaffWorkspace, 'contents'>, string> = {
   members: '会員証・スタンプ', products: 'メニューリスト', requests: 'お客様からの取り置き依頼',
   sale: 'タイムセール配信', notices: 'お知らせ', owner: 'スタッフ管理',
+  today: '今日のお渡し一覧', overdue: '受取時刻を過ぎた取り置き', held: '自動キャンセル停止中の取り置き',
 };
 
 function isAccessError(cause: unknown): boolean {
   if (typeof cause !== 'object' || cause === null) return false;
   const code = 'code' in cause ? String(cause.code) : '';
   const status = 'status' in cause ? Number(cause.status) : 0;
-  return status === 401 || status === 403 || ['FORBIDDEN', 'STAFF_REQUIRED', 'OWNER_REQUIRED', 'UNAUTHENTICATED'].includes(code);
+  return status === 401 || status === 403 || status === 410 || ['ACCOUNT_DELETING', 'FORBIDDEN', 'STAFF_REQUIRED', 'OWNER_REQUIRED', 'UNAUTHENTICATED'].includes(code);
 }
 
 function dateTime(value: string): string {
@@ -118,6 +120,9 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
     onError?.(text);
   }, [onError]);
 
+  const pickup = usePickupDashboard({ api: api.commerce, accountKey: staff.uid, enabled: !permissionLost,
+    refreshKey: commerceRefreshKey, onPermissionLost: reportError });
+
   const refresh = useCallback(async () => {
     const version = ++refreshVersion.current;
     const isCurrent = () => alive.current && version === refreshVersion.current;
@@ -139,6 +144,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   // hold up the next customer or turn a successful award into a failed action.
   function refreshAfterChange() {
     void refresh().catch(reportError);
+    void pickup.refresh();
     void onChanged().catch(reportError);
   }
 
@@ -245,12 +251,22 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
     timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(new Date());
   const stampedToday = member?.stampHistory.some((stamp) => stamp.japanDate === today);
-  const commerceWorkspace = workspace === 'products' || workspace === 'requests' || workspace === 'sale';
+  const commerceWorkspace = workspace === 'products' || workspace === 'requests' || workspace === 'sale'
+    || workspace === 'today' || workspace === 'overdue' || workspace === 'held';
+  const pickupCounts = pickup.dashboard?.counts;
+  const newPickupTools = Boolean(api.commerce?.getStaffDashboard && api.commerce?.getStaffReservationsPage);
   const contents: StaffManagementEntry<StaffWorkspace>[] = [
+    ...(newPickupTools ? [{ key: 'today' as const, title: '今日のお渡し一覧', description: '今日の受取予定を、時刻順ですぐに確認',
+      illustration: 'today' as const, badge: pickupCounts ? `今日のお渡し ${pickupCounts.today}件` : pickup.loading ? '件数を確認しています' : '準備中', disabled: !pickup.ready }] : []),
+    ...(api.commerce ? [{ key: 'requests' as const, title: 'お客様からの取り置き依頼', description: '申込内容の確認、受付可否のお返事、チャット',
+      illustration: 'pending' as const, badge: pickupCounts ? `確認待ち ${pickupCounts.requested}件` : undefined }] : []),
+    ...(pickupCounts?.overdue ? [{ key: 'overdue' as const, title: '受取時刻を過ぎた取り置き', description: '日付をまたいだ取り置きも、連絡状況をご確認ください',
+      illustration: 'overdue' as const, badge: `受取時刻超過 ${pickupCounts.overdue}件` }] : []),
+    ...(pickupCounts?.held ? [{ key: 'held' as const, title: '自動キャンセル停止中の取り置き', description: 'お客様との連絡後に、お渡し状況を確認',
+      illustration: 'held' as const, badge: `停止中 ${pickupCounts.held}件` }] : []),
     { key: 'members', title: '会員証・スタンプ', description: '会員QRの読み取り、スタンプ付与、特典の利用' },
     ...(api.commerce ? [
       { key: 'products' as const, title: 'メニューリスト', description: 'お菓子の追加・編集、価格や公開状況の設定' },
-      { key: 'requests' as const, title: 'お客様からの取り置き依頼', description: '申込内容の確認、受付可否のお返事、チャット' },
       { key: 'sale' as const, title: 'タイムセール配信', description: '希望するお客様へのお知らせ通知' },
     ] : []),
     { key: 'notices', title: 'お知らせ', description: 'アプリに掲載するお知らせの追加・編集・削除' },
@@ -287,9 +303,16 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
         </Card>
       ) : (
         <>
-          {workspace === 'contents' && <StaffManagementContents entries={contents} onSelect={openWorkspace} disabled={disabled} />}
+          {workspace === 'contents' && <>
+            {pickup.error && <View style={s.errorBox}><Muted>{pickup.error}</Muted><Button label="取り置き件数を更新" variant="secondary" onPress={() => { void pickup.refresh(); }} /></View>}
+            <StaffManagementContents entries={contents} onSelect={openWorkspace} disabled={disabled} />
+            {pickup.dashboard && <Muted>取り置き件数の確認日時 {dateTime(pickup.dashboard.now)}</Muted>}
+          </>}
           {api.commerce && commerceWorkspace && <CommerceStaffPanel key={staff.uid + ':' + workspace} api={api.commerce} accountKey={staff.uid}
-            initiallyOpen initialSection={workspace} onBackToContents={() => openWorkspace('contents')} refreshKey={commerceRefreshKey} onChanged={onChanged} onPermissionLost={reportError} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedChatHandled} />}
+            initiallyOpen initialSection={workspace === 'today' || workspace === 'overdue' || workspace === 'held' ? 'requests' : workspace}
+            initialReservationFilter={workspace === 'today' || workspace === 'overdue' || workspace === 'held' ? workspace : 'all'}
+            onBackToContents={() => openWorkspace('contents')} refreshKey={commerceRefreshKey}
+            onChanged={async () => { void pickup.refresh(); await onChanged(); }} onPermissionLost={reportError} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedChatHandled} />}
           {(workspace === 'contents' || workspace === 'members') && <>
           <View style={s.metrics}>
             {[
@@ -305,6 +328,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
           <Button label="最新の情報に更新" variant="ghost" disabled={disabled} loading={busy} onPress={() => {
             void run(async () => {
               await refresh();
+              await pickup.refresh();
               if (member) setMember(await api.staffMember(member.id));
               await onChanged();
             });
