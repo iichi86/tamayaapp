@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { flushSync } from 'react-dom';
 import { ScrollView, Text, TextInput, View } from 'react-native';
 import { BackButton } from '../../src/components/BackButton';
 import { Button } from '../../src/ui';
@@ -37,7 +38,13 @@ function Fixture() {
       unmount: () => setMounted(false), remount: () => setMounted(true),
       openDetail: () => { anchor.current = scroll.controller.capture(); setRoute('detail'); scroll.controller.restore(0); },
       backToList: () => { setRoute('list'); scroll.controller.restore(anchor.current); },
-      queuedScopeChange: () => { scroll.controller.restore(1500); setScope('new-scope'); },
+      queuedScopeChange: () => {
+        scroll.controller.restore(1500);
+        // Commit the identity change before the deferred frame. An ordinary
+        // setState from this test API may legitimately commit after that RAF;
+        // this scenario specifically verifies cancellation after the commit.
+        flushSync(() => setScope('new-scope'));
+      },
       restore: () => scroll.controller.restore(1200), grow: () => setRows(65),
     };
   });

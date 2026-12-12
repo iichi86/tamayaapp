@@ -247,7 +247,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const staffVisible = !!(staffMode && account?.staff?.active && store && storeFresh);
   const staffScope = staffVisible && account?.staff ? `${account.staff.uid}:${account.staff.role}` : null;
   const staffMutation = useScopedMutation(staffScope);
-  const customerMutation = useScopedMutation(!staffVisible && tab === 'メニューリスト' && user?.emailVerified ? `${user.uid}:customer-menu` : null);
+  const customerMutation = useScopedMutation(!staffVisible && tab === 'メニューリスト' && user?.emailVerified ? `${user.uid}:customer-menu:${member ? 'member' : 'visitor'}` : null);
   const navigation = useScreenNavigation(`${user?.uid ?? 'public'}:${user?.emailVerified ? 'verified' : 'unverified'}:${staffVisible ? `staff:${account?.staff?.role}` : tab}`);
   const backAction = useRef<ScreenBackAction | null>(null);
   const qr = user?.emailVerified && qrRecord?.uid === user.uid && qrRecord.memberId === member?.id ? qrRecord.data : null;
