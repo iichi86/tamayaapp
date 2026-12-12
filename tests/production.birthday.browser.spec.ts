@@ -138,7 +138,8 @@ test('real birthday registration issues 300 yen once and staff confirm the 500 y
     await expect(card.getByText('登録した誕生月', { exact: true })).toBeVisible();
     const couponButton = customer.page.getByRole('button', { name: `${coupon.benefit.label}、未使用。詳細を開く`, exact: true });
     await expect(couponButton).toBeVisible();
-    await expect(couponButton.getByText(`有効期限 ${inclusiveDeadline}`, { exact: true })).toBeVisible();
+    await expect(couponButton.getByText('有効期限', { exact: true })).toBeVisible();
+    await expect(couponButton.getByText(inclusiveDeadline, { exact: true })).toBeVisible();
     expect(birthdayRequests).toEqual([{ path: apiBase + '/me/birthday', body: { month,
       acceptedTermsVersion: store.legal.termsVersion, acceptedPrivacyVersion: store.legal.privacyVersion } }]);
     await couponButton.click();

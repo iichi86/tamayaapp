@@ -23,11 +23,15 @@ import { usePushNotifications } from './usePushNotifications';
 import { reservationNotificationIntent, type NotificationTarget } from './pushNotificationCore';
 import { PasswordField } from './PasswordField';
 import { BirthdayRewardCard } from './BirthdayRewardCard';
+import { RewardTicket } from './RewardTicket';
+import { StampCelebration } from './StampCelebration';
+import { useStampCelebration } from './useStampCelebration';
 
 const tabs = ['ホーム', '会員証', 'メニューリスト', '特典', 'お店'] as const;
 const tabIllustrations: WagashiTabKind[] = ['home', 'member', 'pickup', 'rewards', 'shop'];
 type Tab = typeof tabs[number];
 type LegalPage = 'terms' | 'privacy' | 'support';
+type MemberQrRecord = { uid: string; memberId: string; data: MemberPresentation };
 const labels = { available: '未使用', used: '使用済み', expired: '期限切れ' };
 const date = (value: string) => new Date(value).toLocaleString('ja-JP', {
   timeZone: 'Asia/Tokyo', year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
@@ -63,14 +67,14 @@ function Consent({ checked, onChange, onLegal }: { checked: boolean; onChange: (
     </Pressable>
   </View>;
 }
-function Progress({ member, store }: { member: ServerMember; store: StoreInfo }) {
+function Progress({ member, store, compact = false, animationKey }: { member: ServerMember; store: StoreInfo; compact?: boolean; animationKey?: string | null }) {
   const required = store.reward.stampsRequired;
   return <View style={{ gap: 18 }}>
     <View style={s.progressRow}>
-      <View><Text style={styles.label}>ご来店スタンプ</Text><Text style={s.count}>{member.stamps}<Text style={s.unit}> / {required} 個</Text></Text></View>
-      <View><Muted>次の特典まで</Muted><Text style={s.remaining}>あと {Math.max(0, required - member.stamps)} 個</Text></View>
+      <View><Text style={styles.label}>ご来店スタンプ</Text><Text style={[s.count, compact && s.compactCount]}>{member.stamps}<Text style={s.unit}> / {required} 個</Text></Text></View>
+      <View><Muted>次の特典まで</Muted><Text style={[s.remaining, compact && s.compactRemaining]}>あと {Math.max(0, required - member.stamps)} 個</Text></View>
     </View>
-    <StampCollection required={required} collected={member.stamps} />
+    <StampCollection required={required} collected={member.stamps} animationKey={animationKey} />
   </View>;
 }
 function RuleNote({ store }: { store: StoreInfo }) {
@@ -170,7 +174,12 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const [deleting, setDeleting] = useState(false);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteConfirmation, setDeleteConfirmation] = useState('');
-  const [qrRecord, setQrRecord] = useState<{ uid: string; memberId: string; data: MemberPresentation } | null>(null);
+  const [qrRecord, setQrRecord] = useState<MemberQrRecord | null>(null);
+  const qrRecordRef = useRef<MemberQrRecord | null>(null);
+  const publishQrRecord = useCallback((value: MemberQrRecord | null) => {
+    qrRecordRef.current = value;
+    setQrRecord(value);
+  }, []);
   const [qrFailure, setQrFailure] = useState<string | null>(null);
   const [qrRetry, setQrRetry] = useState(0);
   const [now, setNow] = useState(Date.now());
@@ -180,6 +189,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const refreshCount = useRef(0);
   const actionLock = useRef(false);
   const qrVersion = useRef(0);
+  const pendingMemberReads = useRef(new Map<string, number>());
   const serverStoreReceived = useRef(false);
   const user = session.user;
   // A changed Firebase session must never render another account's cached data, even for one frame.
@@ -191,6 +201,11 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
     ? `${account.memberPresentation.qr}:${account.memberPresentation.expiresAt}` : null;
   const accountPending = session.loading || !!(user?.emailVerified && (accountStatus?.uid !== user.uid || accountStatus.state === 'loading'));
   const waitingForAccountQr = !qr && accountPending;
+  const qrScreen = tab === 'ホーム' || tab === '会員証';
+  const celebration = useStampCelebration({
+    accountKey: user?.emailVerified ? user.uid : null, member,
+    required: store?.reward.stampsRequired ?? 5, active: appActive && !staffMode && qrScreen,
+  });
   const { width } = useWindowDimensions();
 
   useEffect(() => { setAgreed(false); }, [store?.legal.termsVersion, store?.legal.privacyVersion]);
@@ -207,12 +222,15 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
 
   const refresh = useCallback(async (options?: { memberOnly?: boolean; quiet?: boolean }) => {
     const version = ++requestVersion.current;
-    const identityKey = user?.uid ?? null;
+    // reloadUser can publish a newly verified session while an existing button
+    // handler still holds the previous render's refresh callback.
+    const readUser = auth.getSnapshot().user;
+    const identityKey = readUser?.uid ?? null;
     const isCurrent = () => version === requestVersion.current && (auth.getSnapshot().user?.uid ?? null) === identityKey;
     const publicVersion = options?.memberOnly ? publicReadVersion.current : ++publicReadVersion.current;
     const isPublicCurrent = () => publicVersion === publicReadVersion.current;
     if (!options?.quiet) { refreshCount.current++; setRefreshing(true); }
-    if (identityKey && user?.emailVerified) setAccountStatus({ uid: identityKey, state: 'loading' });
+    if (identityKey && readUser?.emailVerified) setAccountStatus({ uid: identityKey, state: 'loading' });
     // Start all reads together and publish each result immediately. A slow notice
     // response must never hold up an already authenticated member's card.
     const reads: Promise<void>[] = [];
@@ -230,19 +248,30 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       reads.push(api.notices().then((value) => { if (isPublicCurrent()) { setNotices(value); setNoticesFailure(null); } })
         .catch((error: unknown) => { if (isPublicCurrent()) setNoticesFailure(errorText(error)); }));
     }
-    if (identityKey && user?.emailVerified) {
+    if (identityKey && readUser?.emailVerified) {
+      pendingMemberReads.current.set(identityKey, (pendingMemberReads.current.get(identityKey) ?? 0) + 1);
       reads.push(api.me().then((value) => {
         if (!isCurrent()) return;
         setAccountRecord({ uid: identityKey, data: value });
         setAccountStatus({ uid: identityKey, state: 'ready' });
         setAccountFailure(null);
         if (!value.staff?.active) setStaffMode(false);
-        if (!value.member) { qrVersion.current++; setQrRecord(null); }
+        if (!value.member) { qrVersion.current++; publishQrRecord(null); }
         else if (value.memberPresentation && isCurrentMemberPresentation(value.memberPresentation, Date.now())) {
           // The account and its presentation arrive in one authenticated response.
           // No second token verification/DB read is needed just to show the card.
-          qrVersion.current++;
-          setQrRecord({ uid: identityKey, memberId: value.member.id, data: value.memberPresentation });
+          const current = qrRecordRef.current;
+          // A balance response may still contain the previous temporary QR
+          // while its dedicated renewal has already returned a newer one.
+          const sameMember = current?.uid === identityKey && current.memberId === value.member.id;
+          const presentation = sameMember && current.data.expiresAt !== null && value.memberPresentation.expiresAt !== null
+            && isCurrentMemberPresentation(current.data, Date.now())
+            && Date.parse(current.data.expiresAt) > Date.parse(value.memberPresentation.expiresAt)
+            ? current.data : value.memberPresentation;
+          if (!current || current.uid !== identityKey || current.memberId !== value.member.id
+            || current.data.qr !== presentation.qr || current.data.expiresAt !== presentation.expiresAt
+            || current.data.kind !== presentation.kind) qrVersion.current++;
+          publishQrRecord({ uid: identityKey, memberId: value.member.id, data: presentation });
           setQrFailure(null);
         }
       }).catch((error: unknown) => {
@@ -250,15 +279,19 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
         setAccountStatus({ uid: identityKey, state: 'failed' });
         if (!options?.quiet || isUnauthorized(error)) setAccountFailure(errorText(error));
         if (isUnauthorized(error)) {
-          qrVersion.current++; setQrRecord(null); setAccountRecord(null); setStaffMode(false); setCouponId(null);
+          qrVersion.current++; publishQrRecord(null); setAccountRecord(null); setStaffMode(false); setCouponId(null);
         }
+      }).finally(() => {
+        const remaining = (pendingMemberReads.current.get(identityKey) ?? 1) - 1;
+        if (remaining > 0) pendingMemberReads.current.set(identityKey, remaining);
+        else pendingMemberReads.current.delete(identityKey);
       }));
     }
     await Promise.all(reads);
     // Quiet background polling keeps the last successful snapshot on transient
     // failure; explicit refresh still reports the failure once in the banner.
     if (!options?.quiet) { refreshCount.current = Math.max(0, refreshCount.current - 1); setRefreshing(refreshCount.current > 0); }
-  }, [api, auth, publicStoreCache, user?.uid, user?.emailVerified]);
+  }, [api, auth, publicStoreCache, user?.uid, user?.emailVerified, publishQrRecord]);
   const onPushEvent = useCallback((target: NotificationTarget, source: 'received' | 'response') => {
     const current = auth.getSnapshot();
     if (current.loading || !current.user?.emailVerified) return;
@@ -300,7 +333,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
     contentScroll.current?.scrollTo({ y: 0, animated: false });
   }, [tab, staffMode, requestedReservationId, requestedChatReservationId, commerceRefreshKey]);
   useEffect(() => {
-    setAccountRecord(null); setAccountStatus(null); setQrRecord(null); setQrFailure(null); setCouponId(null); setStaffMode(false); setMenu(false);
+    setAccountRecord(null); setAccountStatus(null); publishQrRecord(null); setQrFailure(null); setCouponId(null); setStaffMode(false); setMenu(false);
     // Leave registration, verification and the member-card route in place on login.
     // Only the private pickup session needs to leave its tab when identity changes.
     setTab(current => current === 'メニューリスト' ? 'ホーム' : current);
@@ -320,24 +353,30 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
         // Normal getIdToken refreshes expired Firebase tokens; force-reloading
         // Firebase on every focus used to duplicate the startup requests.
         void refresh({ quiet: true });
-      } else { qrVersion.current++; setQrRecord(null); }
+      } else { qrVersion.current++; publishQrRecord(null); }
       setAppActive(state === 'active');
     });
     return () => listener.remove();
   }, [auth, refresh]);
   useEffect(() => {
-    if (!appActive || !user?.emailVerified || staffMode || !['会員証', '特典'].includes(tab)) return;
-    // Another device may have awarded a stamp while this screen remains open.
-    const timer = setInterval(() => { void refresh({ memberOnly: true, quiet: true }); }, 30_000);
+    if (!appActive || !user?.emailVerified || !member || staffMode || !['ホーム', '会員証', '特典'].includes(tab)) return;
+    // A checkout should reveal the staff-awarded stamp promptly. Never overlap
+    // poll requests when a mobile connection takes longer than the interval.
+    let inFlight = false;
+    const timer = setInterval(() => {
+      if (inFlight || (pendingMemberReads.current.get(user.uid) ?? 0) > 0) return;
+      inFlight = true;
+      void refresh({ memberOnly: true, quiet: true }).finally(() => { inFlight = false; });
+    }, qrScreen ? 5_000 : 30_000);
     return () => clearInterval(timer);
-  }, [appActive, user?.emailVerified, refresh, tab, staffMode]);
+  }, [appActive, user?.uid, user?.emailVerified, member?.id, refresh, tab, staffMode, qrScreen]);
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
   useEffect(() => {
     setQrFailure(null);
-    if (tab !== '会員証' || !member || staffMode || !user?.emailVerified || !appActive || waitingForAccountQr) return;
+    if (!qrScreen || !member || staffMode || !user?.emailVerified || !appActive || waitingForAccountQr) return;
     // Navigating between customer tabs must not refetch an unchanged fixed card.
     // Foregrounding and changing account already clear its in-memory record.
     if (qr?.expiresAt === null && isCurrentMemberPresentation(qr, Date.now())) return;
@@ -351,21 +390,24 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
         const presentation = await api.qr();
         if (!isCurrentMemberPresentation(presentation, Date.now())) throw new Error('会員証を取得できませんでした。もう一度更新してください。');
         if (active && version === qrVersion.current && auth.getSnapshot().user?.uid === uid) {
-          setQrRecord({ uid, memberId, data: presentation }); setQrFailure(null);
+          publishQrRecord({ uid, memberId, data: presentation }); setQrFailure(null);
           const delay = memberPresentationRefreshDelay(presentation, Date.now());
           if (delay !== null) timer = setTimeout(() => { void updateQr(); }, delay);
         }
       } catch (error) {
         if (active && version === qrVersion.current && auth.getSnapshot().user?.uid === uid) {
           setQrFailure(errorText(error));
-          if (isUnauthorized(error)) { setQrRecord(null); setAccountRecord(null); setAccountStatus({ uid, state: 'failed' }); setStaffMode(false); setCouponId(null); setAccountFailure(errorText(error)); }
+          if (isUnauthorized(error)) { publishQrRecord(null); setAccountRecord(null); setAccountStatus({ uid, state: 'failed' }); setStaffMode(false); setCouponId(null); setAccountFailure(errorText(error)); }
           else timer = setTimeout(() => { void updateQr(); }, 30_000);
         }
       }
     }
-    void updateQr();
+    if (qr && isCurrentMemberPresentation(qr, Date.now())) {
+      const delay = memberPresentationRefreshDelay(qr, Date.now());
+      if (delay !== null) timer = setTimeout(() => { void updateQr(); }, delay);
+    } else void updateQr();
     return () => { active = false; qrVersion.current++; clearTimeout(timer); };
-  }, [api, auth, tab, member?.id, staffMode, user?.uid, user?.emailVerified, appActive, qrRetry, embeddedQrKey, waitingForAccountQr]);
+  }, [api, auth, qrScreen, member?.id, staffMode, user?.uid, user?.emailVerified, appActive, qrRetry, embeddedQrKey, waitingForAccountQr]);
   async function run(operation: () => Promise<unknown>, success?: string) {
     if (actionLock.current) return;
     const actionIdentity = auth.getSnapshot().user?.uid ?? null;
@@ -373,7 +415,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
     try { await operation(); if (success) setMessage(success); }
     catch (error) {
       if (isUnauthorized(error) && (auth.getSnapshot().user?.uid ?? null) === actionIdentity) {
-        qrVersion.current++; setAccountRecord(null); setStaffMode(false); setCouponId(null); setQrRecord(null);
+        qrVersion.current++; setAccountRecord(null); setStaffMode(false); setCouponId(null); publishQrRecord(null);
         setAccountStatus(actionIdentity ? { uid: actionIdentity, state: 'failed' } : null); setAccountFailure(errorText(error));
       }
       setMessage(errorText(error));
@@ -383,7 +425,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   async function openLink(url: string) {
     try { await Linking.openURL(url); } catch { setMessage('リンクを開けませんでした。表示された情報をご確認ください。'); }
   }
-  const requireLogin = () => { setTab('会員証'); setStaffMode(false); };
+  const requireLogin = () => { celebration.dismiss(); setTab('会員証'); setStaffMode(false); };
   const available = member?.coupons.filter((item) => item.status === 'available' && Date.parse(item.expiresAt) > now) ?? [];
   function registration() {
     if (session.loading) return <Card><ActivityIndicator color={theme.green} /><Muted>ログイン状態を確認しています</Muted></Card>;
@@ -413,37 +455,54 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   }
   function membership() {
     if (!member) return registration();
-    const qrIsCurrent = qr && isCurrentMemberPresentation(qr, now);
     return <>
-      <Card>
-        <Tag>店頭でご提示ください</Tag><Text style={s.memberName}>{member.nickname} さん</Text>
-        <Text selectable style={styles.body}>会員番号 {member.number}</Text>
-        <View style={s.qrBox}>
-          {qrIsCurrent ? <QRCode value={qr.qr} size={Math.max(140, Math.min(width - 112, 240))} backgroundColor="#FFFFFF" color="#172A20" quietZone={8} />
-            : <><Muted>{qrFailure ?? '会員QRを取得しています。しばらくお待ちください。'}</Muted><Button label="会員証を更新" variant="secondary" onPress={() => { setQrRetry((value) => value + 1); void refresh(); }} /></>}
-        </View>
-        <Muted>このQRはお客様専用の会員証です。店頭スタッフが読み取り、来店を確認してからスタンプをお付けします。</Muted>
-        <Muted>付与結果は自動更新します。すぐに確認する場合は、この画面を下に引いて更新してください。</Muted>
-        {store && <Progress member={member} store={store} />}
-      </Card>
+      {memberCard()}
+      {stampCelebration()}
       <Card><Heading>スタンプ履歴</Heading>{member.stampHistory.length ? member.stampHistory.map((stamp) => <View key={stamp.id} style={s.listItem}>
         <Text style={styles.body}>ご来店　＋1スタンプ</Text><Muted>{date(stamp.createdAt)}</Muted>
       </View>) : <Muted>まだ付与履歴はありません。ご来店時に会員証をご提示ください。</Muted>}</Card>
       {store && <RuleNote store={store} />}
     </>;
   }
+  function memberCard(compact = false) {
+    if (!member) return null;
+    const qrIsCurrent = appActive && qr && isCurrentMemberPresentation(qr, now);
+    return <Card testID={compact ? 'home-member-card' : 'member-card'} style={compact ? s.homeMemberCard : undefined}>
+      <View style={s.memberCardTop}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={s.cardEyebrow}>会員証</Text>
+          <Text style={compact ? s.homeGreeting : s.memberName}>{compact ? `${member.nickname}さん、こんにちは。` : `${member.nickname} さん`}</Text>
+        </View>
+        {compact && <Pressable accessibilityRole="button" accessibilityLabel="会員証を大きく表示" onPress={requireLogin} style={s.enlargeCard}>
+          <Text style={s.smallLink}>大きく表示</Text>
+        </Pressable>}
+      </View>
+      <View style={[s.qrBox, compact && s.homeQrBox]}>
+        {qrIsCurrent ? <View accessible accessibilityRole="image" accessibilityLabel="店頭スタッフ読み取り用の会員QRコード">
+          <QRCode value={qr.qr} size={Math.max(140, Math.min(width - 112, 240))} backgroundColor="#FFFFFF" color="#172A20" quietZone={8} />
+        </View> : <View style={s.qrPlaceholder}>
+          <ActivityIndicator color={theme.green} />
+          <Muted>{!appActive ? 'アプリに戻ると会員QRを更新します。' : qrFailure ?? '会員QRを取得しています。しばらくお待ちください。'}</Muted>
+          {appActive && <Button label="会員証を更新" variant="secondary" onPress={() => { setQrRetry((value) => value + 1); void refresh(); }} />}
+        </View>}
+        <Text selectable style={s.memberNumber}>会員番号 {member.number}</Text>
+        <Text style={s.qrHint}>お会計の際、このQRをご提示ください</Text>
+      </View>
+      {store && <View style={s.cardProgress}><Progress member={member} store={store} compact={compact}
+        animationKey={celebration.event?.kind === 'stamp' ? celebration.event.key : null} /></View>}
+      {!compact && <Muted>店頭スタッフがQRを読み取り、来店を確認してからスタンプをお付けします。付与結果は自動更新します。すぐに確認する場合は、画面を下に引いて更新してください。</Muted>}
+    </Card>;
+  }
+  function stampCelebration() {
+    return <StampCelebration event={celebration.event} active={appActive && !staffMode && qrScreen}
+      onDismiss={celebration.dismiss} onViewRewards={() => setTab('特典')} />;
+  }
   function couponList() {
     if (!member) return <Card><Heading>特典を確認する</Heading><Muted>会員登録・ログイン後に、獲得した特典を確認できます。</Muted><Button label="会員証を開く" onPress={requireLogin} /></Card>;
-    return <><Heading>お持ちの特典</Heading><Muted>使いたい特典を開き、店頭スタッフにご提示ください。</Muted>
+    return <><Heading>お持ちの特典</Heading><Muted>使いたいチケットを開き、店頭スタッフにご提示ください。</Muted>
+      <View style={s.rewardSummary}><Text style={s.rewardSummaryLabel}>使えるチケット</Text><Text style={s.rewardSummaryCount}>{available.length}<Text style={s.rewardSummaryUnit}> 枚</Text></Text></View>
       {!member.coupons.length && <Card><Heading>これからのお楽しみ</Heading><Muted>スタンプを集めると、ここに特典が届きます。</Muted><Button label="会員証を見る" variant="secondary" onPress={requireLogin} /></Card>}
-      {member.coupons.map((item) => {
-        const status = item.status === 'available' && Date.parse(item.expiresAt) <= now ? 'expired' : item.status;
-        return <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`${item.benefit.label}、${labels[status]}。詳細を開く`}
-          onPress={() => setCouponId(item.id)} style={({ pressed }) => [s.couponCard, pressed && { opacity: .75 }]}>
-          <Tag tone={status === 'available' ? 'green' : 'muted'}>{labels[status]}</Tag>
-          <Text style={s.couponTitle}>{item.benefit.label}</Text>{item.source === 'birthday' && <Muted>誕生日特典・割引前の税込500円以上で使えます</Muted>}<Muted>有効期限 {couponDeadline(item)}</Muted><Text style={s.link}>詳細を開く →</Text>
-        </Pressable>;
-      })}
+      {member.coupons.map((item) => <RewardTicket key={item.id} coupon={item} now={now} onPress={() => setCouponId(item.id)} />)}
       {store && user?.emailVerified && api.birthday && <BirthdayRewardCard api={api.birthday} profile={account?.birthday}
         store={store} accountKey={user.uid} onRegistered={() => refresh()} onLegal={setLegal} />}
       {store && <RuleNote store={store} />}
@@ -477,7 +536,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   }
   return <SafeAreaView edges={['top', 'bottom']} style={s.safe}>
     <StatusBar style="dark" /><View style={s.app}>
-      <View style={s.header}><View style={{ flex: 1, gap: 3 }}><Text style={s.brand}>{store?.name ?? 'むさしの玉屋'}</Text><Text style={s.subtitle}>{staffMode ? '店舗スタッフ' : '会員のひろば'}</Text></View>
+      <View style={s.header}><View accessible={false} style={s.brandSeal}><Text accessible={false} style={s.brandSealText}>玉</Text></View><View style={{ flex: 1, gap: 1 }}><Text style={s.brand}>{store?.name ?? 'むさしの玉屋'}</Text><Text style={s.subtitle}>{staffMode ? '店舗スタッフ' : '会員のひろば'}</Text></View>
         <Pressable accessibilityRole="button" accessibilityLabel="アカウントと設定を開く" onPress={() => { setMenu(true); setNickname(member?.nickname ?? ''); }} style={s.menuButton}><Text style={s.link}>設定</Text></Pressable>
       </View>
       {failure && <View style={s.failure} accessibilityRole="alert"><Text style={s.warning}>{failure}</Text><Button label="再読み込み" variant="secondary" onPress={() => { void refresh(); }} /></View>}
@@ -490,18 +549,23 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
               {user?.emailVerified && member && <PushNotificationSettings controller={notifications.controller} snapshot={notifications.snapshot} />}
             </> : <Card><Heading>メニューリスト</Heading><Muted>ただいま受付の準備中です。時間をおいて、もう一度ご確認ください。</Muted></Card>)}
             {tab === 'ホーム' && <>
-              <View style={s.welcome}><Text style={s.welcomeText}>いつものお菓子に、{`\n`}小さなお楽しみを。</Text><Muted>{member ? `${member.nickname}さん、こんにちは。` : 'むさしの玉屋の会員サービスへようこそ。'}</Muted></View>
-              {member ? <Card>{store && <Progress member={member} store={store} />}<Button label="会員証をひらく" onPress={requireLogin} /></Card>
-                : accountPending ? <Card><ActivityIndicator color={theme.green} /><Muted>会員情報を読み込んでいます</Muted><Button label="会員証をひらく" onPress={requireLogin} /></Card>
+              {member ? <>{memberCard(true)}{stampCelebration()}</>
+                : accountPending ? <Card style={s.homeMemberCard}><Heading>会員証</Heading><View style={s.loadingCard}><ActivityIndicator color={theme.green} /><Muted>会員情報を読み込んでいます</Muted></View></Card>
                   : user?.emailVerified && accountStatus?.state === 'failed' ? <Card><Heading>会員情報を確認しています</Heading><Muted>時間をおいて、もう一度読み込んでください。</Muted><Button label="会員情報を再読み込み" onPress={() => { void refresh(); }} /></Card>
-                    : <Card><Heading>ご来店のたびに、ひとつ。</Heading><Muted>無料の会員登録で、来店スタンプと特典をご利用いただけます。</Muted><Button label="会員登録・ログイン" onPress={requireLogin} /></Card>}
-              <Card><Heading>利用できる特典</Heading>{accountPending && !member ? <Muted>会員情報の確認後に表示します。</Muted> : <Text style={s.remaining}>{available.length} 件</Text>}<Button label="特典を見る" variant="secondary" onPress={() => setTab('特典')} /></Card>
+                    : <Card style={s.guestWelcome}><Text style={s.welcomeText}>いつものお菓子に、{`\n`}小さなお楽しみを。</Text><Muted>無料の会員登録で、会員QR・来店スタンプ・特典チケットをご利用いただけます。</Muted><Button label="会員登録・ログイン" onPress={requireLogin} /></Card>}
+              <View style={s.homeRewards}>
+                <View style={s.sectionTitleRow}><Heading>クーポン・特典</Heading>{member && <Text style={s.availableCount}>{available.length}<Text style={s.availableCountUnit}> 枚</Text></Text>}</View>
+                {accountPending && !member ? <Muted>会員情報の確認後に表示します。</Muted>
+                  : available.length ? <RewardTicket coupon={available[0]} now={now} compact onPress={() => setCouponId(available[0].id)} />
+                    : <Muted>{member ? 'スタンプが5個たまると、特典チケットが届きます。' : '会員登録後に、獲得したチケットを確認できます。'}</Muted>}
+                <Button label="クーポン一覧を見る" onPress={() => setTab('特典')} style={s.homeRewardsButton} />
+              </View>
               <Notices notices={notices} />{store && <RuleNote store={store} />}
             </>}
             {tab === '会員証' && membership()}{tab === '特典' && couponList()}{tab === 'お店' && shopPage()}
           </ScrollView>}
       {!staffMode && <View style={s.tabs} accessibilityRole="tablist">{tabs.map((item, index) => <Pressable key={item} accessibilityRole="tab" aria-selected={item === tab} accessibilityState={{ selected: item === tab }} accessibilityLabel={item}
-        onPress={() => { setTab(item); setPendingPushOpenUid(null); onRequestedReservationHandled(); }} style={[s.tab, item === tab && { backgroundColor: theme.pale }]}>
+        onPress={() => { celebration.dismiss(); setTab(item); setPendingPushOpenUid(null); onRequestedReservationHandled(); }} style={[s.tab, item === tab && { backgroundColor: theme.pale }]}>
         <WagashiTabIcon kind={tabIllustrations[index]} selected={item === tab} size={32} /><Text style={[s.tabLabel, item === tab && { color: theme.green, fontWeight: '700' }]}>{item === 'メニューリスト' ? 'メニュー\nリスト' : item}</Text>
       </Pressable>)}</View>}
     </View>
@@ -553,13 +617,34 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
 }
 const s = StyleSheet.create({
   safe: { flex: 1, backgroundColor: theme.cream }, app: { flex: 1, width: '100%', maxWidth: 600, alignSelf: 'center' },
-  header: { flexDirection: 'row', gap: 12, paddingHorizontal: 22, paddingVertical: 15, borderBottomWidth: 1, borderColor: '#E7B2C1', backgroundColor: theme.sakura, alignItems: 'center' },
-  brand: { fontSize: 21, lineHeight: 31, color: theme.ink, fontWeight: '600', fontFamily: theme.headingFont, letterSpacing: 1.2, flexShrink: 1 }, subtitle: { fontFamily: theme.bodyFont, fontSize: 12, lineHeight: 20, color: '#6D4C57', letterSpacing: 1.2 },
+  header: { flexDirection: 'row', gap: 10, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderColor: theme.line, backgroundColor: theme.white, alignItems: 'center' },
+  brandSeal: { width: 38, height: 38, borderRadius: 12, backgroundColor: theme.pale, borderWidth: 1, borderColor: theme.line, alignItems: 'center', justifyContent: 'center' },
+  brandSealText: { fontFamily: theme.bodyFont, fontSize: 23, lineHeight: 30, fontWeight: '600', color: theme.green },
+  brand: { fontSize: 20, lineHeight: 28, color: theme.ink, fontWeight: '700', fontFamily: theme.headingFont, letterSpacing: .5, flexShrink: 1 }, subtitle: { fontFamily: theme.bodyFont, fontSize: 11, lineHeight: 17, color: '#6D4C57', letterSpacing: .6 },
   menuButton: { minHeight: 48, minWidth: 48, padding: 9, alignItems: 'center', justifyContent: 'center' }, link: { fontFamily: theme.bodyFont, fontSize: 16, lineHeight: 25, fontWeight: '600', color: theme.green },
-  content: { padding: 20, paddingBottom: 34, gap: 21 }, loading: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 18, padding: 24 },
+  content: { padding: 16, paddingBottom: 30, gap: 20 }, loading: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 18, padding: 24 },
   welcome: { gap: 14, paddingVertical: 16 }, welcomeText: { fontSize: 27, lineHeight: 44, color: theme.ink, fontWeight: '500', fontFamily: theme.headingFont, letterSpacing: 1.6 },
   progressRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 16 }, count: { fontFamily: theme.bodyFont, fontSize: 52, lineHeight: 68, color: theme.green, fontWeight: '600' },
   unit: { fontFamily: theme.bodyFont, fontSize: 17, fontWeight: '400' }, remaining: { fontFamily: theme.bodyFont, fontSize: 23, lineHeight: 35, color: theme.green, fontWeight: '600' },
+  compactCount: { fontSize: 34, lineHeight: 44 }, compactRemaining: { fontSize: 20, lineHeight: 30 },
+  homeMemberCard: { padding: 18, gap: 12, borderColor: '#E6C7D2', borderRadius: 22 },
+  memberCardTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  cardEyebrow: { fontFamily: theme.bodyFont, fontSize: 12, lineHeight: 19, color: theme.green, fontWeight: '700', letterSpacing: 1 },
+  homeGreeting: { fontFamily: theme.bodyFont, fontSize: 15, lineHeight: 23, color: theme.ink, flexShrink: 1 },
+  enlargeCard: { minWidth: 68, minHeight: 48, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center', borderRadius: 10, backgroundColor: theme.sakuraSoft },
+  smallLink: { fontFamily: theme.bodyFont, fontSize: 12, lineHeight: 20, fontWeight: '600', color: theme.green },
+  homeQrBox: { paddingVertical: 8, gap: 7 }, qrPlaceholder: { minHeight: 190, justifyContent: 'center', alignItems: 'center', gap: 12, maxWidth: '100%' },
+  memberNumber: { fontFamily: theme.bodyFont, fontSize: 13, lineHeight: 21, color: theme.ink, textAlign: 'center' },
+  qrHint: { fontFamily: theme.bodyFont, fontSize: 12, lineHeight: 20, color: theme.muted, textAlign: 'center' },
+  cardProgress: { borderTopWidth: 1, borderColor: theme.line, paddingTop: 14 },
+  loadingCard: { minHeight: 240, alignItems: 'center', justifyContent: 'center', gap: 12 },
+  guestWelcome: { backgroundColor: theme.sakuraSoft, borderColor: theme.line },
+  homeRewards: { gap: 13, paddingVertical: 4 }, sectionTitleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' },
+  availableCount: { fontFamily: theme.bodyFont, fontSize: 27, lineHeight: 37, fontWeight: '700', color: theme.green }, availableCountUnit: { fontSize: 14, fontWeight: '500' },
+  homeRewardsButton: { borderRadius: 26 },
+  rewardSummary: { backgroundColor: theme.sakuraSoft, paddingVertical: 12, paddingHorizontal: 18, borderRadius: 14, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  rewardSummaryLabel: { fontFamily: theme.bodyFont, fontSize: 16, lineHeight: 25, fontWeight: '600', color: theme.green },
+  rewardSummaryCount: { fontFamily: theme.bodyFont, fontSize: 30, lineHeight: 40, fontWeight: '700', color: theme.green }, rewardSummaryUnit: { fontSize: 15, fontWeight: '500' },
   stamps: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 }, stamp: { minWidth: 42, minHeight: 42, padding: 7, borderRadius: 23, borderWidth: 1, borderColor: theme.line, alignItems: 'center', justifyContent: 'center' },
   stampText: { fontFamily: theme.bodyFont, fontSize: 18, lineHeight: 27, color: theme.muted }, memberName: { fontFamily: theme.bodyFont, fontSize: 25, lineHeight: 38, color: theme.ink, fontWeight: '600' },
   qrBox: { alignItems: 'center', gap: 12, backgroundColor: '#FFFFFF', paddingVertical: 16 }, rule: { gap: 9, padding: 18, backgroundColor: theme.sakuraSoft, borderColor: theme.line, borderWidth: 1, borderRadius: 14 },

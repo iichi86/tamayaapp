@@ -75,6 +75,8 @@ jobs:
       - run: node scripts/test-commerce-ui.mjs
       - run: node scripts/test-birthday-ui.mjs
       - run: node scripts/test-pickup-policy-ui.mjs
+      - run: node scripts/test-reward-ticket-ui.mjs
+      - run: node scripts/test-stamp-motion-ui.mjs
       - run: npm run test:production:browser
       - uses: actions/upload-artifact@v4
         if: always()
@@ -87,4 +89,6 @@ jobs:
             test-results/birthday-ui
             test-results/password-ui
             test-results/pickup-policy-ui
+            test-results/reward-ticket-ui
+            test-results/stamp-motion-ui
             docs/screenshots/production
