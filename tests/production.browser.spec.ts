@@ -185,7 +185,10 @@ test('actual email verification, zero-stamp registration, persistence, recovery,
   await expect(page.getByText(`会員番号 ${registered.number}`, { exact: true })).toBeVisible();
   await capture(page, 'member');
   await page.getByRole('tab', { name: 'ホーム', exact: true }).click(); await capture(page, 'home');
-  await page.reload(); await expect(page.getByText('新しい会員さん、こんにちは。', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('tab', { name: 'ホーム', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText(`会員番号 ${registered.number}`, { exact: true })).toBeVisible();
+  expect(await membershipQr(page)).toMatch(/^tamaya-member:v2\./);
   await context.close();
 
   // A new browser context has no prior session/storage, matching another device signing in.

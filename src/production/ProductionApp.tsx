@@ -471,7 +471,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       <View style={s.memberCardTop}>
         <View style={{ flex: 1, gap: 2 }}>
           <Text style={s.cardEyebrow}>会員証</Text>
-          <Text style={compact ? s.homeGreeting : s.memberName}>{compact ? `${member.nickname}さん、こんにちは。` : `${member.nickname} さん`}</Text>
+          {!compact && <Text style={s.memberName}>{member.nickname} さん</Text>}
         </View>
         {compact && <Pressable accessibilityRole="button" accessibilityLabel="会員証を大きく表示" onPress={requireLogin} style={s.enlargeCard}>
           <Text style={s.smallLink}>大きく表示</Text>
@@ -536,7 +536,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   }
   return <SafeAreaView edges={['top', 'bottom']} style={s.safe}>
     <StatusBar style="dark" /><View style={s.app}>
-      <View style={s.header}><View accessible={false} style={s.brandSeal}><Text accessible={false} style={s.brandSealText}>玉</Text></View><View style={{ flex: 1, gap: 1 }}><Text style={s.brand}>{store?.name ?? 'むさしの玉屋'}</Text><Text style={s.subtitle}>{staffMode ? '店舗スタッフ' : '会員のひろば'}</Text></View>
+      <View style={s.header}><View style={{ flex: 1, gap: 1 }}><Text style={s.brand}>{store?.name ?? 'むさしの玉屋'}</Text><Text style={s.subtitle}>{staffMode ? '店舗スタッフ' : '会員のひろば'}</Text></View>
         <Pressable accessibilityRole="button" accessibilityLabel="アカウントと設定を開く" onPress={() => { setMenu(true); setNickname(member?.nickname ?? ''); }} style={s.menuButton}><Text style={s.link}>設定</Text></Pressable>
       </View>
       {failure && <View style={s.failure} accessibilityRole="alert"><Text style={s.warning}>{failure}</Text><Button label="再読み込み" variant="secondary" onPress={() => { void refresh(); }} /></View>}
@@ -618,8 +618,6 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
 const s = StyleSheet.create({
   safe: { flex: 1, backgroundColor: theme.cream }, app: { flex: 1, width: '100%', maxWidth: 600, alignSelf: 'center' },
   header: { flexDirection: 'row', gap: 10, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderColor: theme.line, backgroundColor: theme.white, alignItems: 'center' },
-  brandSeal: { width: 38, height: 38, borderRadius: 12, backgroundColor: theme.pale, borderWidth: 1, borderColor: theme.line, alignItems: 'center', justifyContent: 'center' },
-  brandSealText: { fontFamily: theme.bodyFont, fontSize: 23, lineHeight: 30, fontWeight: '600', color: theme.green },
   brand: { fontSize: 20, lineHeight: 28, color: theme.ink, fontWeight: '700', fontFamily: theme.headingFont, letterSpacing: .5, flexShrink: 1 }, subtitle: { fontFamily: theme.bodyFont, fontSize: 11, lineHeight: 17, color: '#6D4C57', letterSpacing: .6 },
   menuButton: { minHeight: 48, minWidth: 48, padding: 9, alignItems: 'center', justifyContent: 'center' }, link: { fontFamily: theme.bodyFont, fontSize: 16, lineHeight: 25, fontWeight: '600', color: theme.green },
   content: { padding: 16, paddingBottom: 30, gap: 20 }, loading: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 18, padding: 24 },
@@ -630,7 +628,6 @@ const s = StyleSheet.create({
   homeMemberCard: { padding: 18, gap: 12, borderColor: '#E6C7D2', borderRadius: 22 },
   memberCardTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   cardEyebrow: { fontFamily: theme.bodyFont, fontSize: 12, lineHeight: 19, color: theme.green, fontWeight: '700', letterSpacing: 1 },
-  homeGreeting: { fontFamily: theme.bodyFont, fontSize: 15, lineHeight: 23, color: theme.ink, flexShrink: 1 },
   enlargeCard: { minWidth: 68, minHeight: 48, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center', borderRadius: 10, backgroundColor: theme.sakuraSoft },
   smallLink: { fontFamily: theme.bodyFont, fontSize: 12, lineHeight: 20, fontWeight: '600', color: theme.green },
   homeQrBox: { paddingVertical: 8, gap: 7 }, qrPlaceholder: { minHeight: 190, justifyContent: 'center', alignItems: 'center', gap: 12, maxWidth: '100%' },
