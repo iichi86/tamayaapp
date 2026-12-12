@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, StyleSheet, Text, View } from 'react-native';
+import { AppState, Keyboard, StyleSheet, Text, View } from 'react-native';
 import type { CommerceApi } from '../../shared/commerce';
 import { Button, Muted, styles, theme } from '../ui';
 import { CommerceField } from './CommerceUi';
 import { isCommerceAccessError, pickupDateTime } from './commercePresentation';
 import { applyReservationChatPage, chatSenderLabel, emptyReservationChat, mergeReservationMessages } from './reservationChatPresentation';
+import { useScreenBack, useScreenScroll } from './ScreenNavigation';
 
 export interface ReservationChatProps {
   api: CommerceApi;
@@ -12,23 +13,63 @@ export interface ReservationChatProps {
   reservationId: string;
   staffView?: boolean;
   enabled: boolean;
+  active?: boolean;
+  disabled?: boolean;
+  /** Synchronous parent guard shared by sibling chats and route controls. */
+  isNavigationBlocked?: () => boolean;
+  /** Called in the same event as acquiring/releasing the send lock. */
+  onSendingChange?: (sending: boolean) => void;
   open: boolean;
   onToggle(): void;
   refreshKey?: number;
   onPermissionLost?: (cause: unknown) => void;
 }
 
-/** Its parent opens one reservation at a time; closing unmounts all private state. */
-export function ReservationChat({ enabled, open, onToggle, ...props }: ReservationChatProps) {
-  if (!enabled) return null;
+/** Closing removes private message state; account/reservation changes isolate locks too. */
+export function ReservationChat(props: ReservationChatProps) {
+  if (!props.enabled) return null;
+  return <ReservationChatScope key={`${props.accountKey}:${props.reservationId}:${props.staffView ? 'staff' : 'customer'}`} {...props} />;
+}
+
+function ReservationChatScope({ open, onToggle, active = true, disabled = false, isNavigationBlocked, onSendingChange, ...props }: ReservationChatProps) {
+  const mutation = useRef(false);
+  const [sending, setSending] = useState(false);
+  const scroll = useScreenScroll();
+  const returnY = useRef(0);
+  const wasOpen = useRef(false);
+  const openRef = useRef(open); openRef.current = open;
+  useEffect(() => {
+    if (open && !wasOpen.current) returnY.current = scroll?.capture() ?? 0;
+    wasOpen.current = open;
+  }, [open, scroll]);
+  const close = () => {
+    if (!active || disabled || isNavigationBlocked?.() || mutation.current || !openRef.current) return;
+    openRef.current = false;
+    Keyboard.dismiss();
+    onToggle();
+    scroll?.restore(returnY.current);
+  };
+  const show = () => {
+    if (!active || disabled || isNavigationBlocked?.() || mutation.current || openRef.current) return;
+    openRef.current = true;
+    returnY.current = scroll?.capture() ?? 0;
+    onToggle();
+  };
+  useScreenBack({ active: active && open, onBack: close, disabled: disabled || sending,
+    label: '取り置きの内容に戻る', priority: 80 });
   return <View style={s.root}>
     <Button label={open ? 'チャットを閉じる' : props.staffView ? 'お客様とのチャット' : 'お店とのチャット'}
-      variant="secondary" onPress={onToggle} />
-    {open && <ReservationChatSession key={`${props.accountKey}:${props.reservationId}:${props.staffView ? 'staff' : 'customer'}`} {...props} />}
+      variant="secondary" disabled={!active || disabled || sending} onPress={open ? close : show} />
+    {open && <ReservationChatSession {...props} active={active} disabled={disabled} isNavigationBlocked={isNavigationBlocked} mutation={mutation}
+      onSendingChange={value => { setSending(value); onSendingChange?.(value); }} />}
   </View>;
 }
 
-function ReservationChatSession({ api, reservationId, staffView = false, refreshKey = 0, onPermissionLost }: Omit<ReservationChatProps, 'enabled' | 'open' | 'onToggle'>) {
+interface ChatSessionProps extends Omit<ReservationChatProps, 'enabled' | 'open' | 'onToggle'> {
+  mutation: { current: boolean };
+  onSendingChange: (sending: boolean) => void;
+}
+function ReservationChatSession({ api, reservationId, staffView = false, refreshKey = 0, onPermissionLost, active = true, disabled = false, isNavigationBlocked, mutation, onSendingChange }: ChatSessionProps) {
   const [history, setHistory] = useState(emptyReservationChat);
   const historyRef = useRef(history);
   const [draft, setDraft] = useState('');
@@ -39,11 +80,11 @@ function ReservationChatSession({ api, reservationId, staffView = false, refresh
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [appActive, setAppActive] = useState(AppState.currentState == null || AppState.currentState === 'active');
-  const activeRef = useRef(appActive);
+  const activeRef = useRef(active && appActive); activeRef.current = active && appActive;
+  const visible = useRef(active); visible.current = active;
   const alive = useRef(true);
   const epoch = useRef(0);
   const readToken = useRef<number | null>(null);
-  const mutation = useRef(false);
   const blocked = useRef(false);
   const queuedLatest = useRef<boolean | null>(null);
   const callback = useRef(onPermissionLost);
@@ -94,22 +135,26 @@ function ReservationChatSession({ api, reservationId, staffView = false, refresh
   useEffect(() => {
     alive.current = true;
     const subscription = AppState.addEventListener('change', state => {
-      const active = state === 'active'; activeRef.current = active;
-      if (!active) {
+      const foreground = state === 'active'; activeRef.current = foreground && visible.current;
+      if (!foreground) {
         epoch.current++; readToken.current = null; queuedLatest.current = null;
         setReading(false); setLoadingOlder(false);
       }
-      setAppActive(active);
+      setAppActive(foreground);
     });
     return () => { alive.current = false; epoch.current++; readToken.current = null; queuedLatest.current = null; subscription.remove(); };
   }, []);
 
   useEffect(() => {
-    if (!appActive) return;
+    if (!appActive || !active) {
+      epoch.current++; readToken.current = null; queuedLatest.current = null;
+      setReading(false); setLoadingOlder(false);
+      return;
+    }
     void loadPage(false, historyRef.current.loaded);
     const timer = setInterval(() => { void loadPage(false, true); }, 10_000);
     return () => clearInterval(timer);
-  }, [appActive, loadPage]);
+  }, [appActive, active, loadPage]);
 
   const previousRefreshKey = useRef(refreshKey);
   useEffect(() => {
@@ -120,9 +165,9 @@ function ReservationChatSession({ api, reservationId, staffView = false, refresh
 
   async function send() {
     const text = draft.trim();
-    if (!text || text.length > 1000 || canSend !== true || mutation.current || blocked.current || !activeRef.current) return;
+    if (!text || text.length > 1000 || canSend !== true || disabled || isNavigationBlocked?.() || mutation.current || blocked.current || !activeRef.current) return;
     mutation.current = true; epoch.current++; readToken.current = null; queuedLatest.current = null;
-    setReading(false); setLoadingOlder(false); setSending(true); setError(null);
+    setReading(false); setLoadingOlder(false); setSending(true); onSendingChange(true); setError(null);
     try {
       const message = await api.sendReservationMessage(reservationId, text, staffView);
       if (!alive.current || blocked.current) return;
@@ -137,6 +182,7 @@ function ReservationChatSession({ api, reservationId, staffView = false, refresh
       if (alive.current) setError(cause instanceof Error ? cause.message : 'メッセージを送信できませんでした。内容を残しています。時間をおいて再試行してください。');
     } finally {
       mutation.current = false;
+      onSendingChange(false);
       if (alive.current) {
         setSending(false);
         if (activeRef.current && !blocked.current) void loadPage(false, true);
@@ -146,20 +192,20 @@ function ReservationChatSession({ api, reservationId, staffView = false, refresh
 
   return <View style={s.session}>
     <Muted>受取日時などの変更は、お店の返答をご確認ください。メッセージを送るだけでは予約内容は変わりません。</Muted>
-    <Button label="チャットを更新" variant="ghost" loading={reading && !loadingOlder && !quietRead} disabled={reading || sending || blocked.current}
+    <Button label="チャットを更新" variant="ghost" loading={reading && !loadingOlder && !quietRead} disabled={!active || disabled || reading || sending || blocked.current}
       onPress={() => { void loadPage(); }} />
     {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     {history.nextCursor && <Button label="以前のメッセージを読む" variant="secondary" loading={loadingOlder}
-      disabled={reading || sending || blocked.current} onPress={() => { void loadPage(true); }} />}
+      disabled={!active || disabled || reading || sending || blocked.current} onPress={() => { void loadPage(true); }} />}
     {!history.messages.length && history.loaded && <Muted>まだメッセージはありません。</Muted>}
     {history.messages.map(message => <View key={message.id} style={[s.message, message.senderRole === 'staff' && s.storeMessage]}>
       <View style={s.meta}><Text style={s.sender}>{chatSenderLabel(message.senderRole, staffView)}</Text><Text style={s.time}>{pickupDateTime(message.createdAt)}</Text></View>
       <Text selectable style={[styles.body, s.messageText]}>{message.text}</Text>
     </View>)}
     {canSend === false && <Muted>この取り置きのメッセージ受付期間は終了しました。</Muted>}
-    <CommerceField label="メッセージ" value={draft} onChange={setDraft} multiline maxLength={1000} editable={!sending && canSend === true && !blocked.current} />
+    <CommerceField label="メッセージ" value={draft} onChange={setDraft} multiline maxLength={1000} editable={active && !disabled && !sending && canSend === true && !blocked.current} />
     <Muted>{draft.length} / 1000文字</Muted>
-    <Button label="送信する" loading={sending} disabled={sending || canSend !== true || !draft.trim() || !activeRef.current || blocked.current}
+    <Button label="送信する" loading={sending} disabled={disabled || sending || canSend !== true || !draft.trim() || !activeRef.current || blocked.current}
       onPress={() => { void send(); }} />
   </View>;
 }

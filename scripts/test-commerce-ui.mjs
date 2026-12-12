@@ -115,7 +115,7 @@ try {
     await openStaffWorkspace(page, 'products');
     assert.equal(await page.getByLabel('商品名', { exact: true }).count(), 0);
     await page.getByRole('button', { name: 'お菓子を追加する', exact: true }).click();
-    assert.equal(await page.getByLabel('商品名', { exact: true }).inputValue(), '');
+    assert.equal(await page.getByLabel('商品名', { exact: true }).inputValue(), '保存しないお菓子', 'Returning to the same-account draft restores input without saving it');
     assert.equal((await state(page)).calls.filter(call => call.name === 'saveOffer').length, 0);
     await openStaffWorkspace(page, 'sale');
     await page.getByLabel('タイムセールの案内文', { exact: true }).waitFor();

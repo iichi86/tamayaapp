@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { CommerceApi, CommerceCapabilities, PickupOffer, PickupReservation, SavePickupOffer, TimeSaleInput, PickupStaffDashboard, StaffReservationFilter } from '../../shared/commerce';
 import { Button, Card, Heading, Muted, Tag, styles, theme } from '../ui';
 import { CommerceField, ReservationDetails, commerceStyles } from './CommerceUi';
@@ -7,6 +7,8 @@ import { isCommerceAccessError, mergeReservation, positiveWholeNumber, yen, pick
 import { ReservationChat } from './ReservationChat';
 import { StaffManagementContents } from './StaffManagementContents';
 import { PickupIllustration } from './PickupIllustration';
+import { BackButton } from '../components/BackButton';
+import { useScreenBack, useScreenScroll } from './ScreenNavigation';
 
 
 function mergeRows(current: PickupReservation[], incoming: PickupReservation[]) {
@@ -28,6 +30,8 @@ export interface CommerceStaffPanelProps {
   initialReservationFilter?: StaffReservationFilter;
   onBackToContents?: () => void;
   onChanged?: () => void | Promise<void>;
+  /** Synchronous mutation state, including a pending child chat send. */
+  onBusyChange?: (busy: boolean) => void;
   refreshKey?: number;
   /** Lets the parent immediately disable its other staff tools after an access failure. */
   onPermissionLost?: (cause: unknown) => void;
@@ -42,8 +46,14 @@ export function CommerceStaffPanel(props: CommerceStaffPanelProps) {
 }
 
 /** Kept collapsed by default so extra management reads never block the normal staff startup. */
-function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialSection = 'contents', initialReservationFilter = 'all', onBackToContents, onChanged, refreshKey = 0, onPermissionLost, requestedChatReservationId = null, onRequestedChatHandled, requestedReservationId = null, onRequestedReservationHandled }: CommerceStaffPanelProps) {
-  const requestedId = requestedReservationId ?? requestedChatReservationId;
+function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialSection = 'contents', initialReservationFilter = 'all', onBackToContents, onChanged, onBusyChange, refreshKey = 0, onPermissionLost, requestedChatReservationId = null, onRequestedChatHandled, requestedReservationId = null, onRequestedReservationHandled }: CommerceStaffPanelProps) {
+  const rawRequestedId = requestedReservationId ?? requestedChatReservationId;
+  const rawTargetKey = rawRequestedId ? `${rawRequestedId}:${Boolean(requestedChatReservationId)}` : null;
+  const previousTargetKey = useRef(rawTargetKey);
+  const dismissedTargetKey = useRef<string | null>(null);
+  if (previousTargetKey.current !== rawTargetKey) { previousTargetKey.current = rawTargetKey; dismissedTargetKey.current = null; }
+  const rawTargetKeyRef = useRef(rawTargetKey); rawTargetKeyRef.current = rawTargetKey;
+  const requestedId = rawTargetKey !== null && dismissedTargetKey.current === rawTargetKey ? null : rawRequestedId;
   const [open, setOpen] = useState(initiallyOpen);
   const [section, setSection] = useState<CommerceStaffSection>(initialSection);
   const [filter, setFilter] = useState<StaffReservationFilter>(initialReservationFilter);
@@ -70,7 +80,9 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
   const [saleBody, setSaleBody] = useState('');
   const [salePreview, setSalePreview] = useState<TimeSaleInput | null>(null);
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [operationBusy, setBusy] = useState(false);
+  const [chatBusy, setChatBusy] = useState(false);
+  const busy = operationBusy || chatBusy;
   const [blocked, setBlocked] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -81,9 +93,36 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
   const alive = useRef(true);
   const generation = useRef(0);
   const lock = useRef(false);
+  const chatLock = useRef(false);
+  const busyCallback = useRef(onBusyChange); busyCallback.current = onBusyChange;
   const refreshPending = useRef(false);
   const permissionCallback = useRef(onPermissionLost);
   permissionCallback.current = onPermissionLost;
+  const scroll = useScreenScroll();
+  const productReturnPosition = useRef(0);
+  const saleReturnPosition = useRef(0);
+  const resumeReturnPosition = useRef(0);
+  const sectionPositions = useRef<Partial<Record<CommerceStaffSection, number>>>({});
+  const detailPositions = useRef(new Map<string, number>());
+  const productDrafts = useRef(new Map<string, { version: number | null; name: string; description: string; price: string; published: boolean }>());
+
+  function consumeRequestedTarget() {
+    const target = requestedChat.current;
+    if (!target.id) return;
+    dismissedTargetKey.current = rawTargetKeyRef.current;
+    requestedChat.current = { ...target, id: null, openChat: false };
+    target.handled?.();
+  }
+
+  function onChatSendingChange(sending: boolean) {
+    chatLock.current = sending;
+    if (sending) { generation.current++; refreshPending.current = true; }
+    busyCallback.current?.(lock.current || sending);
+    if (!alive.current) return;
+    setChatBusy(sending);
+    if (sending) setLoading(false);
+    else if (!lock.current && refreshPending.current) { refreshPending.current = false; void refresh(); }
+  }
 
   useEffect(() => { alive.current = true; return () => { alive.current = false; generation.current++; }; }, []);
 
@@ -95,13 +134,15 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
       setLoading(false);
       setBlocked(true); setOffers([]); setReservations([]); setDashboard(null); setNextCursor(null); setTotal(0); setEditing(null); setSalePreview(null); setResumeReservation(null); setExpandedIds([]);
       setOpenChatId(null);
+      consumeRequestedTarget(); focusedRef.current = null;
       setFocusedReservationId(null);
+      productDrafts.current.clear(); detailPositions.current.clear();
       permissionCallback.current?.(cause);
     }
   }, []);
 
   const refresh = useCallback(async () => {
-    if (lock.current) { refreshPending.current = true; return; }
+    if (lock.current || chatLock.current) { refreshPending.current = true; return; }
     const version = ++generation.current;
     const requestedAtStart = requestedChat.current.id;
     const queryFilter = requestedAtStart ? 'all' : filter;
@@ -153,6 +194,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
       if (requestedAtStart && requestedChat.current.id === requestedAtStart) {
         setSection('requests'); setFilter('all');
         const owned = rows.some(row => row.id === requestedAtStart);
+        focusedRef.current = owned ? requestedAtStart : null;
         setFocusedReservationId(owned ? requestedAtStart : null);
         setOpenChatId(requestedChat.current.openChat && cap.chatEnabled === true && owned ? requestedAtStart : null);
         if (owned) setExpandedIds(current => [...new Set([...current, requestedAtStart])]);
@@ -163,8 +205,12 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
   }, [api, report, filter]);
 
   useEffect(() => {
-    if (requestedId) { loadedPages.current = 1; setOpen(true); setSection('requests'); setFilter('all'); setOpenChatId(null); setFocusedReservationId(null); setResumeReservation(null); }
-  }, [requestedId]);
+    if (requestedId && !lock.current && !chatLock.current) {
+      rememberProductDraft();
+      loadedPages.current = 1; setOpen(true); setSection('requests'); setFilter('all'); setOpenChatId(null); focusedRef.current = null; setFocusedReservationId(null); setResumeReservation(null);
+      setEditing(null); setSalePreview(null); scroll?.restore(0);
+    }
+  }, [requestedId, busy]);
   const previousRefresh = useRef<{ run: typeof refresh; key: number; target: string | null; open: boolean } | null>(null);
   useEffect(() => {
     const previous = previousRefresh.current;
@@ -187,7 +233,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
   focusedRef.current = focusedReservationId;
 
   async function loadMore() {
-    if (loading || lock.current || !nextCursor || !api.getStaffReservationsPage) return;
+    if (loading || lock.current || chatLock.current || !nextCursor || !api.getStaffReservationsPage) return;
     const version = ++generation.current, currentFilter = filter, cursor = nextCursor;
     setLoading(true); setError(null);
     try {
@@ -233,13 +279,15 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
   }
 
   async function run(work: () => Promise<void>) {
-    if (lock.current) return;
+    if (lock.current || chatLock.current || blocked) return;
     lock.current = true; generation.current++;
+    busyCallback.current?.(true);
     setBusy(true); setLoading(false); setError(null); setMessage(null);
     try { await work(); }
     catch (cause) { report(cause); }
     finally {
       lock.current = false;
+      busyCallback.current?.(chatLock.current);
       if (alive.current) {
         setBusy(false);
         if (refreshPending.current) { refreshPending.current = false; void refresh(); }
@@ -247,13 +295,32 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
     }
   }
 
+  function rememberProductDraft() {
+    if (!editing) return;
+    productDrafts.current.set(editing === 'new' ? 'new' : editing.id, {
+      version: editing === 'new' ? null : editing.version, name, description, price, published,
+    });
+  }
+
+  function closeProductEditor() {
+    if (lock.current || chatLock.current || busy) return;
+    rememberProductDraft(); setEditing(null); setError(null);
+    scroll?.restore(productReturnPosition.current);
+  }
+
   function edit(offer: PickupOffer | 'new') {
+    if (lock.current || chatLock.current || busy || blocked) return;
+    rememberProductDraft();
+    productReturnPosition.current = scroll?.capture() ?? 0;
+    const previous = productDrafts.current.get(offer === 'new' ? 'new' : offer.id);
+    const draft = previous?.version === (offer === 'new' ? null : offer.version) ? previous : null;
     setEditing(offer);
-    setName(offer === 'new' ? '' : offer.name);
-    setDescription(offer === 'new' ? '' : offer.description);
-    setPrice(offer === 'new' ? '' : String(offer.priceYen));
-    setPublished(offer === 'new' ? false : offer.published);
+    setName(draft?.name ?? (offer === 'new' ? '' : offer.name));
+    setDescription(draft?.description ?? (offer === 'new' ? '' : offer.description));
+    setPrice(draft?.price ?? (offer === 'new' ? '' : String(offer.priceYen)));
+    setPublished(draft?.published ?? (offer === 'new' ? false : offer.published));
     setError(null); setMessage(null);
+    scroll?.restore(0);
   }
 
   async function save(input?: SavePickupOffer) {
@@ -266,7 +333,10 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
     const saved = await api.saveOffer(draft);
     if (!alive.current) return;
     setOffers((current) => [saved, ...current.filter((offer) => offer.id !== saved.id)]);
+    if (input) rememberProductDraft();
+    else productDrafts.current.delete(editing === 'new' ? 'new' : editing!.id);
     setEditing(null);
+    if (!input) scroll?.restore(productReturnPosition.current);
     setMessage(saved.published ? capabilities?.reservationsEnabled ? '商品を保存し、お客様に公開しました。' : '商品を公開設定で保存しました。取り置き受付は準備中です。' : '商品を下書きとして保存しました。');
   }
 
@@ -317,6 +387,8 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
   const filtered = ordered.filter(matches);
   const focused = ordered.find(row => row.id === focusedReservationId);
   const visible = focused ? [focused, ...filtered.filter(row => row.id !== focused.id)] : filtered;
+  const expandedDetails = expandedIds.filter(id => operational && detailPositions.current.has(id)
+    && visible.some(row => row.id === id && row.status !== 'requested'));
   const filters: { key: StaffReservationFilter; label: string; count: number }[] = [
     ...(operational ? [
       { key: 'today' as const, label: '今日のお渡し', count: dashboard?.counts.today ?? 0 },
@@ -332,15 +404,67 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
     ? filter === 'today' ? '今日のお渡し一覧' : filter === 'overdue' ? '受取時刻を過ぎた取り置き' : filter === 'held' ? '自動キャンセル停止中の取り置き' : 'お客様からの取り置き依頼'
     : 'タイムセール配信';
   const returnToContents = () => {
-    if (busy) return;
+    if (lock.current || chatLock.current || busy) return;
+    consumeRequestedTarget(); focusedRef.current = null;
+    rememberProductDraft();
+    sectionPositions.current[section] = scroll?.capture() ?? 0;
     setSection('contents'); setFocusedReservationId(null); setOpenChatId(null); setEditing(null); setSalePreview(null); setResumeReservation(null);
     setError(null); setMessage(null);
+    scroll?.restore(sectionPositions.current.contents ?? 0);
     onBackToContents?.();
   };
 
+  function openSection(next: CommerceStaffSection) {
+    if (lock.current || chatLock.current || busy || blocked) return;
+    consumeRequestedTarget(); focusedRef.current = null;
+    rememberProductDraft(); sectionPositions.current[section] = scroll?.capture() ?? 0;
+    setSection(next); setEditing(null); setOpenChatId(null); setFocusedReservationId(null); setSalePreview(null); setResumeReservation(null);
+    setError(null); setMessage(null); scroll?.restore(sectionPositions.current[next] ?? 0);
+  }
+
+  function closeResume() {
+    if (lock.current || chatLock.current || busy) return;
+    setResumeReservation(null); scroll?.restore(resumeReturnPosition.current);
+  }
+
+  function closeSalePreview() {
+    if (lock.current || chatLock.current || busy) return;
+    setSalePreview(null); scroll?.restore(saleReturnPosition.current);
+  }
+
+  function backWithinPanel() {
+    if (lock.current || chatLock.current || busy) return;
+    Keyboard.dismiss();
+    if (section === 'requests' && resumeReservation) { closeResume(); return; }
+    if (section === 'sale' && salePreview) { closeSalePreview(); return; }
+    if (section === 'products' && editing) { closeProductEditor(); return; }
+    if (section === 'requests' && openChatId) { setOpenChatId(null); return; }
+    const detail = focused?.id ?? expandedDetails[expandedDetails.length - 1];
+    if (section === 'requests' && detail) {
+      consumeRequestedTarget(); focusedRef.current = null;
+      setExpandedIds(current => current.filter(id => id !== detail)); setFocusedReservationId(null); setOpenChatId(null);
+      scroll?.restore(detailPositions.current.get(detail) ?? sectionPositions.current.requests ?? 0);
+      detailPositions.current.delete(detail); return;
+    }
+    if (section !== 'contents') { returnToContents(); return; }
+    if (!initiallyOpen) { generation.current++; setLoading(false); setOpen(false); return; }
+    onBackToContents?.();
+  }
+
+  const hasNavigation = useScreenBack({ active: open && !blocked, onBack: backWithinPanel, disabled: busy,
+    label: section === 'contents' ? '管理を閉じる' : '目次に戻る', priority: 30 });
+  useScreenBack({ active: open && !blocked && section === 'products' && editing !== null,
+    onBack: backWithinPanel, disabled: busy, label: '商品一覧に戻る', priority: 40 });
+  useScreenBack({ active: open && !blocked && section === 'requests' && Boolean(focused || expandedDetails.length),
+    onBack: backWithinPanel, disabled: busy, label: '取り置き一覧に戻る', priority: 35 });
+  useScreenBack({ active: open && !blocked && ((section === 'requests' && resumeReservation !== null) || (section === 'sale' && salePreview !== null)),
+    onBack: backWithinPanel, disabled: busy, label: '確認前の画面に戻る', priority: 90 });
+
   return <Card style={commerceStyles.smallCard}>
+    {!hasNavigation && open && <BackButton onPress={backWithinPanel} disabled={busy} />}
     {!open && <><Heading>メニューと取り置きの管理</Heading><Muted>お菓子の追加・編集と、お客様へのお返事は別の画面で行えます。</Muted></>}
     {!initiallyOpen && <Button label={open ? '管理を閉じる' : '管理を開く'} variant="secondary" disabled={busy} onPress={() => {
+      if (lock.current || chatLock.current) return;
       if (open) { generation.current++; setLoading(false); setOpenChatId(null); setFocusedReservationId(null); }
       setOpen((value) => !value);
     }} />}
@@ -359,7 +483,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
           { key: 'products', title: 'メニューリスト', description: 'お菓子の追加・編集、価格や公開状況の変更', badge: `公開中 ${offers.filter(offer => offer.published).length}品` },
           { key: 'requests', title: 'お客様からの取り置き依頼', description: 'お申し込み内容の確認・受付可否のお返事・チャット', illustration: 'pending', badge: `確認待ち ${dashboard?.counts.requested ?? reservations.filter(row => row.status === 'requested').length}件` },
           { key: 'sale', title: 'タイムセール配信', description: '通知を希望するお客様へのお知らせ' },
-        ] as const} onSelect={next => { setSection(next); setError(null); setMessage(null); }} />}
+        ] as const} onSelect={openSection} />}
         {section === 'requests' && <View style={commerceStyles.inner}>
         <View style={s.listHeading}><PickupIllustration kind={filter === 'today' ? 'today' : filter === 'overdue' ? 'overdue' : filter === 'held' ? 'held' : 'pending'} />
           <View style={{ flex: 1, minWidth: 0 }}><Heading>{sectionTitle}</Heading></View>
@@ -371,7 +495,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
           {filters.map(item => <Pressable key={item.key} accessibilityRole="button"
             aria-pressed={filter === item.key}
             accessibilityLabel={`${item.label} ${item.count}件`} accessibilityState={{ selected: filter === item.key, disabled: busy }}
-            disabled={busy} onPress={() => { loadedPages.current = 1; setFilter(item.key); setFocusedReservationId(null); setOpenChatId(null); setResumeReservation(null); }} style={[s.filter, filter === item.key && s.filterSelected]}>
+            disabled={busy} onPress={() => { if (lock.current || chatLock.current) return; consumeRequestedTarget(); focusedRef.current = null; loadedPages.current = 1; setFilter(item.key); setFocusedReservationId(null); setOpenChatId(null); setResumeReservation(null); }} style={[s.filter, filter === item.key && s.filterSelected]}>
             <Text style={[s.filterLabel, filter === item.key && s.sectionLabelSelected]}>{item.label} {item.count}</Text>
           </Pressable>)}
         </View>
@@ -394,15 +518,26 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
           </View> : <ReservationDetails reservation={reservation} staff />}
           {operational && reservation.status !== 'requested' && <Button label={compact ? '予約の詳細を開く' : '予約の詳細をたたむ'} variant="ghost" disabled={busy}
             onPress={() => {
+              if (lock.current || chatLock.current || busy) return;
+              if (compact) detailPositions.current.set(reservation.id, scroll?.capture() ?? 0);
               setExpandedIds(current => compact ? [...new Set([...current, reservation.id])] : current.filter(id => id !== reservation.id));
-              if (!compact) { setFocusedReservationId(current => current === reservation.id ? null : current); setOpenChatId(current => current === reservation.id ? null : current); }
+              if (!compact) {
+                if (focusedRef.current === reservation.id) { consumeRequestedTarget(); focusedRef.current = null; }
+                detailPositions.current.delete(reservation.id);
+                setFocusedReservationId(current => current === reservation.id ? null : current); setOpenChatId(current => current === reservation.id ? null : current);
+              }
             }} />}
           {held ? <View style={s.operationalNotice}><PickupIllustration kind="held" size={34} /><Text style={s.operationalText}>自動キャンセル停止中。お客様との連絡後、お渡し状況を確認してください。</Text></View>
             : overdue ? <View style={s.operationalNotice}><PickupIllustration kind="overdue" size={34} /><Text style={s.overdueText}>{elapsed ? '受取時刻から30分を過ぎています。最新状態に更新してください。' : '受取時刻を過ぎています。お客様との連絡状況をご確認ください。'}</Text></View> : null}
           {reservation.lifecycle && isActive && !held && deadline !== null && !elapsed && <Muted>自動キャンセルまであと{Math.max(1, Math.ceil((deadline - now) / 60_000))}分 ／ {pickupDateTime(reservation.lifecycle.autoCancelAt)}まで</Muted>}
           <ReservationChat api={api} accountKey={accountKey} reservationId={reservation.id} staffView
-            enabled={capabilities.chatEnabled === true} open={openChatId === reservation.id}
-            onToggle={() => { setOpenChatId(current => current === reservation.id ? null : reservation.id); setExpandedIds(current => [...new Set([...current, reservation.id])]); }}
+            enabled={capabilities.chatEnabled === true} open={openChatId === reservation.id} disabled={busy || blocked}
+            onSendingChange={onChatSendingChange} isNavigationBlocked={() => lock.current || chatLock.current || blocked}
+            onToggle={() => {
+              if (lock.current || chatLock.current || blocked) return;
+              if (openChatId !== reservation.id && operational && reservation.status !== 'requested' && !expandedIds.includes(reservation.id)) detailPositions.current.set(reservation.id, scroll?.capture() ?? 0);
+              setOpenChatId(current => current === reservation.id ? null : reservation.id); setExpandedIds(current => [...new Set([...current, reservation.id])]);
+            }}
             refreshKey={refreshKey} onPermissionLost={report} />
           {reservation.status === 'requested' && <>
             <Button label="取り置きを承認する" disabled={!canDecide || elapsed} onPress={() => { void run(() => decide(reservation, 'approve')); }} />
@@ -413,7 +548,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
             {!held ? <Button label="自動キャンセルを停止" variant="secondary" disabled={busy || elapsed}
               onPress={() => { void run(() => pause(reservation, true)); }} />
               : <Button label="自動キャンセル再開の確認へ" variant="ghost" disabled={busy}
-                onPress={() => { setResumeReservation(reservation); setError(null); }} />}
+                onPress={() => { if (lock.current || chatLock.current || busy) return; resumeReturnPosition.current = scroll?.capture() ?? 0; setResumeReservation(reservation); setError(null); }} />}
             {resumeReservation?.id === reservation.id && <View style={s.resumeNotice}>
               <Heading>自動キャンセルを再開しますか？</Heading>
               <Muted>{deadline !== null && deadline <= now
@@ -421,7 +556,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
                 : '停止を解除すると、受取時刻の30分後に自動キャンセルされます。お客様との連絡内容を確認してください。'}</Muted>
               <Button label={deadline !== null && deadline <= now ? '再開して自動キャンセルする' : '自動キャンセルを再開する'} disabled={busy}
                 onPress={() => { void run(() => pause(resumeReservation, false, deadline !== null && deadline <= now)); }} />
-              <Button label="停止を続ける" variant="secondary" disabled={busy} onPress={() => setResumeReservation(null)} />
+              <Button label="停止を続ける" variant="secondary" disabled={busy} onPress={closeResume} />
             </View>}
           </>}
         </View>; })}
@@ -439,7 +574,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
           <CommerceField label="税込単価（円）" value={price} onChange={setPrice} keyboardType="number-pad" maxLength={9} placeholder="300" editable={!busy} />
           <Button label={published ? 'お客様に公開：オン' : 'お客様に公開：オフ'} variant="secondary" disabled={busy} onPress={() => setPublished((value) => !value)} />
           <Button label="商品を保存する" disabled={busy || !name.trim() || !price.trim()} loading={busy} onPress={() => { void run(() => save()); }} />
-          <Button label="編集を閉じる" variant="ghost" disabled={busy} onPress={() => setEditing(null)} />
+          <Button label="編集を閉じる" variant="ghost" disabled={busy} onPress={closeProductEditor} />
         </View>}
         {offers.map((offer) => <View key={offer.id} style={commerceStyles.inset}>
           <Tag tone={offer.published ? 'green' : 'muted'}>{offer.published ? '公開中' : '下書き・非公開'}</Tag>
@@ -460,12 +595,12 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
           <Text style={styles.label}>配信内容の確認</Text>
           <Text style={commerceStyles.productTitle}>{salePreview.title}</Text><Text style={styles.body}>{salePreview.body}</Text>
           <Button label="この内容で配信する" disabled={busy || !capabilities.pushEnabled} loading={busy} onPress={() => { void run(announce); }} />
-          <Button label="内容を修正する" variant="ghost" disabled={busy} onPress={() => setSalePreview(null)} />
+          <Button label="内容を修正する" variant="ghost" disabled={busy} onPress={closeSalePreview} />
         </View> : <View style={commerceStyles.inner}>
           <CommerceField label="タイムセールのタイトル" value={saleTitle} onChange={setSaleTitle} maxLength={80} editable={!busy && capabilities.pushEnabled} />
           <CommerceField label="タイムセールの案内文" value={saleBody} onChange={setSaleBody} maxLength={1000} multiline editable={!busy && capabilities.pushEnabled} />
           <Button label="タイムセールの実施案内を確認" disabled={busy || !capabilities.pushEnabled || !saleTitle.trim() || !saleBody.trim()}
-            onPress={() => setSalePreview({ title: saleTitle.trim(), body: saleBody.trim() })} />
+            onPress={() => { saleReturnPosition.current = scroll?.capture() ?? 0; setSalePreview({ title: saleTitle.trim(), body: saleBody.trim() }); }} />
         </View>}
         </View>}
       </>}

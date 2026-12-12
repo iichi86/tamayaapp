@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type {
@@ -14,6 +14,8 @@ import { scanStaffVisit } from './staffScan';
 import { CommerceStaffPanel } from './CommerceStaffPanel';
 import { StaffManagementContents, type StaffManagementEntry } from './StaffManagementContents';
 import { usePickupDashboard } from './usePickupDashboard';
+import { BackButton } from '../components/BackButton';
+import { ScreenScrollProvider, useRestorableScrollView, useScreenBack } from './ScreenNavigation';
 
 interface Props {
   api: ProductionApi;
@@ -22,6 +24,10 @@ interface Props {
   onChanged: () => Promise<void>;
   onNoticeDeleted?: (id: string) => void;
   onBack: () => void;
+  /** Explicit customer-screen shortcuts differ from returning to the entry screen. */
+  onBackToCustomer?: () => void;
+  /** Includes mutations in the embedded product/booking/chat tools. */
+  onBusyChange?: (busy: boolean) => void;
   onError?: (message: string) => void;
   commerceRequested?: boolean;
   commerceRefreshKey?: number;
@@ -61,7 +67,7 @@ function birthdayExpiry(value: string): string {
 }
 
 /** Customer data and all role decisions come from authenticated server responses. */
-export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDeleted, onBack, onError, commerceRequested = false, commerceRefreshKey = 0, requestedReservationId, onRequestedReservationHandled, requestedChatReservationId, onRequestedChatHandled }: Props) {
+export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDeleted, onBack, onBackToCustomer, onBusyChange, onError, commerceRequested = false, commerceRefreshKey = 0, requestedReservationId, onRequestedReservationHandled, requestedChatReservationId, onRequestedChatHandled }: Props) {
   const [workspace, setWorkspace] = useState<StaffWorkspace>(commerceRequested && api.commerce ? 'requests' : 'contents');
   const [stats, setStats] = useState<StoreStats | null>(null);
   const [query, setQuery] = useState('');
@@ -76,23 +82,44 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   const [birthdayPurchaseConfirmed, setBirthdayPurchaseConfirmed] = useState(false);
   const [newUid, setNewUid] = useState('');
   const [newRole, setNewRole] = useState<StaffRole>('staff');
-  const [busy, setBusy] = useState(false);
+  const [operationBusy, setBusy] = useState(false);
+  const [commerceBusy, setCommerceBusy] = useState(false);
+  const busy = operationBusy || commerceBusy;
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [permissionLost, setPermissionLost] = useState(false);
   const lock = useRef(false);
+  const commerceLock = useRef(false);
+  const busyCallback = useRef(onBusyChange); busyCallback.current = onBusyChange;
   const alive = useRef(true);
   const refreshVersion = useRef(0);
-  const contentScroll = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const staffScroll = useRestorableScrollView(`staff:${staff.uid}`);
+  const contentScroll = staffScroll.ref;
+  const workspacePositions = useRef<Partial<Record<StaffWorkspace, number>>>({});
+  const memberListPosition = useRef(0);
+  const noticeDrafts = useRef(new Map<string, { updatedAt: string; value: NonNullable<typeof editing> }>());
+  const editingBase = useRef('');
+  const editingRef = useRef(editing); editingRef.current = editing;
+  const handledRequestedRoute = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!api.commerce || !(requestedReservationId || requestedChatReservationId)) return;
+    noticeDrafts.current.clear(); workspacePositions.current = {}; memberListPosition.current = 0;
+  }, [staff.uid]);
+
+  useEffect(() => {
+    const targetKey = requestedReservationId || requestedChatReservationId
+      ? `${requestedReservationId ?? ''}:${requestedChatReservationId ?? ''}` : null;
+    if (!targetKey) { handledRequestedRoute.current = null; return; }
+    if (!api.commerce || lock.current || commerceLock.current || handledRequestedRoute.current === targetKey) return;
+    handledRequestedRoute.current = targetKey;
+    const draft = editingRef.current;
+    if (draft) noticeDrafts.current.set(draft.id ?? 'new', { updatedAt: editingBase.current, value: { ...draft } });
     setWorkspace('requests');
     setScanner(false); setEditing(null); setConfirmation(null);
     setMember(null); setResults([]); setSearched(false); setQuery('');
     setError(null); setMessage(null);
     contentScroll.current?.scrollTo({ y: 0, animated: false });
-  }, [api.commerce, requestedReservationId, requestedChatReservationId, commerceRefreshKey]);
+  }, [api.commerce, requestedReservationId, requestedChatReservationId, commerceRefreshKey, busy]);
 
   useEffect(() => { setBirthdayPurchaseConfirmed(false); }, [confirmation]);
 
@@ -116,6 +143,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
       setConfirmation(null);
       setEditing(null);
       setScanner(false);
+      noticeDrafts.current.clear();
     }
     onError?.(text);
   }, [onError]);
@@ -149,8 +177,9 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   }
 
   async function run(operation: () => Promise<void>) {
-    if (lock.current || permissionLost) return;
+    if (lock.current || commerceLock.current || permissionLost) return;
     lock.current = true;
+    busyCallback.current?.(true);
     setBusy(true);
     setError(null);
     setMessage(null);
@@ -160,6 +189,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
       reportError(cause);
     } finally {
       lock.current = false;
+      busyCallback.current?.(commerceLock.current);
       if (alive.current) setBusy(false);
     }
   }
@@ -273,23 +303,90 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
     ...(staff.role === 'owner' ? [{ key: 'owner' as const, title: 'スタッフ管理', description: 'スタッフ権限の追加・停止' }] : []),
   ];
   function openWorkspace(next: StaffWorkspace) {
-    if (lock.current || disabled || (next === 'owner' && staff.role !== 'owner')) return;
+    if (lock.current || commerceLock.current || disabled || (next === 'owner' && staff.role !== 'owner')) return;
+    workspacePositions.current[workspace] = staffScroll.controller.capture();
     setWorkspace(next); setScanner(false); setEditing(null); setConfirmation(null);
     setError(null); setMessage(null);
     if (next !== 'members') { setMember(null); setResults([]); setSearched(false); setQuery(''); }
-    contentScroll.current?.scrollTo({ y: 0, animated: false });
+    staffScroll.controller.restore(workspacePositions.current[next] ?? 0);
   }
 
+  function closeConfirmation() {
+    if (lock.current || commerceLock.current || busy) return;
+    Keyboard.dismiss();
+    setConfirmation(null);
+  }
+
+  function openNoticeEditor(notice?: ServerNotice) {
+    if (lock.current || commerceLock.current || disabled) return;
+    const key = notice?.id ?? 'new';
+    const previous = noticeDrafts.current.get(key);
+    editingBase.current = notice?.updatedAt ?? '';
+    setScanner(false); setError(null);
+    setEditing(previous?.updatedAt === editingBase.current ? { ...previous.value }
+      : notice ? { id: notice.id, title: notice.title, body: notice.body } : { title: '', body: '' });
+  }
+
+  function closeNoticeEditor() {
+    if (lock.current || commerceLock.current || busy) return;
+    Keyboard.dismiss();
+    if (editing) noticeDrafts.current.set(editing.id ?? 'new', { updatedAt: editingBase.current, value: { ...editing } });
+    setEditing(null);
+  }
+
+  function backWithinStaff() {
+    if (lock.current || commerceLock.current || busy) return;
+    Keyboard.dismiss();
+    if (confirmation) { closeConfirmation(); return; }
+    if (editing) { closeNoticeEditor(); return; }
+    if (permissionLost) { onBack(); return; }
+    if (scanner) { setScanner(false); staffScroll.controller.restore(memberListPosition.current); return; }
+    if (workspace === 'members' && member) {
+      setMember(null); setMessage(null); setError(null);
+      staffScroll.controller.restore(memberListPosition.current); return;
+    }
+    if (workspace === 'members' && searched) {
+      setResults([]); setSearched(false); setMessage(null); setError(null);
+      staffScroll.controller.restore(0); return;
+    }
+    if (workspace !== 'contents') { openWorkspace('contents'); return; }
+    onBack();
+  }
+
+  function returnToCustomer() {
+    if (lock.current || commerceLock.current || busy) return;
+    (onBackToCustomer ?? onBack)();
+  }
+
+  const onCommerceBusyChange = useCallback((pending: boolean) => {
+    commerceLock.current = pending;
+    busyCallback.current?.(lock.current || pending);
+    if (alive.current) setCommerceBusy(pending);
+  }, []);
+
+  const hasNavigation = useScreenBack({ onBack: backWithinStaff, disabled: busy,
+    label: workspace === 'contents' || permissionLost ? 'お客様の画面に戻る' : '目次に戻る', priority: 10 });
+  useScreenBack({ active: !permissionLost && workspace === 'members' && Boolean(scanner || member || searched),
+    onBack: backWithinStaff, disabled: busy, label: scanner ? 'QR読み取りを閉じる' : member ? '会員の検索結果に戻る' : '会員の検索に戻る', priority: scanner ? 40 : 20 });
+  useScreenBack({ active: confirmation !== null || editing !== null, onBack: backWithinStaff,
+    disabled: busy, label: '確認前の画面に戻る', priority: 100 });
+
   return (
+    <ScreenScrollProvider controller={staffScroll.controller}>
+    <View style={s.screen}>
+      {!hasNavigation && <View style={s.standaloneHeader}><BackButton onPress={backWithinStaff} disabled={busy} /><Heading>店舗の管理</Heading></View>}
     <ScrollView
       ref={contentScroll}
+      onScroll={staffScroll.onScroll}
+      onContentSizeChange={staffScroll.onContentSizeChange}
+      scrollEventThrottle={16}
       contentContainerStyle={s.content}
       keyboardShouldPersistTaps="handled"
       automaticallyAdjustKeyboardInsets
     >
       <View style={s.header}>
         <Heading eyebrow={staff.role === 'owner' ? 'オーナー' : 'スタッフ'}>お店の管理</Heading>
-        <Button label="お客さんの画面へ" variant="secondary" onPress={onBack} disabled={busy} />
+        <Button label="お客さんの画面へ" variant="secondary" onPress={returnToCustomer} disabled={busy} />
       </View>
       {!commerceWorkspace && <Muted>{workspace === 'contents' ? '目次から、行いたい操作をすぐに開けます。' : `店舗の管理 ／ ${workspaceTitles[workspace]}`}</Muted>}
       {workspace !== 'contents' && !commerceWorkspace && <Button label="目次へ戻る" variant="secondary" disabled={disabled} onPress={() => openWorkspace('contents')} />}
@@ -299,7 +396,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
         <Card>
           <Heading>権限を確認してください</Heading>
           <Muted>ログインの有効期限またはスタッフ権限を確認できません。お客さんの画面へ戻り、ログインし直してください。</Muted>
-          <Button label="お客さんの画面へ戻る" onPress={onBack} />
+          <Button label="お客さんの画面へ戻る" onPress={returnToCustomer} disabled={busy} />
         </Card>
       ) : (
         <>
@@ -312,6 +409,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
             initiallyOpen initialSection={workspace === 'today' || workspace === 'overdue' || workspace === 'held' ? 'requests' : workspace}
             initialReservationFilter={workspace === 'today' || workspace === 'overdue' || workspace === 'held' ? workspace : 'all'}
             onBackToContents={() => openWorkspace('contents')} refreshKey={commerceRefreshKey}
+            onBusyChange={onCommerceBusyChange}
             onChanged={async () => { void pickup.refresh(); await onChanged(); }} onPermissionLost={reportError} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedChatHandled} />}
           {(workspace === 'contents' || workspace === 'members') && <>
           <View style={s.metrics}>
@@ -345,6 +443,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
             <Heading>会員を確認する</Heading>
             <Muted>{store.reward.minimumPurchaseYen.toLocaleString('ja-JP')}円以上のお会計を確認してから、お客様のQRを読み取ってください。読み取ると1スタンプを付与します。同じ会員は日本時間で1日1回までです。</Muted>
             <Button label="会員QRコードを読み取る" onPress={() => {
+              memberListPosition.current = staffScroll.controller.capture();
               setMember(null); setResults([]); setSearched(false); setConfirmation(null); setScanner(true);
             }} disabled={disabled || !store.reward.operationsEnabled} />
             {scanner && (Platform.OS === 'web' ? (
@@ -373,6 +472,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
                 <Text style={s.subheading}>{result.nickname}さん</Text>
                 <Muted>会員番号 {result.number}</Muted>
                 <Button label={`${result.nickname}さんの会員情報を開く`} variant="secondary" disabled={disabled} onPress={() => {
+                  memberListPosition.current = staffScroll.controller.capture();
                   void run(async () => {
                     setMember(null);
                     setConfirmation(null);
@@ -430,14 +530,14 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
           </>}
           {workspace === 'notices' && <Card>
             <Heading>お知らせ</Heading>
-            <Button label="お知らせを追加" variant="secondary" disabled={disabled} onPress={() => setEditing({ title: '', body: '' })} />
+            <Button label="お知らせを追加" variant="secondary" disabled={disabled} onPress={() => openNoticeEditor()} />
             {notices.length === 0 && <Muted>公開中のお知らせはありません。</Muted>}
             {notices.map((notice) => (
               <View key={notice.id} style={s.section}>
                 <Text style={s.subheading}>{notice.title}</Text>
                 <Text style={styles.body}>{notice.body}</Text>
                 <Muted>更新 {dateTime(notice.updatedAt)}</Muted>
-                <Button label={`「${notice.title}」を編集`} variant="ghost" disabled={disabled} onPress={() => { setScanner(false); setEditing({ id: notice.id, title: notice.title, body: notice.body }); }} />
+                <Button label={`「${notice.title}」を編集`} variant="ghost" disabled={disabled} onPress={() => openNoticeEditor(notice)} />
                 <Button label={`「${notice.title}」を削除`} variant="ghost" disabled={disabled} onPress={() => { setScanner(false); setConfirmation({ kind: 'notice', noticeId: notice.id, title: notice.title }); }} />
               </View>
             ))}
@@ -485,11 +585,13 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
         </>
       )}
 
-      <Modal visible={confirmation !== null} transparent animationType="fade" onRequestClose={() => { if (!busy) setConfirmation(null); }}>
+      <Modal visible={confirmation !== null} transparent animationType="fade" onRequestClose={closeConfirmation}>
         <View style={s.overlay}>
           <SafeAreaView style={s.modal}>
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.modalContent}>
-              <Heading>{confirmation?.kind === 'birthdayCoupon' ? '誕生日クーポンを使用しますか？' : confirmation?.kind === 'coupon' ? '特典を使用しますか？' : confirmation?.kind === 'notice' ? 'お知らせを削除しますか？' : '権限を変更しますか？'}</Heading>
+            <View style={s.modalHeader}><BackButton onPress={closeConfirmation} disabled={busy} hint="確認を取り消して元の画面に戻ります" />
+              <View style={s.modalTitle}><Heading>{confirmation?.kind === 'birthdayCoupon' ? '誕生日クーポンを使用しますか？' : confirmation?.kind === 'coupon' ? '特典を使用しますか？' : confirmation?.kind === 'notice' ? 'お知らせを削除しますか？' : '権限を変更しますか？'}</Heading></View>
+            </View>
+            <ScrollView style={s.modalScroll} keyboardShouldPersistTaps="handled" contentContainerStyle={s.modalContent}>
               {confirmation?.kind === 'coupon' && <>
                 <Text style={styles.body}>{confirmation.nickname}さんの「{confirmation.label}」を使用済みにします。対象商品とお客さんの画面の特典番号をご確認ください。</Text>
                 <Text selectable style={s.uid}>特典番号 {confirmation.couponId}</Text>
@@ -525,18 +627,20 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
                 <Muted>お客様向けのお知らせ一覧からも削除されます。</Muted>
               </>}
               <Button label={confirmation?.kind === 'coupon' || confirmation?.kind === 'birthdayCoupon' ? '確認して使用済みにする' : confirmation?.kind === 'notice' ? '確認してお知らせを削除' : '確認して権限を変更'} loading={busy} disabled={disabled || (confirmation?.kind === 'birthdayCoupon' && (!birthdayPurchaseConfirmed || !api.birthday))} onPress={() => { void confirm(); }} />
-              <Button label="キャンセル" variant="secondary" disabled={busy} onPress={() => setConfirmation(null)} />
+              <Button label="キャンセル" variant="secondary" disabled={busy} onPress={closeConfirmation} />
               {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
             </ScrollView>
           </SafeAreaView>
         </View>
       </Modal>
 
-      <Modal visible={editing !== null} transparent animationType="fade" onRequestClose={() => { if (!busy) setEditing(null); }}>
+      <Modal visible={editing !== null} transparent animationType="fade" onRequestClose={closeNoticeEditor}>
         <View style={s.overlay}>
           <SafeAreaView style={s.modal}>
-            <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={s.modalContent}>
-              <Heading>{editing?.id ? 'お知らせを編集' : 'お知らせを追加'}</Heading>
+            <View style={s.modalHeader}><BackButton onPress={closeNoticeEditor} disabled={busy} hint="入力中のお知らせを残して元の画面に戻ります" />
+              <View style={s.modalTitle}><Heading>{editing?.id ? 'お知らせを編集' : 'お知らせを追加'}</Heading></View>
+            </View>
+            <ScrollView style={s.modalScroll} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={s.modalContent}>
               <Text style={styles.label}>見出し</Text>
               <TextInput
                 accessibilityLabel="お知らせの見出し"
@@ -563,22 +667,27 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
                   const saved = await api.saveNotice(input);
                   if (!alive.current) return;
                   setNotices((current) => [saved, ...current.filter((notice) => notice.id !== saved.id)]);
+                  noticeDrafts.current.delete(input.id ?? 'new');
                   setEditing(null);
                   setMessage('お知らせを公開しました。');
                   refreshAfterChange();
                 });
               }} />
-              <Button label="キャンセル" variant="secondary" disabled={busy} onPress={() => setEditing(null)} />
+              <Button label="キャンセル" variant="secondary" disabled={busy} onPress={closeNoticeEditor} />
               {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
             </ScrollView>
           </SafeAreaView>
         </View>
       </Modal>
     </ScrollView>
+    </View>
+    </ScreenScrollProvider>
   );
 }
 
 const s = StyleSheet.create({
+  screen: { flex: 1 },
+  standaloneHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderColor: theme.line },
   content: { padding: 20, gap: 20, paddingBottom: 48 },
   header: { gap: 16 },
   metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -600,6 +709,9 @@ const s = StyleSheet.create({
   errorBox: { padding: 16, borderRadius: 12, backgroundColor: '#FFF0EA' },
   messageBox: { padding: 16, borderRadius: 12, backgroundColor: theme.pale },
   overlay: { flex: 1, backgroundColor: '#3E2934BB', justifyContent: 'center', alignItems: 'center', padding: 16 },
-  modal: { width: '100%', maxWidth: 500, maxHeight: '92%', backgroundColor: theme.cream, borderRadius: 18 },
+  modal: { width: '100%', maxWidth: 500, maxHeight: '92%', backgroundColor: theme.cream, borderRadius: 18, overflow: 'hidden' },
+  modalScroll: { flexGrow: 1, flexShrink: 1, minHeight: 0 },
   modalContent: { padding: 22, gap: 18 },
+  modalHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderBottomWidth: 1, borderColor: theme.line },
+  modalTitle: { flex: 1, minWidth: 0 },
 });
