@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { Image, StyleSheet, Text, View, type ImageSourcePropType } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { Animated, AppState, Image, Platform, StyleSheet, Text, View, type ImageSourcePropType } from 'react-native';
 import { theme } from '../ui';
+import { useStampMotionPreference } from './useStampMotionPreference';
 
 /** Illustration order is visual only; the server remains the stamp balance source. */
 export const STAMP_ARTWORK: ReadonlyArray<{
@@ -16,8 +17,26 @@ export const STAMP_ARTWORK: ReadonlyArray<{
 ];
 
 /** Decorative collection. This never awards stamps or changes the reward rules. */
-export function StampCollection({ required, collected }: { required: number; collected: number }) {
+export function StampCollection({ required, collected, animationKey }: { required: number; collected: number; animationKey?: string | null }) {
   const [rowWidth, setRowWidth] = useState(0);
+  const reducedMotion = useStampMotionPreference();
+  const scale = useRef(new Animated.Value(1)).current;
+  const lastAnimatedKey = useRef<string | null>(null);
+  useEffect(() => {
+    scale.stopAnimation(); scale.setValue(1);
+    if (!animationKey || reducedMotion || lastAnimatedKey.current === animationKey) return;
+    lastAnimatedKey.current = animationKey;
+    scale.setValue(.68);
+    const animation = Animated.sequence([
+      Animated.spring(scale, { toValue: 1.12, speed: 18, bounciness: 6, useNativeDriver: Platform.OS !== 'web' }),
+      Animated.timing(scale, { toValue: 1, duration: 140, useNativeDriver: Platform.OS !== 'web' }),
+    ]);
+    animation.start();
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active') { animation.stop(); scale.setValue(1); }
+    });
+    return () => { animation.stop(); subscription?.remove(); scale.setValue(1); };
+  }, [animationKey, reducedMotion, scale]);
   const total = Number.isFinite(required) ? Math.max(0, Math.trunc(required)) : 0;
   const count = Number.isFinite(collected) ? Math.max(0, Math.min(total, Math.trunc(collected))) : 0;
   const visibleTotal = Math.min(total, 30);
@@ -38,15 +57,15 @@ export function StampCollection({ required, collected }: { required: number; col
     {Array.from({ length: visibleTotal }, (_, index) => {
       const artwork = STAMP_ARTWORK[index % STAMP_ARTWORK.length];
       const earned = index < count;
-      return <View key={index} accessible={false}
-        style={[s.slot, { width: size, height: size }, earned ? s.earned : s.empty]}>
+      return <Animated.View key={index} accessible={false}
+        style={[s.slot, { width: size, height: size, transform: [{ scale: earned && index === count - 1 ? scale : 1 }] }, earned ? s.earned : s.empty]}>
         <Image source={artwork.source} accessible={false}
           style={{ width: size - 6, height: size - 6, opacity: earned ? 1 : 0.2 }}
           resizeMode="contain" />
         <View accessible={false} style={[s.number, earned && s.earnedNumber]}>
           <Text accessible={false} style={[s.numberText, earned && s.earnedNumberText]}>{index + 1}</Text>
         </View>
-      </View>;
+      </Animated.View>;
     })}
   </View>;
 }

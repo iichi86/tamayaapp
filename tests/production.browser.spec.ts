@@ -175,6 +175,7 @@ test('actual email verification, zero-stamp registration, persistence, recovery,
   });
   expect(verify.status, 'Apply the genuine emulator-generated email confirmation code').toBe(200);
   await page.getByRole('button', { name: 'メール確認後、会員登録へ進む', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'ニックネーム', exact: true }), 'The verification handler must read the newly published auth session rather than leave a verified account loading').toBeVisible();
   await page.getByRole('textbox', { name: 'ニックネーム', exact: true }).fill('新しい会員');
   await page.getByRole('checkbox', { name: '利用規約とプライバシーポリシーに同意する', exact: true }).click();
   await page.getByRole('button', { name: '会員登録して会員証を表示', exact: true }).click();
@@ -239,6 +240,9 @@ test('separate customer/staff/owner sessions issue and redeem once, protect expi
     const belowMinimum = await apiRequest(`/staff/members/${four.id}/stamps`, staffToken, { method: 'POST', body: JSON.stringify({ purchaseAmountYen: 499 }) });
     expect(belowMinimum.status, 'The legacy amount endpoint still enforces the 500-yen rule for old clients').toBe(409);
     expect((await me(fixtures.four.email)).stamps, 'Searching and opening a member never awards a stamp').toBe(4);
+    await customer.page.getByRole('tab', { name: 'ホーム', exact: true }).click();
+    await expect(customer.page.getByLabel('スタンプ5個中4個', { exact: true })).toBeVisible();
+    await expect(customer.page.getByTestId('stamp-celebration'), 'Historical stamps never trigger a new-award celebration').toHaveCount(0);
     await staff.page.getByRole('button', { name: '1スタンプを付与', exact: true }).click();
     await expect(staff.page.getByText('1スタンプを付与し、特典を1枚発行しました。', { exact: true })).toBeVisible();
     await expect(staff.page.getByRole('heading', { name: '来店を確認しましたか？', exact: true })).toHaveCount(0);
@@ -250,7 +254,13 @@ test('separate customer/staff/owner sessions issue and redeem once, protect expi
     const duplicate = await apiRequest(`/staff/members/${four.id}/stamps`, staffToken, { method: 'POST', body: JSON.stringify({ purchaseAmountYen: 500 }) });
     expect(duplicate.status).toBe(409);
     expect((await me(fixtures.four.email)).coupons.filter((coupon) => coupon.status === 'available')).toHaveLength(1);
-    await customer.page.reload(); await customer.page.getByRole('tab', { name: '特典', exact: true }).click();
+    await refreshMembership(customer.page);
+    await expect(customer.page.getByTestId('stamp-celebration'), 'The actual server award is celebrated even though five stamps are consumed back to zero').toBeVisible();
+    await expect(customer.page.getByText('特典チケットが届きました', { exact: true })).toBeVisible();
+    await expect(customer.page.getByLabel('スタンプ5個中0個', { exact: true })).toBeVisible();
+    expect(await membershipQr(customer.page), 'The reward animation never replaces the readable membership QR').toBe(qr);
+    await customer.page.getByRole('button', { name: '特典チケットを見る', exact: true }).click();
+    await expect(customer.page.getByRole('tab', { name: '特典', exact: true })).toHaveAttribute('aria-selected', 'true');
     await capture(customer.page, 'coupons');
     await customer.page.getByRole('button', { name: `${earned.benefit.label}、未使用。詳細を開く`, exact: true }).click();
     await expect(customer.page.getByRole('heading', { name: '店頭でご提示ください', exact: true })).toBeVisible();
@@ -339,6 +349,11 @@ test('a real displayed QR awards one eligible visit without a purchase amount an
     expect((await me(fixtures.scan.email)).stamps).toBe(1);
     await refreshMembership(customer.page);
     await expect(customer.page.getByLabel('スタンプ5個中1個', { exact: true })).toBeVisible();
+    await expect(customer.page.getByText('来店スタンプが増えました', { exact: true })).toBeVisible();
+    await customer.page.reload();
+    await expect(customer.page.getByRole('tab', { name: 'ホーム', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(customer.page.getByLabel('スタンプ5個中1個', { exact: true })).toBeVisible();
+    await expect(customer.page.getByTestId('stamp-celebration'), 'Reloading an existing stamp must not replay the award animation').toHaveCount(0);
   } finally { await customer.context.close(); }
 });
 
@@ -491,6 +506,7 @@ test('a transient connection failure preserves the current card but a disabled a
   const adminApp = getApps().find((app: { name: string }) => app.name === 'production-browser-tests');
   const auth = getAuth(adminApp);
   try {
+    await customer.page.getByRole('tab', { name: 'ホーム', exact: true }).click();
     const originalQr = await membershipQr(customer.page);
     await expect(customer.page.getByRole('button', { name: '1スタンプを付与', exact: true })).toHaveCount(0);
     await customer.context.setOffline(true);
@@ -510,7 +526,49 @@ test('a transient connection failure preserves the current card but a disabled a
   } finally { await auth.updateUser(fixtures.four.uid, { disabled: false }); await customer.context.close(); }
 });
 
-test('member loading and QR display do not wait for a slow public notices response', async ({ browser }) => {
+test('a 320px home screen presents a readable member QR above the bottom navigation without scrolling', async ({ browser }) => {
+  const customer = await newLoggedIn(browser, fixtures.four.email);
+  try {
+    await customer.page.setViewportSize({ width: 320, height: 640 });
+    await customer.page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(customer.page.getByRole('tab', { name: 'ホーム', exact: true })).toHaveAttribute('aria-selected', 'true');
+    const qr = customer.page.locator(membershipQrSelector);
+    await expect(qr).toBeVisible();
+    // Measure before the screenshot helper can scroll an offscreen code into view.
+    const qrBox = await qr.boundingBox();
+    const homeTabBox = await customer.page.getByRole('tab', { name: 'ホーム', exact: true }).boundingBox();
+    expect(qrBox).not.toBeNull(); expect(homeTabBox).not.toBeNull();
+    expect(qrBox!.width, 'A narrow phone still gets a useful QR size').toBeGreaterThanOrEqual(140);
+    expect(qrBox!.x).toBeGreaterThanOrEqual(0);
+    expect(qrBox!.x + qrBox!.width).toBeLessThanOrEqual(320);
+    expect(qrBox!.y).toBeGreaterThanOrEqual(0);
+    expect(qrBox!.y + qrBox!.height, 'The complete QR and its quiet zone are visible above the footer').toBeLessThanOrEqual(homeTabBox!.y - 4);
+    expect(await membershipQr(customer.page)).toMatch(/^tamaya-member:v2\./);
+    expect(await customer.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await capture(customer.page, 'home-first-320');
+  } finally { await customer.context.close(); }
+});
+
+test('denied member refreshes remove the home QR and private details for every terminal auth status', async ({ browser }) => {
+  for (const status of [401, 403, 410]) {
+    const customer = await newLoggedIn(browser, fixtures.four.email);
+    try {
+      await customer.page.getByRole('tab', { name: 'ホーム', exact: true }).click();
+      await membershipQr(customer.page);
+      await customer.page.route((url) => isApiPath(url.href, '/me'), route => route.fulfill({
+        status, contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'UNAUTHENTICATED', message: '検証用の会員アクセス拒否' } }),
+      }));
+      await refreshMembership(customer.page);
+      await expect(customer.page.locator(membershipQrSelector), `HTTP ${status} cannot leave a scannable home card`).toHaveCount(0);
+      await expect(customer.page.getByText(`会員番号 ${four.number}`, { exact: true })).toHaveCount(0);
+      await expect(customer.page.getByRole('textbox', { name: 'ニックネーム', exact: true }), 'A denied account is never misidentified as a fresh registration').toHaveCount(0);
+      await expect(customer.page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true })).toHaveCount(0);
+    } finally { await customer.context.close(); }
+  }
+});
+
+test('cold-open home displays the authenticated QR before a slow public notices response', async ({ browser }) => {
   const customer = await newLoggedIn(browser, fixtures.four.email);
   let releaseNotices!: () => void;
   const noticesGate = new Promise<void>((resolveGate) => { releaseNotices = resolveGate; });
@@ -527,7 +585,7 @@ test('member loading and QR display do not wait for a slow public notices respon
     });
     customer.page.on('request', (request) => { if (isApiPath(request.url(), '/me')) memberStarted++; });
     await customer.page.reload({ waitUntil: 'domcontentloaded' });
-    await customer.page.getByRole('tab', { name: '会員証', exact: true }).click();
+    await expect(customer.page.getByRole('tab', { name: 'ホーム', exact: true }), 'A returning member reaches the QR directly on the default home screen').toHaveAttribute('aria-selected', 'true');
     await expect.poll(() => noticesStarted, { message: 'The public notice request is held at the local network boundary' }).toBeGreaterThan(0);
     await expect.poll(() => memberStarted, { message: 'The authenticated member request starts before notices are released' }).toBeGreaterThan(0);
     await expect(customer.page.getByText(`会員番号 ${four.number}`, { exact: true })).toBeVisible();
@@ -560,6 +618,8 @@ test('cached public shop data appears before slow authenticated startup without 
     await expect(customer.page.getByText('店舗情報を更新しています', { exact: true })).toBeVisible();
     await expect(customer.page.getByText('東京都中野区本町4-30-14', { exact: true })).toBeVisible();
     await expect.poll(() => heldRequests).toBeGreaterThan(0);
+    await customer.page.getByRole('tab', { name: 'ホーム', exact: true }).click();
+    await expect(customer.page.locator(membershipQrSelector), 'The home screen cannot restore a private membership QR from the public cache').toHaveCount(0);
     await customer.page.getByRole('tab', { name: '会員証', exact: true }).click();
     await expect(customer.page.locator(membershipQrSelector), 'A public cache cannot restore a private membership QR').toHaveCount(0);
     await expect(customer.page.getByText(`会員番号 ${four.number}`, { exact: true })).toHaveCount(0);
@@ -630,13 +690,15 @@ test('a store-info startup failure cannot turn an existing member into a new-reg
   } finally { await context.close(); }
 });
 
-test('background balance refreshes and public failures preserve one member-specific QR without refetching it', async ({ browser }) => {
+test('home balance polling and public failures preserve one member-specific QR without refetching it', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 1000 } });
   const page = await context.newPage();
   let qrRequests = 0;
   let memberResponses = 0;
   let failPublic = false;
   let failedPublicResponses = 0;
+  const pool = new Pool({ connectionString: dbUrl });
+  let originalStamps: number | undefined;
   try {
     await page.clock.install();
     page.on('request', (request) => { if (isApiPath(request.url(), '/me/qr')) qrRequests++; });
@@ -647,13 +709,18 @@ test('background balance refreshes and public failures preserve one member-speci
       await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'TEMPORARY_UNAVAILABLE', message: '検証用の一時的な公開情報エラー' } }) });
     });
     await login(page, fixtures.four.email);
+    await page.getByRole('tab', { name: 'ホーム', exact: true }).click();
     const originalQr = await membershipQr(page);
     expect(originalQr).toMatch(/^tamaya-member:v2\./);
     const originalRequests = qrRequests;
     expect(originalRequests, 'The authenticated startup snapshot already includes the fixed QR').toBe(0);
     const beforeRefresh = memberResponses;
-    await page.clock.fastForward(31_000);
-    await expect.poll(() => memberResponses, { message: 'The periodic account refresh still checks current balances' }).toBeGreaterThan(beforeRefresh);
+    originalStamps = (await pool.query('SELECT stamps FROM tamaya.members WHERE id=$1', [four.id])).rows[0].stamps;
+    const nextStamps = originalStamps === 1 ? 2 : 1;
+    await pool.query('UPDATE tamaya.members SET stamps=$2 WHERE id=$1', [four.id, nextStamps]);
+    await page.clock.fastForward(6_000);
+    await expect.poll(() => memberResponses, { message: 'The home screen refreshes the authoritative member balance within the five-second polling window' }).toBeGreaterThan(beforeRefresh);
+    await expect(page.getByLabel(`スタンプ5個中${nextStamps}個`, { exact: true })).toBeVisible();
     expect(await membershipQr(page)).toBe(originalQr);
     expect(qrRequests, 'Refreshing balances must not fetch a new member code').toBe(originalRequests);
 
@@ -675,7 +742,11 @@ test('background balance refreshes and public failures preserve one member-speci
     await page.clock.fastForward(121_000);
     expect(await membershipQr(page)).toBe(originalQr);
     expect(qrRequests).toBe(originalRequests);
-  } finally { await context.close(); }
+  } finally {
+    await context.close();
+    try { if (originalStamps !== undefined) await pool.query('UPDATE tamaya.members SET stamps=$2 WHERE id=$1', [four.id, originalStamps]); }
+    finally { await pool.end(); }
+  }
 });
 
 test('signout and another login cannot restore the previous member QR from an outstanding refresh', async ({ browser }) => {
@@ -685,6 +756,7 @@ test('signout and another login cannot restore the previous member QR from an ou
   const memberGate = new Promise<void>((resolveGate) => { releaseOldMember = resolveGate; });
   let oldRequestHeld = false;
   try {
+    await customer.page.getByRole('tab', { name: 'ホーム', exact: true }).click();
     const originalQr = await membershipQr(customer.page);
     await customer.page.route((url) => isApiPath(url.href, '/me'), async (route) => {
       if (!oldRequestHeld && route.request().method() === 'GET') {
@@ -697,13 +769,15 @@ test('signout and another login cannot restore the previous member QR from an ou
     await expect.poll(() => oldRequestHeld).toBe(true);
     await settings(customer.page);
     await customer.page.getByRole('button', { name: 'ログアウトする', exact: true }).click();
-    await expect(customer.page.getByRole('button', { name: 'ログインする', exact: true })).toBeVisible();
     await expect(customer.page.getByText(`会員番号 ${four.number}`, { exact: true })).toHaveCount(0);
     await expect(customer.page.locator(membershipQrSelector)).toHaveCount(0);
+    await customer.page.getByRole('tab', { name: '会員証', exact: true }).click();
+    await expect(customer.page.getByRole('button', { name: 'ログインする', exact: true })).toBeVisible();
     await customer.page.getByRole('textbox', { name: 'メールアドレス', exact: true }).fill(fixtures.futureStaff.email);
     await customer.page.getByLabel('パスワード', { exact: true }).fill(password);
     await customer.page.getByRole('button', { name: 'ログインする', exact: true }).click();
     await expect(customer.page.getByText(`会員番号 ${nextMember.number}`, { exact: true })).toBeVisible();
+    await customer.page.getByRole('tab', { name: 'ホーム', exact: true }).click();
     const nextQr = await membershipQr(customer.page);
     expect(nextQr).not.toBe(originalQr);
     const staleResponse = customer.page.waitForResponse((response) => isApiPath(response.url(), '/me'));
@@ -715,7 +789,7 @@ test('signout and another login cannot restore the previous member QR from an ou
   } finally { releaseOldMember(); await customer.context.close(); }
 });
 
-test('a legacy server presentation is displayed only until its declared expiry', async ({ browser }) => {
+test('legacy QR rotation survives home/member navigation and stops showing the card at expiry', async ({ browser }) => {
   const token = (await authSignIn(fixtures.four.email)).idToken;
   const legacyResponse = await apiRequest('/me/qr', token);
   expect(legacyResponse.status).toBe(200);
@@ -723,6 +797,7 @@ test('a legacy server presentation is displayed only until its declared expiry',
   expect(legacy.qr).toMatch(/^tamaya-member:v1\./);
   const context = await browser.newContext({ viewport: { width: 390, height: 1000 } });
   const page = await context.newPage();
+  let qrRequests = 0;
   try {
     await page.clock.install();
     // An old server ignores the new opt-in query and still returns a temporary v1 presentation.
@@ -732,14 +807,112 @@ test('a legacy server presentation is displayed only until its declared expiry',
       delete snapshot.memberPresentation;
       await route.fulfill({ response, json: snapshot });
     });
-    const expiresAt = new Date(Date.now() + 30_000).toISOString();
-    await page.route((url) => isApiPath(url.href, '/me/qr'), (route) => route.fulfill({
-      status: 200, contentType: 'application/json', body: JSON.stringify({ ...legacy, expiresAt }),
-    }));
+    const expiresAt = new Date(Date.now() + 90_000).toISOString();
+    await page.route((url) => isApiPath(url.href, '/me/qr'), (route) => {
+      qrRequests++;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...legacy, expiresAt }) });
+    });
     await login(page, fixtures.four.email);
+    expect(await membershipQr(page)).toBe(legacy.qr);
+    expect(qrRequests).toBe(1);
+    for (const tab of ['ホーム', '会員証', 'ホーム']) {
+      await page.getByRole('tab', { name: tab, exact: true }).click();
+      expect(await membershipQr(page)).toBe(legacy.qr);
+      expect(qrRequests, 'Switching between two views of the same card preserves its rotation timer').toBe(1);
+    }
+    await page.clock.fastForward(61_000);
+    await expect.poll(() => qrRequests, { message: 'The home screen renews the legacy QR before its deadline' }).toBeGreaterThan(1);
     expect(await membershipQr(page)).toBe(legacy.qr);
     await page.clock.fastForward(31_000);
     await expect(page.locator(membershipQrSelector), 'An expired temporary presentation must never be treated as a permanent member code').toHaveCount(0);
     await expect(page.getByText(`会員番号 ${four.number}`, { exact: true })).toBeVisible();
   } finally { await context.close(); }
+});
+
+test('an unchanged embedded legacy QR cannot discard an in-flight renewal', async ({ browser }) => {
+  const token = (await authSignIn(fixtures.four.email)).idToken;
+  const initialResponse = await apiRequest('/me/qr', token);
+  const renewedResponse = await apiRequest('/me/qr', token);
+  expect(initialResponse.status).toBe(200); expect(renewedResponse.status).toBe(200);
+  const initial = await initialResponse.json();
+  const renewed = await renewedResponse.json();
+  expect(renewed.qr).not.toBe(initial.qr);
+  const context = await browser.newContext({ viewport: { width: 390, height: 1000 } });
+  const page = await context.newPage();
+  let releaseRenewal!: () => void;
+  const renewalGate = new Promise<void>(resolveGate => { releaseRenewal = resolveGate; });
+  let renewalRequests = 0;
+  try {
+    await page.clock.install();
+    const initialExpiry = new Date(Date.now() + 180_000).toISOString();
+    const renewedExpiry = new Date(Date.now() + 240_000).toISOString();
+    await page.route((url) => isApiPath(url.href, '/me'), async route => {
+      const response = await route.fetch();
+      const snapshot = await response.json();
+      // An older server may embed an unchanged, still-valid temporary card.
+      snapshot.memberPresentation = { ...initial, expiresAt: initialExpiry };
+      await route.fulfill({ response, json: snapshot });
+    });
+    await page.route((url) => isApiPath(url.href, '/me/qr'), async route => {
+      renewalRequests++;
+      await renewalGate;
+      await route.fulfill({ status: 200, contentType: 'application/json',
+        body: JSON.stringify({ ...renewed, expiresAt: renewedExpiry }) });
+    });
+    await login(page, fixtures.four.email);
+    await page.getByRole('tab', { name: 'ホーム', exact: true }).click();
+    expect(await membershipQr(page)).toBe(initial.qr);
+    expect(renewalRequests, 'An already authenticated embedded card needs no immediate extra request').toBe(0);
+    await page.clock.fastForward(61_000);
+    await expect.poll(() => renewalRequests).toBe(1);
+    const accountRefresh = page.waitForResponse(response => isApiPath(response.url(), '/me') && response.status() === 200);
+    await refreshMembership(page);
+    await accountRefresh;
+    expect(await membershipQr(page), 'The unchanged embedded card remains readable while renewal is pending').toBe(initial.qr);
+    releaseRenewal();
+    await expect.poll(async () => membershipQr(page), {
+      message: 'A later valid renewal replaces the unchanged embedded QR rather than losing its version race',
+    }).toBe(renewed.qr);
+    const olderEmbeddedRefresh = page.waitForResponse(response => isApiPath(response.url(), '/me') && response.status() === 200);
+    await refreshMembership(page);
+    await olderEmbeddedRefresh;
+    expect(await membershipQr(page), 'A subsequent balance snapshot containing an older temporary QR cannot regress the newer still-valid renewal').toBe(renewed.qr);
+    expect(renewalRequests, 'Keeping the fresher QR requires no additional QR endpoint request').toBe(1);
+  } finally {
+    releaseRenewal();
+    await page.unrouteAll({ behavior: 'wait' });
+    await context.close();
+  }
+});
+
+test('a slow initial authenticated read survives multiple home polling intervals without a second request', async ({ browser }) => {
+  const customer = await newLoggedIn(browser, fixtures.four.email);
+  let releaseInitial!: () => void;
+  const initialGate = new Promise<void>(resolveGate => { releaseInitial = resolveGate; });
+  let memberRequests = 0;
+  try {
+    await membershipQr(customer.page);
+    await customer.page.clock.install();
+    await customer.page.route((url) => isApiPath(url.href, '/me'), async route => {
+      memberRequests++;
+      if (memberRequests === 1) await initialGate;
+      await route.continue();
+    });
+    await customer.page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(customer.page.getByRole('tab', { name: 'ホーム', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => memberRequests).toBe(1);
+    await customer.page.clock.fastForward(16_000);
+    expect(memberRequests, 'Polling cannot start another authenticated startup read while the first one is pending').toBe(1);
+    await expect(customer.page.locator(membershipQrSelector), 'No private QR is restored before the authenticated read succeeds').toHaveCount(0);
+    await expect(customer.page.getByText(`会員番号 ${four.number}`, { exact: true })).toHaveCount(0);
+    await expect(customer.page.getByRole('textbox', { name: 'ニックネーム', exact: true }), 'Slow startup never redirects an existing member into new-member registration').toHaveCount(0);
+    releaseInitial();
+    expect(await membershipQr(customer.page)).toMatch(/^tamaya-member:v2\./);
+    await expect(customer.page.getByText(`会員番号 ${four.number}`, { exact: true })).toBeVisible();
+    expect(memberRequests, 'The original response displays the card without waiting for a replacement request').toBe(1);
+  } finally {
+    releaseInitial();
+    await customer.page.unrouteAll({ behavior: 'wait' });
+    await customer.context.close();
+  }
 });
