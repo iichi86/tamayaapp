@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 
-export const UPDATE_VERSION = '1.4.0';
+export const UPDATE_VERSION = '1.4.1';
 export const UPDATE_METADATA_PATH = `deployment/store.update-${UPDATE_VERSION}.json`;
 export const COMMERCE_API_VERSION = 3;
 export const BIRTHDAY_REWARDS_VERSION = 1;
@@ -148,7 +148,7 @@ export async function verifyStagedRelease(root) {
   const pkg = await jsonFile(join(root, 'package.json'));
   if (!projectMatches(app) || app.expo.version !== UPDATE_VERSION
     || pkg.name !== 'tamaya-members-demo' || pkg.version !== UPDATE_VERSION) {
-    throw fail('取得した更新ソースが今回の玉屋アプリ1.4.0と一致しません。');
+    throw fail('取得した更新ソースが今回の玉屋アプリ1.4.1と一致しません。');
   }
   const eas = await jsonFile(join(root, 'eas.json'));
   const production = eas.submit?.production?.ios;
@@ -158,13 +158,13 @@ export async function verifyStagedRelease(root) {
     || update?.extends !== 'production' || update.ios?.metadataPath !== UPDATE_METADATA_PATH
     || (update.ios.ascAppId && update.ios.ascAppId !== APP_ID)
     || (update.ios.bundleIdentifier && update.ios.bundleIdentifier !== BUNDLE_ID)) {
-    throw fail('1.4.0の提出先と掲載情報の設定が一致しません。ビルドは開始していません。');
+    throw fail('1.4.1の提出先と掲載情報の設定が一致しません。ビルドは開始していません。');
   }
   const metadata = await jsonFile(join(root, UPDATE_METADATA_PATH));
   if (metadata.configVersion !== 0 || metadata.apple?.version !== UPDATE_VERSION
     || metadata.apple.info?.ja?.title !== 'むさしの玉屋'
     || typeof metadata.apple.info.ja.releaseNotes !== 'string' || !metadata.apple.info.ja.releaseNotes.trim()) {
-    throw fail('1.4.0の掲載情報と更新内容を確認できません。旧版の提出を避けるため停止しました。');
+    throw fail('1.4.1の掲載情報と更新内容を確認できません。旧版の提出を避けるため停止しました。');
   }
 }
 
