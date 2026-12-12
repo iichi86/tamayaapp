@@ -785,7 +785,7 @@ const s = StyleSheet.create({
   check: { width: 28, height: 28, borderWidth: 1, borderColor: theme.green, borderRadius: 5, alignItems: 'center', justifyContent: 'center' }, checkText: { fontFamily: theme.bodyFont, color: theme.white, fontWeight: '700', fontSize: 20 },
   overlay: { flex: 1, backgroundColor: '#3E2934BB', justifyContent: 'center', alignItems: 'center', padding: 14 }, sheet: { backgroundColor: theme.cream, maxHeight: '92%', maxWidth: 520, width: '100%', borderRadius: 19, overflow: 'hidden' },
   sheetHeader: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderColor: theme.line, backgroundColor: theme.white },
-  sheetHeading: { fontSize: 20, lineHeight: 29, letterSpacing: .3 },
+  sheetHeading: { fontSize: 18, lineHeight: 27, letterSpacing: .2 },
   tabs: { flexDirection: 'row', padding: 6, paddingTop: 8, borderTopWidth: 1, borderColor: theme.line, backgroundColor: theme.white }, tab: { minWidth: 0, minHeight: 72, paddingVertical: 7, paddingHorizontal: 2, flex: 1, alignItems: 'center', justifyContent: 'flex-start', gap: 3, borderRadius: 12 },
   tabLabel: { minHeight: 44, fontFamily: theme.bodyFont, maxWidth: '100%', flexShrink: 1, fontSize: 14, lineHeight: 22, color: theme.muted, textAlign: 'center' },
   failure: { padding: 15, gap: 10, backgroundColor: '#FFF4E6' }, warning: { fontFamily: theme.bodyFont, fontSize: 15, lineHeight: 25, color: '#815120' },
