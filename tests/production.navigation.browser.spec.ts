@@ -323,7 +323,7 @@ test('all five tabs return to their own start from nested settings and legal she
       }
       await bottom(customerScroll(customer.page));
       await openSettings(customer.page);
-      await customer.page.getByRole('button', { name: 'プライバシーポリシー', exact: true }).click();
+      await sheetScroll(customer.page).getByRole('button', { name: 'プライバシーポリシー', exact: true }).click();
       await expect(customer.page.getByRole('heading', { name: 'プライバシーポリシー', exact: true })).toBeVisible();
       await bottom(sheetScroll(customer.page)); expect(await offset(sheetScroll(customer.page))).toBeGreaterThan(300);
       await expect(sheetBack).toBeInViewport({ ratio: 1 });
@@ -443,7 +443,7 @@ test('staff editor back returns to management start without saving and pending s
 
     await staff.page.getByRole('button', { name: 'メニューリスト', exact: true }).click();
     await openSettings(staff.page);
-    await staff.page.getByRole('button', { name: 'プライバシーポリシー', exact: true }).click();
+    await sheetScroll(staff.page).getByRole('button', { name: 'プライバシーポリシー', exact: true }).click();
     await staff.page.getByTestId('sheet-back-button').click();
     await expect(staff.page.getByRole('dialog')).toHaveCount(0);
     await expect(staff.page.getByRole('button', { name: 'お客様からの取り置き依頼', exact: true })).toBeVisible();
