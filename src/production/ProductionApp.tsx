@@ -114,8 +114,8 @@ function useScopedMutation(scope: string | null) {
   const isPending = useCallback(() => !!(epoch.current.scope && current.current?.token === epoch.current.token && current.current.busy), []);
   return { pending: !!(scope && record?.token === token && record.busy), isPending, onBusyChange };
 }
-function Sheet({ visible, onClose, title, pageKey, scopeKey, disabled = false, children }: {
-  visible: boolean; onClose: () => void; title: string; pageKey: string; scopeKey: string; disabled?: boolean; children: React.ReactNode;
+function Sheet({ visible, onBack, onClose, title, pageKey, scopeKey, disabled = false, children }: {
+  visible: boolean; onBack: () => void; onClose: () => void; title: string; pageKey: string; scopeKey: string; disabled?: boolean; children: React.ReactNode;
 }) {
   const scroll = useRestorableScrollView(scopeKey);
   const positions = useRef(new Map<string, number>());
@@ -123,10 +123,10 @@ function Sheet({ visible, onClose, title, pageKey, scopeKey, disabled = false, c
   useLayoutEffect(() => {
     if (visible) scroll.controller.restore(positions.current.get(pageKey) ?? 0);
   }, [visible, pageKey, scopeKey, scroll.controller]);
-  return <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+  return <Modal visible={visible} transparent animationType="fade" onRequestClose={onBack}>
     <View style={s.overlay}><SafeAreaView style={s.sheet}>
       <View testID="sheet-header" style={s.sheetHeader}>
-        <BackButton testID="sheet-back-button" disabled={disabled} hint="前の画面に戻ります" onPress={() => { Keyboard.dismiss(); onClose(); }} />
+        <BackButton testID="sheet-back-button" disabled={disabled} hint="今いる欄の最初の画面を開きます" onPress={() => { Keyboard.dismiss(); onBack(); }} />
         <View style={{ flex: 1 }}><Heading style={s.sheetHeading}>{title}</Heading></View>
       </View>
       <ScreenScrollProvider controller={scroll.controller}>
@@ -141,20 +141,25 @@ function Sheet({ visible, onClose, title, pageKey, scopeKey, disabled = false, c
   </Modal>;
 }
 
-function Authentication({ auth, busy, run, onLegal, legalReady }: {
+function Authentication({ auth, busy, run, onLegal, legalReady, resetToRootKey }: {
   auth: AuthPort; busy: boolean; run: (operation: () => Promise<unknown>, success?: string) => Promise<void>; onLegal: (page: LegalPage) => void; legalReady: boolean;
+  resetToRootKey: number;
 }) {
   const [mode, setMode] = useState<'login' | 'signup' | 'reset'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [agreed, setAgreed] = useState(false);
   const scroll = useScreenScroll();
-  const loginOffset = useRef(0);
-  const returnToLogin = () => { if (!busy) { setMode('login'); scroll?.restore(loginOffset.current); } };
+  const returnToLogin = () => { if (!busy) { setMode('login'); scroll?.restore(0); } };
+  const previousReset = useRef(resetToRootKey);
+  useLayoutEffect(() => {
+    if (busy || previousReset.current === resetToRootKey) return;
+    previousReset.current = resetToRootKey;
+    setMode('login'); scroll?.restore(0);
+  }, [resetToRootKey, busy, scroll]);
   useScreenBack({ active: mode !== 'login', onBack: returnToLogin, disabled: busy, label: 'ログイン画面に戻る', priority: 40 });
   const chooseMode = (next: typeof mode) => {
     if (busy) return;
-    if (mode === 'login') loginOffset.current = scroll?.capture() ?? 0;
     setMode(next); scroll?.restore(0);
   };
   return <Card>
@@ -188,10 +193,10 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const [accountRecord, setAccountRecord] = useState<{ uid: string; data: AccountSnapshot } | null>(null);
   const [tab, setTab] = useState<Tab>('ホーム');
   const currentTab = useRef(tab); currentTab.current = tab;
-  const [tabTrail, setTabTrail] = useState<Tab[]>([]);
+  const [tabRootKeys, setTabRootKeys] = useState<Partial<Record<Tab, number>>>({});
+  const [staffRootKey, setStaffRootKey] = useState(0);
   const tabPositions = useRef(new Map<Tab, number>());
   const [menuVisited, setMenuVisited] = useState(false);
-  const staffReturnToSettings = useRef(false);
   const [staffMode, setStaffMode] = useState(false);
   const [commerceRefreshKey, setCommerceRefreshKey] = useState(0);
   const [staffCommerceRequested, setStaffCommerceRequested] = useState(false);
@@ -268,7 +273,6 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
     if (next === 'メニューリスト') setMenuVisited(true);
     if (next === previous) { mainScroll.controller.restore(0); return; }
     tabPositions.current.set(previous, mainScroll.controller.capture());
-    setTabTrail(history => next === 'ホーム' ? [] : [...history.slice(-11), previous]);
     setTab(next);
   }, [mainScroll.controller]);
   useLayoutEffect(() => {
@@ -414,7 +418,6 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
     // A push only opens a screen. Its payload never supplies member data or payment state.
     if (account?.staff?.active) {
       if (!staffVisible) {
-        staffReturnToSettings.current = false;
         tabPositions.current.set(currentTab.current, mainScroll.controller.capture());
       }
       setStaffCommerceRequested(true); setStaffMode(true);
@@ -429,7 +432,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   }, [tab, staffMode, requestedReservationId, requestedChatReservationId, commerceRefreshKey]);
   useEffect(() => {
     setAccountRecord(null); setAccountStatus(null); publishQrRecord(null); setQrFailure(null); setCouponId(null); setStaffMode(false); setMenu(false);
-    setTabTrail([]); tabPositions.current.clear(); setMenuVisited(false); staffReturnToSettings.current = false;
+    setTabRootKeys({}); setStaffRootKey(0); tabPositions.current.clear(); setMenuVisited(false);
     mainScroll.controller.restore(0);
     // Leave registration, verification and the member-card route in place on login.
     // Only the private pickup session needs to leave its tab when identity changes.
@@ -526,7 +529,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const available = member?.coupons.filter((item) => item.status === 'available' && Date.parse(item.expiresAt) > now) ?? [];
   function registration() {
     if (session.loading) return <Card><ActivityIndicator color={theme.green} /><Muted>ログイン状態を確認しています</Muted></Card>;
-    if (!user) return <Authentication auth={auth} busy={busy} run={run} onLegal={setLegal} legalReady={storeFresh} />;
+    if (!user) return <Authentication auth={auth} busy={busy} run={run} onLegal={setLegal} legalReady={storeFresh} resetToRootKey={tabRootKeys[tab] ?? 0} />;
     if (!user.emailVerified) return <Card>
       <Heading>メールアドレスの確認</Heading><Text style={styles.body}>{user.email}</Text>
       <Muted>確認メール内のリンクを開き、この画面に戻って下のボタンを押してください。確認が完了すると、会員登録に進めます。</Muted>
@@ -624,49 +627,48 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const activeSheet = message !== null ? 'message' : legal !== null ? 'legal' : deleting ? 'deletion' : coupon !== null ? 'coupon' : menu ? 'menu' : null;
   const sheetTitle = activeSheet === 'message' ? 'ご案内' : activeSheet === 'legal' ? legalTitle : activeSheet === 'deletion' ? '退会・アカウント削除' : activeSheet === 'coupon' ? '店頭でご提示ください' : 'アカウントと設定';
   function closeSheet() {
-    if (busy) return;
+    if (routeLocked()) return;
     if (activeSheet === 'message') setMessage(null);
     else if (activeSheet === 'legal') setLegal(null);
     else if (activeSheet === 'deletion') { setDeleting(false); setDeletePassword(''); }
     else if (activeSheet === 'coupon') setCouponId(null);
     else setMenu(false);
   }
-  const fallbackBack: ScreenBackAction | null = tab === 'ホーム' ? null : {
-    label: `${tabTrail.at(-1) ?? 'ホーム'}に戻る`, disabled: busy,
-    onBack: () => {
-      if (actionLock.current) return;
-      onRequestedReservationHandled(); setPendingPushOpenUid(null);
-      tabPositions.current.set(tab, mainScroll.controller.capture());
-      const previous = tabTrail.at(-1) ?? 'ホーム';
-      setTabTrail(history => history.slice(0, -1)); setTab(previous);
-    },
-  };
-  const headerBack = navigation.back ?? (staffVisible ? null : fallbackBack);
+  const headerBack = navigation.back;
   const navigationBusy = busy || staffMutation.pending || customerMutation.pending || Boolean(headerBack?.disabled);
   const routeLocked = () => actionLock.current || backAction.current?.disabled
     || staffMutation.isPending() || customerMutation.isPending();
-  backAction.current = activeSheet ? { onBack: closeSheet, disabled: busy, label: '前の画面に戻る' }
-    : headerBack ? { ...headerBack, disabled: navigationBusy } : null;
+  function returnToSectionRoot() {
+    if (routeLocked()) return;
+    Keyboard.dismiss(); celebration.dismiss();
+    setMessage(null); setLegal(null); setDeleting(false); setCouponId(null); setMenu(false);
+    setDeletePassword(''); setDeleteConfirmation('');
+    onRequestedReservationHandled(); setPendingPushOpenUid(null); setQueuedPushOpen(null); setStaffCommerceRequested(false);
+    if (staffVisible) setStaffRootKey(value => value + 1);
+    else {
+      tabPositions.current.set(tab, 0);
+      setTabRootKeys(keys => ({ ...keys, [tab]: (keys[tab] ?? 0) + 1 }));
+      mainScroll.controller.restore(0);
+    }
+  }
+  function exitStaff() {
+    if (routeLocked()) return;
+    setStaffMode(false); setStaffCommerceRequested(false); onRequestedReservationHandled(); setMenu(false);
+  }
+  backAction.current = activeSheet ? { onBack: returnToSectionRoot, disabled: navigationBusy, label: 'この欄の最初に戻る' }
+    : headerBack ? { ...headerBack, onBack: returnToSectionRoot, disabled: navigationBusy } : null;
   return <ScreenNavigationProvider controller={navigation}><ScreenScrollProvider controller={mainScroll.controller}>
     <SafeAreaView edges={['top', 'bottom']} style={s.safe}>
     <StatusBar style="dark" /><View style={s.app}>
       <View testID="app-header" style={s.header}>
-        {headerBack && <BackButton disabled={navigationBusy} hint={headerBack.label} onPress={() => { if (!navigationBusy && !routeLocked()) { Keyboard.dismiss(); headerBack.onBack(); } }} />}
+        {headerBack && <BackButton disabled={navigationBusy} hint="今いる欄の最初の画面を開きます" onPress={returnToSectionRoot} />}
         <View style={{ flex: 1, gap: 1 }}><Text style={s.brand}>{store?.name ?? 'むさしの玉屋'}</Text><Text style={s.subtitle}>{staffVisible ? '店舗スタッフ' : '会員のひろば'}</Text></View>
         <Pressable accessibilityRole="button" accessibilityLabel="アカウントと設定を開く" accessibilityState={{ disabled: navigationBusy }} disabled={navigationBusy} onPress={() => { if (routeLocked()) return; Keyboard.dismiss(); setMenu(true); setNickname(member?.nickname ?? ''); }} style={[s.menuButton, navigationBusy && { opacity: .4 }]}><Text style={s.link}>設定</Text></Pressable>
       </View>
       {failure && <View style={s.failure} accessibilityRole="alert"><Text style={s.warning}>{failure}</Text><Button label="再読み込み" variant="secondary" onPress={() => { void refresh(); }} /></View>}
       {store && !storeFresh && <View style={s.cacheStatus}><Muted>{storeUpdating ? '店舗情報を更新しています' : cachedStoreShown ? '前回取得した店舗情報を表示しています' : '保存済みの店舗情報を表示しています'}</Muted></View>}
-      {staffVisible && account?.staff && store && <ProductionStaffScreen key={`${account.staff.uid}:${account.staff.role}`} api={api} store={store} staff={account.staff} onChanged={refresh} onBusyChange={staffMutation.onBusyChange} onNoticeDeleted={(id) => setNotices((current) => current.filter((notice) => notice.id !== id))} onBack={() => {
-        if (routeLocked()) return;
-        setStaffMode(false); setStaffCommerceRequested(false); onRequestedReservationHandled();
-        if (staffReturnToSettings.current) setMenu(true);
-        staffReturnToSettings.current = false;
-      }} onBackToCustomer={() => {
-        if (routeLocked()) return;
-        setStaffMode(false); setStaffCommerceRequested(false); onRequestedReservationHandled(); setMenu(false);
-        staffReturnToSettings.current = false;
-      }} commerceRequested={staffCommerceRequested} commerceRefreshKey={commerceRefreshKey} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedReservationHandled} />}
+      {staffVisible && account?.staff && store && <ProductionStaffScreen key={`${account.staff.uid}:${account.staff.role}`} api={api} store={store} staff={account.staff} onChanged={refresh} onBusyChange={staffMutation.onBusyChange} onNoticeDeleted={(id) => setNotices((current) => current.filter((notice) => notice.id !== id))} onBack={exitStaff} onBackToCustomer={exitStaff}
+        resetToRootKey={staffRootKey} commerceRequested={staffCommerceRequested} commerceRefreshKey={commerceRefreshKey} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedReservationHandled} />}
       <ScrollView testID="customer-scroll" ref={contentScroll} style={{ flex: 1, display: staffVisible ? 'none' : 'flex' }} accessibilityElementsHidden={staffVisible} importantForAccessibility={staffVisible ? 'no-hide-descendants' : 'auto'}
             onScroll={(event) => { if (!staffVisible) { mainScroll.onScroll(event); tabPositions.current.set(tab, Math.max(0, event.nativeEvent.contentOffset.y)); } }}
             onContentSizeChange={mainScroll.onContentSizeChange} scrollEventThrottle={16}
@@ -674,7 +676,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setCommerceRefreshKey(value => value + 1); void refresh(); }} tintColor={theme.green} />}>
             {(menuVisited || tab === 'メニューリスト') && <ScreenNavigationBoundary active={!staffVisible && tab === 'メニューリスト'}><View style={{ display: !staffVisible && tab === 'メニューリスト' ? 'flex' : 'none' }} accessibilityElementsHidden={staffVisible || tab !== 'メニューリスト'} importantForAccessibility={staffVisible || tab !== 'メニューリスト' ? 'no-hide-descendants' : 'auto'}>
               {api.commerce ? <><CommerceCustomerScreen api={api.commerce} accountKey={user?.emailVerified ? user.uid : null} canReserve={!!member} active={!staffVisible && tab === 'メニューリスト'} refreshKey={commerceRefreshKey}
-              onRequireLogin={requireLogin} onBack={fallbackBack?.onBack} onBusyChange={customerMutation.onBusyChange} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedReservationHandled} />
+              onRequireLogin={requireLogin} resetToRootKey={tabRootKeys['メニューリスト'] ?? 0} onBusyChange={customerMutation.onBusyChange} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedReservationHandled} />
               {user?.emailVerified && member && <PushNotificationSettings controller={notifications.controller} snapshot={notifications.snapshot} />}
             </> : <Card><Heading>メニューリスト</Heading><Muted>ただいま受付の準備中です。時間をおいて、もう一度ご確認ください。</Muted></Card>}
             </View></ScreenNavigationBoundary>}
@@ -699,14 +701,14 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
         <WagashiTabIcon kind={tabIllustrations[index]} selected={item === tab} size={32} /><Text style={[s.tabLabel, item === tab && { color: theme.green, fontWeight: '700' }]}>{item === 'メニューリスト' ? 'メニュー\nリスト' : item}</Text>
       </Pressable>)}</View>}
     </View>
-    <Sheet visible={activeSheet !== null} title={sheetTitle} onClose={closeSheet} disabled={busy}
+    <Sheet visible={activeSheet !== null} title={sheetTitle} onBack={returnToSectionRoot} onClose={closeSheet} disabled={navigationBusy}
       pageKey={activeSheet === 'legal' ? `legal:${legal}` : activeSheet === 'coupon' ? `coupon:${coupon?.id}` : activeSheet ?? 'closed'} scopeKey={user?.uid ?? 'public'}>
       {activeSheet === 'menu' && <>
       {user ? <>
         <Text style={styles.body}>{user.email}</Text><Muted>{user.emailVerified ? 'メール確認済み' : 'メール未確認'}</Muted><Text selectable style={styles.muted}>ログインID（スタッフ権限の登録用）{`\n`}{user.uid}</Text>
         {member && <><Field label="ニックネームの変更" value={nickname} onChange={setNickname} editable={!busy} maxLength={20} /><Button label="ニックネームを保存" disabled={busy || !nickname.trim()} loading={busy} onPress={() => { void run(async () => { await api.updateNickname(nickname.trim()); await refresh(); }, 'ニックネームを変更しました。'); }} /></>}
         {account?.staff?.active && <><Button label={staffVisible ? 'お客さんの画面へ' : '店舗スタッフの画面へ'} disabled={busy || !storeFresh} variant="secondary" onPress={() => {
-          if (!staffVisible) { tabPositions.current.set(tab, mainScroll.controller.capture()); staffReturnToSettings.current = true; }
+          if (!staffVisible) tabPositions.current.set(tab, mainScroll.controller.capture());
           setStaffMode(!staffVisible); setMenu(false);
         }} />{!storeFresh && <Muted>店舗情報の確認後にスタッフ画面を開けます。</Muted>}</>}
         {user.emailVerified && (member || account?.staff?.active) && api.commerce && <PushNotificationSettings controller={notifications.controller} snapshot={notifications.snapshot} />}

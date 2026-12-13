@@ -19,6 +19,8 @@ export interface ReservationChatProps {
   isNavigationBlocked?: () => boolean;
   /** Called in the same event as acquiring/releasing the send lock. */
   onSendingChange?: (sending: boolean) => void;
+  /** The fixed screen-level Back returns to the current tab/workspace root. */
+  onBackToRoot?: () => void;
   open: boolean;
   onToggle(): void;
   refreshKey?: number;
@@ -31,7 +33,7 @@ export function ReservationChat(props: ReservationChatProps) {
   return <ReservationChatScope key={`${props.accountKey}:${props.reservationId}:${props.staffView ? 'staff' : 'customer'}`} {...props} />;
 }
 
-function ReservationChatScope({ open, onToggle, active = true, disabled = false, isNavigationBlocked, onSendingChange, ...props }: ReservationChatProps) {
+function ReservationChatScope({ open, onToggle, active = true, disabled = false, isNavigationBlocked, onSendingChange, onBackToRoot, ...props }: ReservationChatProps) {
   const mutation = useRef(false);
   const [sending, setSending] = useState(false);
   const scroll = useScreenScroll();
@@ -55,8 +57,13 @@ function ReservationChatScope({ open, onToggle, active = true, disabled = false,
     returnY.current = scroll?.capture() ?? 0;
     onToggle();
   };
-  useScreenBack({ active: active && open, onBack: close, disabled: disabled || sending,
-    label: '取り置きの内容に戻る', priority: 80 });
+  const backToRoot = () => {
+    if (!active || disabled || isNavigationBlocked?.() || mutation.current || !openRef.current) return;
+    if (onBackToRoot) { Keyboard.dismiss(); onBackToRoot(); }
+    else close();
+  };
+  useScreenBack({ active: active && open, onBack: backToRoot, disabled: disabled || sending,
+    label: onBackToRoot ? 'この欄の最初の画面に戻る' : '取り置きの内容に戻る', priority: 80 });
   return <View style={s.root}>
     <Button label={open ? 'チャットを閉じる' : props.staffView ? 'お客様とのチャット' : 'お店とのチャット'}
       variant="secondary" disabled={!active || disabled || sending} onPress={open ? close : show} />

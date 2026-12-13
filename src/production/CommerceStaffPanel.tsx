@@ -387,8 +387,6 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
   const filtered = ordered.filter(matches);
   const focused = ordered.find(row => row.id === focusedReservationId);
   const visible = focused ? [focused, ...filtered.filter(row => row.id !== focused.id)] : filtered;
-  const expandedDetails = expandedIds.filter(id => operational && detailPositions.current.has(id)
-    && visible.some(row => row.id === id && row.status !== 'requested'));
   const filters: { key: StaffReservationFilter; label: string; count: number }[] = [
     ...(operational ? [
       { key: 'today' as const, label: '今日のお渡し', count: dashboard?.counts.today ?? 0 },
@@ -405,12 +403,15 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
     : 'タイムセール配信';
   const returnToContents = () => {
     if (lock.current || chatLock.current || busy) return;
+    Keyboard.dismiss();
     consumeRequestedTarget(); focusedRef.current = null;
     rememberProductDraft();
-    sectionPositions.current[section] = scroll?.capture() ?? 0;
+    sectionPositions.current = {}; detailPositions.current.clear();
+    loadedPages.current = 1;
+    setFilter('all'); setExpandedIds([]);
     setSection('contents'); setFocusedReservationId(null); setOpenChatId(null); setEditing(null); setSalePreview(null); setResumeReservation(null);
     setError(null); setMessage(null);
-    scroll?.restore(sectionPositions.current.contents ?? 0);
+    scroll?.restore(0);
     onBackToContents?.();
   };
 
@@ -433,35 +434,15 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
   }
 
   function backWithinPanel() {
-    if (lock.current || chatLock.current || busy) return;
-    Keyboard.dismiss();
-    if (section === 'requests' && resumeReservation) { closeResume(); return; }
-    if (section === 'sale' && salePreview) { closeSalePreview(); return; }
-    if (section === 'products' && editing) { closeProductEditor(); return; }
-    if (section === 'requests' && openChatId) { setOpenChatId(null); return; }
-    const detail = focused?.id ?? expandedDetails[expandedDetails.length - 1];
-    if (section === 'requests' && detail) {
-      consumeRequestedTarget(); focusedRef.current = null;
-      setExpandedIds(current => current.filter(id => id !== detail)); setFocusedReservationId(null); setOpenChatId(null);
-      scroll?.restore(detailPositions.current.get(detail) ?? sectionPositions.current.requests ?? 0);
-      detailPositions.current.delete(detail); return;
-    }
-    if (section !== 'contents') { returnToContents(); return; }
-    if (!initiallyOpen) { generation.current++; setLoading(false); setOpen(false); return; }
-    onBackToContents?.();
+    returnToContents();
   }
 
-  const hasNavigation = useScreenBack({ active: open && !blocked, onBack: backWithinPanel, disabled: busy,
-    label: section === 'contents' ? '管理を閉じる' : '目次に戻る', priority: 30 });
-  useScreenBack({ active: open && !blocked && section === 'products' && editing !== null,
-    onBack: backWithinPanel, disabled: busy, label: '商品一覧に戻る', priority: 40 });
-  useScreenBack({ active: open && !blocked && section === 'requests' && Boolean(focused || expandedDetails.length),
-    onBack: backWithinPanel, disabled: busy, label: '取り置き一覧に戻る', priority: 35 });
-  useScreenBack({ active: open && !blocked && ((section === 'requests' && resumeReservation !== null) || (section === 'sale' && salePreview !== null)),
-    onBack: backWithinPanel, disabled: busy, label: '確認前の画面に戻る', priority: 90 });
+  const canReturnToContents = open && !blocked && section !== 'contents';
+  const hasNavigation = useScreenBack({ active: canReturnToContents, onBack: backWithinPanel, disabled: busy,
+    label: '店舗管理の最初の画面に戻る', priority: 30 });
 
   return <Card style={commerceStyles.smallCard}>
-    {!hasNavigation && open && <BackButton onPress={backWithinPanel} disabled={busy} />}
+    {!hasNavigation && canReturnToContents && <BackButton onPress={backWithinPanel} disabled={busy} />}
     {!open && <><Heading>メニューと取り置きの管理</Heading><Muted>お菓子の追加・編集と、お客様へのお返事は別の画面で行えます。</Muted></>}
     {!initiallyOpen && <Button label={open ? '管理を閉じる' : '管理を開く'} variant="secondary" disabled={busy} onPress={() => {
       if (lock.current || chatLock.current) return;
@@ -532,6 +513,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
           {reservation.lifecycle && isActive && !held && deadline !== null && !elapsed && <Muted>自動キャンセルまであと{Math.max(1, Math.ceil((deadline - now) / 60_000))}分 ／ {pickupDateTime(reservation.lifecycle.autoCancelAt)}まで</Muted>}
           <ReservationChat api={api} accountKey={accountKey} reservationId={reservation.id} staffView
             enabled={capabilities.chatEnabled === true} open={openChatId === reservation.id} disabled={busy || blocked}
+            onBackToRoot={returnToContents}
             onSendingChange={onChatSendingChange} isNavigationBlocked={() => lock.current || chatLock.current || blocked}
             onToggle={() => {
               if (lock.current || chatLock.current || blocked) return;

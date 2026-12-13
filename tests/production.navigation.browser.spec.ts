@@ -65,6 +65,7 @@ async function login(browser: Browser, key: keyof typeof people, clock = false):
 const back = (page: Page) => page.getByTestId('screen-back-button');
 const customerScroll = (page: Page) => page.getByTestId('customer-scroll');
 const sheetScroll = (page: Page) => page.getByTestId('sheet-scroll');
+const staffScroll = (page: Page) => page.getByTestId('staff-scroll');
 const offset = (scroll: Locator) => scroll.evaluate(element => element.scrollTop);
 async function bottom(scroll: Locator) {
   await scroll.evaluate(element => { element.scrollTop = element.scrollHeight; });
@@ -150,7 +151,7 @@ test.afterAll(async () => {
   } finally { await pool.end(); }
 });
 
-test('registration and password-reset back actions keep the current login draft without sending authentication requests', async ({ browser }) => {
+test('registration and password-reset back actions return to the current member tab root without sending authentication requests', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 320, height: 640 } });
   const page = await context.newPage();
   let mutations = 0;
@@ -170,14 +171,21 @@ test('registration and password-reset back actions keep the current login draft 
     await back(page).click();
     await expect(page.getByRole('button', { name: 'ログインする', exact: true })).toBeVisible();
     await expect(page.getByRole('textbox', { name: 'メールアドレス', exact: true })).toHaveValue('unsent-navigation@example.test');
-    await back(page).click();
-    await expect(page.getByRole('tab', { name: 'ホーム', exact: true })).toHaveAttribute('aria-selected', 'true');
-    await expect(back(page), 'Leaving authentication must not leave its back handler on the home root').toHaveCount(0);
+    await expect(page.getByRole('tab', { name: '会員証', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(back(page), 'The member tab root must not offer a back route to another tab').toHaveCount(0);
+    await expect.poll(() => offset(customerScroll(page))).toBeLessThan(3);
+    await page.getByRole('button', { name: 'はじめての方：会員登録', exact: true }).click();
+    await page.getByRole('button', { name: 'プライバシーポリシーを読む', exact: true }).click();
+    await page.getByTestId('sheet-back-button').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'ログインする', exact: true })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '会員証', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(back(page)).toHaveCount(0);
     expect(mutations).toBe(0);
   } finally { await context.close(); }
 });
 
-test('a scrolled product form returns to its list without posting, retains its own draft, and wipes it for another account', async ({ browser }) => {
+test('a scrolled product form returns to the menu tab start without posting and isolates retained drafts by account', async ({ browser }) => {
   const customer = await login(browser, 'customer');
   const originalRows = await reservations();
   let submitted = 0;
@@ -186,7 +194,7 @@ test('a scrolled product form returns to its list without posting, retains its o
     await customer.page.getByRole('tab', { name: 'メニューリスト', exact: true }).click();
     const choose = customer.page.getByRole('button', { name: `${offer.name}を選ぶ`, exact: true });
     await choose.scrollIntoViewIfNeeded();
-    const listOffset = await offset(customerScroll(customer.page)); expect(listOffset).toBeGreaterThan(300);
+    expect(await offset(customerScroll(customer.page))).toBeGreaterThan(300);
     await choose.click();
     await customer.page.getByRole('textbox', { name: 'お名前（必須）', exact: true }).fill('未送信の確認用氏名');
     await customer.page.getByRole('textbox', { name: '電話番号（必須）', exact: true }).fill('09000005555');
@@ -198,8 +206,10 @@ test('a scrolled product form returns to its list without posting, retains its o
     await expect(back(customer.page), 'Back remains visible above the scrolled form').toBeInViewport({ ratio: 1 });
     await capture(customer.page, 'navigation-form-scrolled-390');
     await back(customer.page).click();
-    await expect(choose).toBeInViewport();
-    expect(Math.abs((await offset(customerScroll(customer.page))) - listOffset)).toBeLessThan(180);
+    await expect(customer.page.getByRole('heading', { name: 'お菓子の一覧', exact: true })).toBeVisible();
+    await expect(customer.page.getByRole('tab', { name: 'メニューリスト', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(back(customer.page)).toHaveCount(0);
+    await expect.poll(() => offset(customerScroll(customer.page))).toBeLessThan(3);
     expect(submitted).toBe(0); expect((await reservations()).map(row => row.id)).toEqual(originalRows.map(row => row.id));
     await choose.click();
     await expect(customer.page.getByRole('textbox', { name: 'お名前（必須）', exact: true })).toHaveValue('未送信の確認用氏名');
@@ -219,7 +229,7 @@ test('a scrolled product form returns to its list without posting, retains its o
   } finally { await customer.context.close(); }
 });
 
-test('chat back closes the thread before leaving reservations, while hidden tabs pause chat reads and retain the same-account draft', async ({ browser }) => {
+test('one chat back returns directly to the menu tab start while hidden tabs pause reads and sends block navigation', async ({ browser }) => {
   const customer = await login(browser, 'customer', true);
   let reads = 0; let sends = 0;
   let releaseSend: (() => void) | undefined;
@@ -238,7 +248,8 @@ test('chat back closes the thread before leaving reservations, while hidden tabs
     const hiddenReads = reads;
     await customer.page.clock.fastForward(31_000);
     expect(reads, 'A hidden menu must not keep polling a private chat').toBe(hiddenReads);
-    await back(customer.page).click();
+    await expect(back(customer.page), 'The member tab root cannot navigate back into the menu tab').toHaveCount(0);
+    await customer.page.getByRole('tab', { name: 'メニューリスト', exact: true }).click();
     await expect(customer.page.getByRole('tab', { name: 'メニューリスト', exact: true })).toHaveAttribute('aria-selected', 'true');
     await expect(row.getByRole('textbox', { name: 'メッセージ', exact: true })).toHaveValue('未送信のチャット下書き');
     expect(sends).toBe(0);
@@ -272,57 +283,90 @@ test('chat back closes the thread before leaving reservations, while hidden tabs
     await bottom(customerScroll(customer.page)); await expect(back(customer.page)).toBeInViewport({ ratio: 1 });
     await back(customer.page).click();
     await expect(row.getByRole('textbox', { name: 'メッセージ', exact: true })).toHaveCount(0);
-    await expect(customer.page.getByRole('heading', { name: 'あなたの取り置き', exact: true })).toBeVisible();
-    await back(customer.page).click();
+    await expect(customer.page.getByRole('heading', { name: 'あなたの取り置き', exact: true })).toHaveCount(0);
     await expect(customer.page.getByRole('heading', { name: 'お菓子の一覧', exact: true })).toBeVisible();
+    await expect(customer.page.getByRole('tab', { name: 'メニューリスト', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(back(customer.page)).toHaveCount(0);
+    await expect.poll(() => offset(customerScroll(customer.page))).toBeLessThan(3);
     expect(sends).toBe(1);
     const history = await request(`/commerce/me/reservations/${booking.id}/messages`, tokens.customer!);
     expect(history.status).toBe(200); expect((await history.json()).messages).toHaveLength(2);
   } finally { releaseSend?.(); await customer.context.close(); }
 });
 
-test('home CTA and long settings/legal sheets return to their exact parent without scrolling to a bottom close button', async ({ browser }) => {
+test('all five tabs return to their own start from nested settings and legal sheets without a cross-tab back route', async ({ browser }) => {
   const customer = await login(browser, 'customer');
   let deleted = 0;
   customer.page.on('request', request => { if (request.url().split('?')[0] === apiBase + '/me' && request.method() === 'DELETE') deleted++; });
   try {
     await customer.page.getByRole('tab', { name: 'ホーム', exact: true }).click();
-    await customer.page.getByRole('button', { name: 'クーポン一覧を見る', exact: true }).scrollIntoViewIfNeeded();
-    const homeOffset = await offset(customerScroll(customer.page));
     await customer.page.getByRole('button', { name: 'クーポン一覧を見る', exact: true }).click();
     await expect(customer.page.getByRole('heading', { name: 'お持ちの特典', exact: true })).toBeVisible();
-    await back(customer.page).click();
-    await expect(customer.page.getByRole('tab', { name: 'ホーム', exact: true })).toHaveAttribute('aria-selected', 'true');
-    expect(Math.abs((await offset(customerScroll(customer.page))) - homeOffset)).toBeLessThan(100);
-    await openSettings(customer.page);
-    await customer.page.getByRole('button', { name: 'プライバシーポリシー', exact: true }).click();
-    await expect(customer.page.getByRole('heading', { name: 'プライバシーポリシー', exact: true })).toBeVisible();
-    await bottom(sheetScroll(customer.page)); expect(await offset(sheetScroll(customer.page))).toBeGreaterThan(300);
+    await expect(customer.page.getByRole('tab', { name: '特典', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(back(customer.page), 'A CTA changing tabs must not create a history back button').toHaveCount(0);
+    await customer.page.getByTestId(`reward-ticket-${couponId}`).click();
+    await expect(customer.page.getByRole('heading', { name: '店頭でご提示ください', exact: true })).toBeVisible();
     const sheetBack = customer.page.getByTestId('sheet-back-button');
-    await expect(sheetBack).toBeInViewport({ ratio: 1 });
-    await customer.page.setViewportSize({ width: 320, height: 640 });
-    await expect(sheetBack).toBeInViewport({ ratio: 1 }); await capture(customer.page, 'navigation-legal-back-320');
     await sheetBack.click();
-    await expect(customer.page.getByRole('heading', { name: 'アカウントと設定', exact: true })).toBeVisible();
+    await expect(customer.page.getByRole('dialog')).toHaveCount(0);
+    await expect(customer.page.getByRole('tab', { name: '特典', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => offset(customerScroll(customer.page))).toBeLessThan(3);
+    await expect(back(customer.page)).toHaveCount(0);
+
+    for (const tab of ['ホーム', '会員証', 'メニューリスト', '特典', 'お店']) {
+      await customer.page.getByRole('tab', { name: tab, exact: true }).click();
+      await expect(back(customer.page), `${tab} starts without a route to another tab`).toHaveCount(0);
+      if (tab === 'メニューリスト') {
+        await customer.page.getByRole('button', { name: '申込状況', exact: true }).click();
+        await customer.page.getByTestId(`pickup-reservation-${booking.id}`).getByRole('button', { name: 'お店とのチャット', exact: true }).click();
+        await expect(customer.page.getByRole('textbox', { name: 'メッセージ', exact: true })).toBeVisible();
+      }
+      await bottom(customerScroll(customer.page));
+      await openSettings(customer.page);
+      await sheetScroll(customer.page).getByRole('button', { name: 'プライバシーポリシー', exact: true }).click();
+      await expect(customer.page.getByRole('heading', { name: 'プライバシーポリシー', exact: true })).toBeVisible();
+      await bottom(sheetScroll(customer.page)); expect(await offset(sheetScroll(customer.page))).toBeGreaterThan(300);
+      await expect(sheetBack).toBeInViewport({ ratio: 1 });
+      if (tab === 'ホーム') {
+        await customer.page.setViewportSize({ width: 320, height: 640 });
+        await expect(sheetBack).toBeInViewport({ ratio: 1 }); await capture(customer.page, 'navigation-legal-tab-start-320');
+      }
+      await sheetBack.click();
+      await expect(customer.page.getByRole('dialog'), 'The arrow closes legal and settings together').toHaveCount(0);
+      await expect(customer.page.getByRole('tab', { name: tab, exact: true })).toHaveAttribute('aria-selected', 'true');
+      await expect(back(customer.page)).toHaveCount(0);
+      await expect.poll(() => offset(customerScroll(customer.page))).toBeLessThan(3);
+      if (tab === 'メニューリスト') {
+        await expect(customer.page.getByRole('heading', { name: 'お菓子の一覧', exact: true })).toBeVisible();
+        await expect(customer.page.getByRole('textbox', { name: 'メッセージ', exact: true })).toHaveCount(0);
+        await expect(customer.page.getByRole('heading', { name: 'あなたの取り置き', exact: true })).toHaveCount(0);
+      }
+    }
+    await customer.page.getByRole('tab', { name: '会員証', exact: true }).click();
+    await openSettings(customer.page);
     await customer.page.getByRole('button', { name: '退会・アカウント削除', exact: true }).click();
     await expect(customer.page.getByRole('heading', { name: '退会・アカウント削除', exact: true })).toBeVisible();
     await sheetBack.click();
-    await expect(customer.page.getByRole('heading', { name: 'アカウントと設定', exact: true })).toBeVisible();
+    await expect(customer.page.getByRole('dialog')).toHaveCount(0);
+    await expect(customer.page.getByRole('tab', { name: '会員証', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(back(customer.page)).toHaveCount(0);
+    await expect.poll(() => offset(customerScroll(customer.page))).toBeLessThan(3);
     expect(deleted).toBe(0); expect((await account('customer')).member?.id).toBe(members.customer!.id);
-    await sheetBack.click(); await expect(customer.page.getByRole('dialog')).toHaveCount(0);
   } finally { await customer.context.close(); }
 });
 
-test('staff editors retain canceled drafts and block screen exits during a product save before returning to their settings parent', async ({ browser }) => {
+test('staff editor back returns to management start without saving and pending saves block all exits', async ({ browser }) => {
   const staff = await login(browser, 'staff');
-  let saves = 0; let notices = 0;
+  let saves = 0; let notices = 0; let chatSends = 0;
   let releaseSave: (() => void) | undefined;
   staff.page.on('request', request => {
     if (request.url().split('?')[0] === `${apiBase}/commerce/staff/offers/${offer.id}` && request.method() === 'PUT') saves++;
     if (request.url().split('?')[0] === `${apiBase}/staff/notices` && request.method() === 'POST') notices++;
+    if (request.url().split('?')[0] === `${apiBase}/commerce/staff/reservations/${booking.id}/messages` && request.method() === 'POST') chatSends++;
   });
   try {
     await staffContents(staff.page);
+    await expect(back(staff.page), 'Staff management start must not navigate back into customer settings').toHaveCount(0);
     await staff.page.getByRole('button', { name: 'メニューリスト', exact: true }).click();
     const edit = staff.page.getByRole('button', { name: `${offer.name}を編集`, exact: true });
     await edit.click();
@@ -334,8 +378,12 @@ test('staff editors retain canceled drafts and block screen exits during a produ
     await capture(staff.page, 'navigation-staff-editor-back-390');
     await back(staff.page).click();
     await expect(staff.page.getByRole('textbox', { name: '商品名', exact: true })).toHaveCount(0);
+    await expect(staff.page.getByRole('button', { name: 'お客様からの取り置き依頼', exact: true })).toBeVisible();
+    await expect(back(staff.page)).toHaveCount(0);
+    await expect.poll(() => offset(staffScroll(staff.page))).toBeLessThan(3);
+    await staff.page.getByRole('button', { name: 'メニューリスト', exact: true }).click();
     await edit.click();
-    await expect(staff.page.getByRole('textbox', { name: '商品名', exact: true })).toHaveValue(draftName);
+    await expect(staff.page.getByRole('textbox', { name: '商品名', exact: true })).toHaveValue(offer.name);
     expect(saves).toBe(0);
     const response = await request('/commerce/staff/offers', tokens.staff!); expect(response.status).toBe(200);
     expect((await response.json() as PickupOffer[]).find(item => item.id === offer.id)?.name).toBe(offer.name);
@@ -385,29 +433,61 @@ test('staff editors retain canceled drafts and block screen exits during a produ
       scroll.scrollTop = scroll.scrollHeight; return true;
     });
     expect(scrolled, 'A short phone viewport requires scrolling the notice editor body').toBe(true);
-    const modalBack = dialog.getByRole('button', { name: '前の画面に戻る', exact: true });
+    const modalBack = dialog.getByRole('button', { name: 'この欄の最初に戻る', exact: true });
     await expect(modalBack).toBeInViewport({ ratio: 1 }); await modalBack.click();
     await expect(dialog).toHaveCount(0); expect(notices).toBe(0);
-    await back(staff.page).click(); await back(staff.page).click();
-    await expect(staff.page.getByRole('heading', { name: 'アカウントと設定', exact: true })).toBeVisible();
+    await expect(staff.page.getByRole('button', { name: 'お客様からの取り置き依頼', exact: true })).toBeVisible();
+    await expect(back(staff.page)).toHaveCount(0);
+    await expect(staff.page.getByRole('button', { name: 'アカウントと設定を開く', exact: true })).toBeVisible();
+    await expect.poll(() => offset(staffScroll(staff.page))).toBeLessThan(3);
+
+    await staff.page.getByRole('button', { name: 'メニューリスト', exact: true }).click();
+    await openSettings(staff.page);
+    await sheetScroll(staff.page).getByRole('button', { name: 'プライバシーポリシー', exact: true }).click();
+    await staff.page.getByTestId('sheet-back-button').click();
+    await expect(staff.page.getByRole('dialog')).toHaveCount(0);
+    await expect(staff.page.getByRole('button', { name: 'お客様からの取り置き依頼', exact: true })).toBeVisible();
+    await expect(back(staff.page)).toHaveCount(0);
+    await expect.poll(() => offset(staffScroll(staff.page))).toBeLessThan(3);
+
+    await staff.page.getByRole('button', { name: 'お客様からの取り置き依頼', exact: true }).click();
+    const thread = staff.page.getByTestId(`staff-reservation-${booking.id}`);
+    await thread.getByRole('button', { name: 'お客様とのチャット', exact: true }).click();
+    await thread.getByRole('textbox', { name: 'メッセージ', exact: true }).fill('送信しない店舗の確認用下書き');
+    await back(staff.page).click();
+    await expect(thread).toHaveCount(0);
+    await expect(staff.page.getByRole('button', { name: 'お客様からの取り置き依頼', exact: true })).toBeVisible();
+    await expect(back(staff.page)).toHaveCount(0);
+    await expect.poll(() => offset(staffScroll(staff.page))).toBeLessThan(3);
+    expect(chatSends).toBe(0);
   } finally { releaseSave?.(); await staff.context.close(); }
 });
 
-test('a fixed confirmation back button cannot dismiss an in-flight staff mutation or submit it twice', async ({ browser }) => {
+test('confirmation back returns to management start and cannot dismiss or duplicate an in-flight mutation', async ({ browser }) => {
   const staff = await login(browser, 'staff');
   let release!: () => void;
   const gate = new Promise<void>(resolveGate => { release = resolveGate; });
   let calls = 0;
   try {
     await staffContents(staff.page);
-    await staff.page.getByRole('button', { name: '会員証・スタンプ', exact: true }).click();
-    await staff.page.getByRole('textbox', { name: '会員番号またはニックネーム', exact: true }).fill(members.customer!.number);
-    await staff.page.getByRole('button', { name: '会員を検索する', exact: true }).click();
-    await staff.page.getByRole('button', { name: `${people.customer.nickname}さんの会員情報を開く`, exact: true }).click();
-    await staff.page.getByRole('button', { name: '特典利用の確認へ', exact: true }).click();
+    const openConfirmation = async () => {
+      await staff.page.getByRole('button', { name: '会員証・スタンプ', exact: true }).click();
+      await staff.page.getByRole('textbox', { name: '会員番号またはニックネーム', exact: true }).fill(members.customer!.number);
+      await staff.page.getByRole('button', { name: '会員を検索する', exact: true }).click();
+      await staff.page.getByRole('button', { name: `${people.customer.nickname}さんの会員情報を開く`, exact: true }).click();
+      await staff.page.getByRole('button', { name: '特典利用の確認へ', exact: true }).click();
+    };
+    await openConfirmation();
     const dialog = staff.page.getByRole('dialog');
-    const modalBack = dialog.getByRole('button', { name: '前の画面に戻る', exact: true });
+    const modalBack = dialog.getByRole('button', { name: 'この欄の最初に戻る', exact: true });
     await expect(modalBack).toBeInViewport({ ratio: 1 });
+    await modalBack.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(staff.page.getByRole('button', { name: 'お客様からの取り置き依頼', exact: true })).toBeVisible();
+    await expect(back(staff.page)).toHaveCount(0);
+    await expect.poll(() => offset(staffScroll(staff.page))).toBeLessThan(3);
+    expect((await account('customer')).member?.coupons.find(item => item.id === couponId)?.status).toBe('available');
+    await openConfirmation();
     await staff.page.route(`${apiBase}/staff/coupons/${couponId}/redeem`, async route => {
       calls++; await gate; await route.continue();
     });
