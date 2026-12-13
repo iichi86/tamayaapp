@@ -50,7 +50,7 @@ try {
   const address = server.address(); assert(address && typeof address === 'object'); base = `http://127.0.0.1:${address.port}`;
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined), headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
 
-  await check('top back survives a long form and a delayed offer refresh, restores the list and retains its draft', async () => {
+  await check('top back resets a long form to the first menu screen without replaying a delayed read or creating a reservation', async () => {
     const page = await pageFor(); await choose(page).waitFor(); await choose(page).scrollIntoViewIfNeeded(); await page.waitForTimeout(40);
     const before = (await state(page)).offset; assert(before > 1000);
     await choose(page).click(); await input(page, 'お名前（必須）').waitFor(); await fillDraft(page);
@@ -63,7 +63,8 @@ try {
     const target = await back(page).boundingBox(); assert(target && target.y >= 0 && target.y + target.height <= 64 && target.height >= 48);
     assert.equal(await back(page).isDisabled(), false, 'a read-only refresh must not trap the user');
     await back(page).click(); await choose(page).waitFor();
-    await page.waitForFunction(y => Math.abs(window.customerNavigationFixture.state().offset - y) < 3, before);
+    await page.waitForFunction(() => window.customerNavigationFixture.state().offset < 3);
+    assert.equal(await back(page).count(), 0, 'the initial menu screen has no previous-tab back action');
     await page.evaluate(() => window.customerNavigationFixture.releaseOffers()); await page.waitForTimeout(50);
     assert.equal(await input(page, 'お名前（必須）').count(), 0, 'the late offer response cannot reopen a closed form');
     await choose(page).click(); await input(page, 'お名前（必須）').waitFor();
@@ -111,7 +112,10 @@ try {
     await back(page).evaluate(element => { element.click(); element.click(); });
     await page.waitForFunction(() => !document.querySelector('[aria-label="メッセージ"]'));
     assert.equal(await input(page, 'メッセージ').count(), 0, 'repeating the same back intent cannot reopen the closed chat');
-    await page.getByText('あなたの取り置き', { exact: true }).waitFor();
+    await choose(page).waitFor();
+    assert.equal(await page.getByText('あなたの取り置き', { exact: true }).count(), 0);
+    assert.equal(await back(page).count(), 0, 'one screen-level Back skips all inner chat/reservation routes');
+    await reservations(page).click();
     await page.getByRole('button', { name: 'お店とのチャット', exact: true }).click(); await input(page, 'メッセージ').waitFor();
     assert.equal(await input(page, 'メッセージ').inputValue(), '');
     assert.equal((await state(page)).calls.filter(value => value.startsWith('send:')).length, 1);
@@ -171,6 +175,34 @@ try {
     assert.equal((await state(page)).handled, 1);
     assert.equal((await state(page)).calls.filter(value => value.startsWith('send:')).length, 2);
     await page.close();
+  });
+
+  await check('an external tab-root reset clears all menu routes, cancels a pending notification and waits for sending', async () => {
+    const page = await pageFor(); await choose(page).waitFor(); await choose(page).click(); await fillDraft(page);
+    await reservations(page).click(); await page.getByText('あなたの取り置き', { exact: true }).waitFor();
+    await back(page).click(); await choose(page).waitFor();
+    assert.equal(await input(page, 'お名前（必須）').count(), 0, 'Back from requests must not restore a previously selected offer');
+    await page.evaluate(() => { window.customerNavigationFixture.delayReservationRead(); window.customerNavigationFixture.requestChat(); });
+    await page.waitForFunction(() => window.customerNavigationFixture.pending().reservations);
+    const before = (await state(page)).calls.length;
+    await page.evaluate(() => window.customerNavigationFixture.resetRoot());
+    await page.waitForFunction(() => window.customerNavigationFixture.state().target === null);
+    await page.evaluate(() => window.customerNavigationFixture.releaseReservations()); await page.waitForTimeout(50);
+    assert.equal((await state(page)).calls.length, before, 'root reset itself does not read or mutate the server');
+    assert.equal(await input(page, 'メッセージ').count(), 0); assert.equal(await back(page).count(), 0);
+    await page.evaluate(() => window.customerNavigationFixture.requestChat()); await input(page, 'メッセージ').waitFor();
+    await input(page, 'メッセージ').fill('送信を待って最初の画面に戻る');
+    await page.evaluate(() => window.customerNavigationFixture.delayMessageSend());
+    await page.getByRole('button', { name: '送信する', exact: true }).click();
+    await page.waitForFunction(() => window.customerNavigationFixture.pending().send);
+    await page.evaluate(() => window.customerNavigationFixture.resetRoot()); await page.waitForTimeout(40);
+    assert.equal(await input(page, 'メッセージ').count(), 1, 'a root reset cannot unmount an in-flight send');
+    assert.equal(await back(page).isDisabled(), true);
+    await page.evaluate(() => window.customerNavigationFixture.releaseSend());
+    await choose(page).waitFor(); await page.waitForFunction(() => window.customerNavigationFixture.state().offset < 3);
+    assert.equal(await input(page, 'メッセージ').count(), 0); assert.equal(await back(page).count(), 0);
+    assert.equal((await state(page)).calls.filter(value => value.startsWith('send:')).length, 1);
+    assert.equal((await state(page)).calls.includes('reserve'), false); await page.close();
   });
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ scenarios: count, result: 'passed', scope: 'isolated customer navigation with fake transport; no real bookings or notifications' }));

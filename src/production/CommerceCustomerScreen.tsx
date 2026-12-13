@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AppState, Pressable, Text, TextInput, View } from 'react-native';
 import type { CommerceApi, CommerceCapabilities, PickupOffer, PickupReservation } from '../../shared/commerce';
 import { normalizePickupName, normalizePickupPhone } from '../../shared/pickupContact';
@@ -20,7 +20,8 @@ export interface CommerceCustomerScreenProps {
   /** Synchronous aggregate lock for surrounding navigation controls. */
   onBusyChange?: (busy: boolean) => void;
   onRequireLogin?: () => void;
-  onBack?: () => void;
+  /** Parent overlays can return this kept-mounted tab to its initial screen. */
+  resetToRootKey?: number;
   /** Increment when a relevant push arrives while this screen is already open. */
   refreshKey?: number;
   requestedReservationId?: string | null;
@@ -34,7 +35,7 @@ export function CommerceCustomerScreen(props: CommerceCustomerScreenProps) {
   return <CommerceCustomerSession key={`${props.accountKey ?? 'public'}:${props.canReserve ? 'member' : 'visitor'}`} {...props} />;
 }
 
-function CommerceCustomerSession({ api, accountKey, canReserve, active = true, onBusyChange, onRequireLogin, onBack, refreshKey = 0, requestedReservationId = null, onRequestedReservationHandled, requestedChatReservationId = null, onRequestedChatHandled }: CommerceCustomerScreenProps) {
+function CommerceCustomerSession({ api, accountKey, canReserve, active = true, onBusyChange, onRequireLogin, resetToRootKey = 0, refreshKey = 0, requestedReservationId = null, onRequestedReservationHandled, requestedChatReservationId = null, onRequestedChatHandled }: CommerceCustomerScreenProps) {
   const [capabilities, setCapabilities] = useState<CommerceCapabilities | null>(null);
   const [offers, setOffers] = useState<PickupOffer[]>([]);
   const [section, setSection] = useState<'products' | 'reservations'>(requestedReservationId || requestedChatReservationId ? 'reservations' : 'products');
@@ -81,9 +82,6 @@ function CommerceCustomerSession({ api, accountKey, canReserve, active = true, o
   const refreshPending = useRef(false);
   const visible = useRef(active); visible.current = active;
   const scroll = useScreenScroll();
-  const productListY = useRef(0);
-  const focusedListY = useRef(0);
-  const reservationReturn = useRef<{ offerId: string | null; y: number } | null>(null);
   const pendingTop = useRef(false);
   // Drafts stay in this account-scoped component only, never persistent storage.
   const drafts = useRef(new Map<string, { quantity: string; pickupDate: string; pickupTime: string; note: string; customerName: string; customerPhone: string }>());
@@ -108,7 +106,7 @@ function CommerceCustomerSession({ api, accountKey, canReserve, active = true, o
     if (!alive.current) return;
     setError(cause instanceof Error ? cause.message : '取り置きの情報を確認できませんでした。もう一度更新してください。');
     if (isCommerceAccessError(cause)) {
-      drafts.current.clear(); reservationReturn.current = null;
+      drafts.current.clear();
       setPrivateRows({ key: null, rows: [] });
       setOpenChatId(null); setFocusedReservationId(null);
       clearSelection();
@@ -149,7 +147,6 @@ function CommerceCustomerSession({ api, accountKey, canReserve, active = true, o
         setOpenChatId(current => current && value.some(row => row.id === current) ? current : null);
         if (requestedAtStart && (requestedReservation.current.id ?? requestedChat.current.id) === requestedAtStart) {
           setSection('reservations'); clearSelection();
-          focusedListY.current = 0;
           setFocusedReservationId(value.some(row => row.id === requestedAtStart) ? requestedAtStart : null);
           setOpenChatId(cap.chatEnabled === true && requestedChat.current.id === requestedAtStart
             && value.some(row => row.id === requestedAtStart) ? requestedAtStart : null);
@@ -250,7 +247,6 @@ function CommerceCustomerSession({ api, accountKey, canReserve, active = true, o
     clearSelection();
     setFocusedReservationId(null);
     setSection('reservations');
-    reservationReturn.current = null;
     if (visible.current) scroll?.restore(0); else pendingTop.current = true;
     setMessage(pickupRequestResultMessage(requested));
   }
@@ -283,59 +279,51 @@ function CommerceCustomerSession({ api, accountKey, canReserve, active = true, o
   };
   const backToProducts = () => {
     if (lock.current || chatMutation.current || !visible.current) return;
-    cancelNotificationNavigation(); rememberDraft(); selectedRef.current = null; setSelected(null); setAcceptedPolicyVersion(null); setError(null); setMessage(null);
-    scroll?.restore(productListY.current);
+    cancelNotificationNavigation(); rememberDraft(); selectedRef.current = null;
+    setSelected(null); setAcceptedPolicyVersion(null); setOpenChatId(null); setFocusedReservationId(null);
+    setSection('products'); setError(null); setMessage(null); pendingTop.current = false;
+    scroll?.restore(0);
   };
+  const previousRootKey = useRef(resetToRootKey);
+  const rootResetPending = useRef(false);
+  useLayoutEffect(() => {
+    if (previousRootKey.current !== resetToRootKey) {
+      previousRootKey.current = resetToRootKey; rootResetPending.current = true;
+    }
+    if (!rootResetPending.current || lock.current || chatMutation.current || !visible.current) return;
+    rootResetPending.current = false;
+    backToProducts();
+  }, [resetToRootKey, busy, active]);
   const chooseOffer = (offer: PickupOffer) => {
     if (lock.current || chatMutation.current || !visible.current) return;
     if (!canReserve) { onRequireLogin?.(); return; }
     cancelNotificationNavigation();
-    productListY.current = scroll?.capture() ?? 0;
     showOffer(offer); scroll?.restore(0);
   };
   const chooseSection = (next: typeof section) => {
     if (lock.current || chatMutation.current || !visible.current) return;
     cancelNotificationNavigation();
-    if (next === section && selected) { backToProducts(); return; }
+    if (next === 'products') { backToProducts(); return; }
     if (next === section) return;
-    if (section === 'products') {
-      reservationReturn.current = { offerId: selected?.id ?? null, y: scroll?.capture() ?? 0 };
-      rememberDraft();
-    } else reservationReturn.current = null;
+    rememberDraft();
     selectedRef.current = null; setSelected(null); setAcceptedPolicyVersion(null); setOpenChatId(null); setFocusedReservationId(null);
-    setError(null); setMessage(null); setSection(next); scroll?.restore(next === 'products' ? productListY.current : 0);
+    setError(null); setMessage(null); setSection(next); scroll?.restore(0);
   };
-  const goBack = () => {
-    if (lock.current || chatMutation.current || !visible.current) return;
-    cancelNotificationNavigation();
-    if (selected) { backToProducts(); return; }
-    if (focusedReservationId) {
-      setOpenChatId(null); setFocusedReservationId(null); scroll?.restore(focusedListY.current); return;
-    }
-    if (section === 'reservations') {
-      const previous = reservationReturn.current; reservationReturn.current = null;
-      const offer = previous?.offerId ? offers.find(item => item.id === previous.offerId) : null;
-      setOpenChatId(null); setSection('products'); setError(null); setMessage(null);
-      if (offer) showOffer(offer); else { selectedRef.current = null; setSelected(null); }
-      scroll?.restore(offer ? previous!.y : previous?.y ?? productListY.current);
-      return;
-    }
-    onBack?.();
-  };
-  const hasBack = Boolean(selected || focusedReservationId || section === 'reservations' || onBack);
-  const backLabel = selected ? '商品一覧に戻る' : focusedReservationId ? '申込状況の一覧に戻る' : '商品を選ぶ画面に戻る';
-  const providedNavigation = useScreenBack({ active: active && hasBack, onBack: goBack, disabled: busy,
-    label: backLabel, priority: selected ? 30 : focusedReservationId ? 25 : 20 });
+  const hasBack = Boolean(selected || focusedReservationId || openChatId || section === 'reservations');
+  const backLabel = 'メニューリストの最初に戻る';
+  const providedNavigation = useScreenBack({ active: active && hasBack, onBack: backToProducts, disabled: busy,
+    label: backLabel, priority: 20 });
   const reservationCard = (reservation: PickupReservation) => <Card key={reservation.id} testID={`pickup-reservation-${reservation.id}`} style={commerceStyles.smallCard}>
     <ReservationDetails reservation={reservation} />
     {accountKey && <ReservationChat api={api} accountKey={accountKey} reservationId={reservation.id}
       enabled={capabilities?.chatEnabled === true} active={active} disabled={busy} open={openChatId === reservation.id}
       isNavigationBlocked={() => lock.current || chatMutation.current || !visible.current} onSendingChange={chatSendingChanged}
+      onBackToRoot={backToProducts}
       onToggle={() => { if (lock.current || chatMutation.current || !visible.current) return; cancelNotificationNavigation(); setOpenChatId(current => current === reservation.id ? null : reservation.id); }}
       refreshKey={refreshKey} onPermissionLost={report} />}
   </Card>;
   return <View style={commerceStyles.root}>
-    {!providedNavigation && active && hasBack && <View style={{ alignSelf: 'flex-start' }}><BackButton onPress={goBack} disabled={busy} hint={backLabel} /></View>}
+    {!providedNavigation && active && hasBack && <View style={{ alignSelf: 'flex-start' }}><BackButton onPress={backToProducts} disabled={busy} hint={backLabel} /></View>}
     <View style={commerceStyles.intro}>
       <Heading>メニューリスト</Heading>
       <Text style={styles.body}>お好きなお菓子を、来店前に。</Text>

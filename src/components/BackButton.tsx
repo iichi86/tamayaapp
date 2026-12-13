@@ -3,7 +3,7 @@ import { Platform, Pressable, StyleSheet } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { theme } from '../ui';
 
-export function BackButton({ onPress, disabled = false, accessibilityLabel = '前の画面に戻る', hint, testID = 'screen-back-button' }: {
+export function BackButton({ onPress, disabled = false, accessibilityLabel = 'この欄の最初に戻る', hint, testID = 'screen-back-button' }: {
   onPress(): void; disabled?: boolean; accessibilityLabel?: string; hint?: string; testID?: string;
 }) {
   const decorative = Platform.OS === 'web'

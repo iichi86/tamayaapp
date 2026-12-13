@@ -33,7 +33,7 @@ const address = server.address(); assert(address && typeof address === 'object')
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined), headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
 const errors = [];
 const state = page => page.evaluate(() => window.navigationFixture.state());
-const back = page => page.getByRole('button', { name: '前の画面に戻る', exact: true });
+const back = page => page.getByRole('button', { name: 'この欄の最初に戻る', exact: true });
 const scroll = page => page.getByTestId('navigation-scroll');
 let count = 0;
 async function pageFor() {
