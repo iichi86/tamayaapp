@@ -301,8 +301,10 @@ test('separate customer/staff/owner sessions issue and redeem once, protect expi
     const noticesReload = customer.page.waitForResponse((response) => isApiPath(response.url(), '/notices') && response.status() === 200);
     await customer.page.reload();
     await noticesReload;
-    await expect(customer.page.getByText('現在、新しいお知らせはありません。', { exact: true })).toBeVisible();
+    await expect(customer.page.getByTestId('home-notice-preview')).toHaveCount(0);
     await expect(customer.page.getByText('連携を確認しました', { exact: true })).toHaveCount(0);
+    await customer.page.getByRole('tab', { name: 'お店', exact: true }).click();
+    await expect(customer.page.getByText('現在、新しいお知らせはありません。', { exact: true })).toBeVisible();
     await staffScreen(owner.page);
     await expect(owner.page.getByRole('heading', { name: '操作の記録', exact: true })).toHaveCount(0);
     await owner.page.getByRole('button', { name: '目次へ戻る', exact: true }).click();

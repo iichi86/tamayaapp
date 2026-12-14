@@ -192,6 +192,8 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const [store, setStore] = useState<StoreInfo | null>(initialStore ?? null);
   const [cachedStoreShown, setCachedStoreShown] = useState(false);
   const [notices, setNotices] = useState<ServerNotice[]>([]);
+  const removedNotices = useRef({ api, ids: new Set<string>() });
+  if (removedNotices.current.api !== api) removedNotices.current = { api, ids: new Set<string>() };
   const [noticesLoading, setNoticesLoading] = useState(false);
   const [noticeView, setNoticeView] = useState<{ id: string | null } | null>(null);
   const noticeReads = useRef<{ api: ProductionApi; promise: Promise<void> } | null>(null);
@@ -207,7 +209,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
     setNoticesLoading(true);
     const current = () => noticeAlive.current && noticeApi.current === api;
     const promise = Promise.resolve().then(() => api.notices()).then(value => {
-      if (current()) { setNotices(value); setNoticesFailure(null); }
+      if (current()) { setNotices(value.filter(item => !removedNotices.current.ids.has(item.id))); setNoticesFailure(null); }
     }).catch((error: unknown) => { if (current()) setNoticesFailure(errorText(error)); }).finally(() => {
       if (noticeReads.current?.promise !== promise) return;
       noticeReads.current = null;
@@ -719,7 +721,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       </View>
       {failure && <View style={s.failure} accessibilityRole="alert"><Text style={s.warning}>{failure}</Text><Button label="再読み込み" variant="secondary" onPress={() => { void refresh(); }} /></View>}
       {store && !storeFresh && <View style={s.cacheStatus}><Muted>{storeUpdating ? '店舗情報を更新しています' : cachedStoreShown ? '前回取得した店舗情報を表示しています' : '保存済みの店舗情報を表示しています'}</Muted></View>}
-      {staffVisible && account?.staff && store && <ProductionStaffScreen key={`${account.staff.uid}:${account.staff.role}`} api={api} store={store} staff={account.staff} onChanged={refresh} onBusyChange={staffMutation.onBusyChange} onNoticeDeleted={(id) => setNotices((current) => current.filter((notice) => notice.id !== id))} onBack={exitStaff} onBackToCustomer={exitStaff}
+      {staffVisible && account?.staff && store && <ProductionStaffScreen key={`${account.staff.uid}:${account.staff.role}`} api={api} store={store} staff={account.staff} onChanged={refresh} onBusyChange={staffMutation.onBusyChange} onNoticeDeleted={(id) => { removedNotices.current.ids.add(id); setNotices(current => current.filter(notice => notice.id !== id)); }} onBack={exitStaff} onBackToCustomer={exitStaff}
         resetToRootKey={staffRootKey} commerceRequested={staffCommerceRequested} commerceRefreshKey={commerceRefreshKey} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedReservationHandled} />}
       <ScrollView testID="customer-scroll" ref={contentScroll} style={{ flex: 1, display: staffVisible ? 'none' : 'flex' }} accessibilityElementsHidden={staffVisible} importantForAccessibility={staffVisible ? 'no-hide-descendants' : 'auto'}
             onScroll={(event) => { if (!staffVisible) { mainScroll.onScroll(event); tabPositions.current.set(tab, Math.max(0, event.nativeEvent.contentOffset.y)); } }}

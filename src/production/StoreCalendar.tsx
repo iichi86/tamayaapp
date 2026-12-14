@@ -76,7 +76,7 @@ export function CalendarMonthView({ month, data, selectedDate, onSelectDate, onC
       <Pressable accessibilityRole="button" accessibilityLabel="次の月を表示" disabled={navigationDisabled || !next}
         accessibilityState={{ disabled: navigationDisabled || !next }} onPress={() => { if (!navigationDisabled && next) onChangeMonth(next); }} style={[s.monthButton, (navigationDisabled || !next) && s.disabled]}><Text style={s.monthArrow}>›</Text></Pressable>
     </View>
-    {month !== currentCalendarMonth() && <Button label="今月を表示" variant="ghost" disabled={navigationDisabled} style={{ minHeight: 44, paddingVertical: 8 }} onPress={() => { if (!navigationDisabled) onChangeMonth(currentCalendarMonth()); }} />}
+    {month !== currentCalendarMonth() && <Button label="今月を表示" variant="ghost" disabled={navigationDisabled} style={{ minHeight: 48, paddingVertical: 8 }} onPress={() => { if (!navigationDisabled) onChangeMonth(currentCalendarMonth()); }} />}
     {data?.ready && <>
     <View style={s.week}>{['日', '月', '火', '水', '木', '金', '土'].map(day => <Text key={day} style={s.weekday}>{day}</Text>)}</View>
     <View style={s.grid}>
@@ -134,7 +134,7 @@ export function StoreCalendar({ api, active = true, refreshKey = 0 }: { api: Sto
 export const storeCalendarStyles = StyleSheet.create({
   card: { padding: 16, gap: 16 },
   month: { gap: 6 }, monthHeading: { flexDirection: 'row', alignItems: 'center', gap: 8, justifyContent: 'space-between' },
-  monthButton: { minWidth: 46, minHeight: 46, borderWidth: 1, borderColor: theme.line, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.pale },
+  monthButton: { minWidth: 48, minHeight: 48, borderWidth: 1, borderColor: theme.line, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.pale },
   monthArrow: { fontFamily: theme.bodyFont, fontSize: 27, lineHeight: 32, color: theme.green },
   monthTitle: { flexShrink: 1, textAlign: 'center', fontFamily: theme.bodyFont, fontSize: 20, lineHeight: 30, color: theme.ink, fontWeight: '600' },
   week: { flexDirection: 'row', paddingTop: 8 }, weekday: { width: '14.285714%', textAlign: 'center', fontFamily: theme.bodyFont, fontSize: 13, lineHeight: 23, color: theme.muted },

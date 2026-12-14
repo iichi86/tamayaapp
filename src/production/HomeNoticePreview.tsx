@@ -54,7 +54,7 @@ const s = StyleSheet.create({
   excerpt: { fontFamily: theme.bodyFont, fontSize: 13, lineHeight: 21, color: theme.ink },
   date: { fontFamily: theme.bodyFont, fontSize: 11, lineHeight: 18, color: theme.muted },
   chevron: { fontFamily: theme.bodyFont, fontSize: 25, lineHeight: 33, color: theme.green },
-  all: { minHeight: 40, paddingHorizontal: 12, paddingVertical: 8, borderTopWidth: 1, borderTopColor: theme.line, justifyContent: 'center', alignItems: 'flex-end' },
+  all: { minHeight: 48, paddingHorizontal: 12, paddingVertical: 8, borderTopWidth: 1, borderTopColor: theme.line, justifyContent: 'center', alignItems: 'flex-end' },
   allText: { fontFamily: theme.bodyFont, fontSize: 12, lineHeight: 21, color: theme.green, fontWeight: '600' },
   pressed: { opacity: .72 },
 });

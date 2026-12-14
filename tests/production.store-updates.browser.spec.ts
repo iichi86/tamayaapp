@@ -310,3 +310,78 @@ test('calendar saves block parent exits, preserve a pickup, enforce versions and
     expect(await currentBooking()).toEqual(before); expect(reservationWrites).toBe(0);
   } finally { release(); await staff.context.close(); }
 });
+
+test('a deleted announcement cannot return from an older public read when the following refresh fails', async ({ browser }) => {
+  const title = `削除競合確認のお知らせ-${runId.slice(0, 8)}`;
+  const created = await request('/staff/notices', tokens.staff!, { method: 'POST', body: JSON.stringify({
+    title, body: '削除後に、古い取得結果から表示が戻らないことを確認します。', notify: false,
+  }) });
+  expect(created.status).toBe(200); const notice = await created.json() as ServerNotice; noticeIds.push(notice.id);
+  const staff = await login(browser, 'staff');
+  let release!: () => void;
+  const gate = new Promise<void>(done => { release = done; });
+  let releaseFailures!: () => void;
+  const failureGate = new Promise<void>(done => { releaseFailures = done; });
+  let captured = false; let held = false; let rejectNewReads = false; let failedReads = 0;
+  try {
+    await staff.page.getByRole('tab', { name: 'ホーム', exact: true }).click();
+    await expect(staff.page.getByTestId('home-notice-preview').getByText(title, { exact: true })).toBeVisible();
+    await staffContents(staff.page); await staff.page.getByRole('button', { name: 'お知らせ', exact: true }).click();
+    const remove = staff.page.getByRole('button', { name: `「${title}」を削除`, exact: true });
+    await expect(remove).toBeVisible();
+    await staff.page.route(apiBase + '/notices', async route => {
+      if (!held) {
+        held = true;
+        const response = await route.fetch();
+        const snapshot = await response.body();
+        expect(JSON.parse(snapshot.toString()) as ServerNotice[]).toEqual(expect.arrayContaining([expect.objectContaining({ id: notice.id })]));
+        captured = true;
+        await gate;
+        await route.fulfill({ response, body: snapshot });
+        return;
+      }
+      if (rejectNewReads) {
+        await failureGate;
+        failedReads++;
+        await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'TEMPORARY_UNAVAILABLE', message: '検証用のお知らせ取得エラーです。' } }) });
+        return;
+      }
+      await route.continue();
+    });
+    await staff.page.route(apiBase + '/staff/notices/' + notice.id, async route => {
+      if (route.request().method() !== 'DELETE') { await route.continue(); return; }
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      // The next reads fail before the browser receives the real deletion
+      // result. The held snapshot remains an authentic pre-delete response.
+      rejectNewReads = true;
+      await route.fulfill({ response });
+    });
+    // The staff list is already loaded. A root refresh keeps that workspace
+    // mounted, so deletion can finish while its older public read is pending.
+    await staff.page.getByRole('button', { name: 'アカウントと設定を開く', exact: true }).click();
+    await staff.page.getByTestId('sheet-scroll').getByRole('button', { name: '最新の情報に更新', exact: true }).click();
+    await expect(staff.page.getByRole('dialog')).toHaveCount(0);
+    await expect.poll(() => captured).toBe(true);
+    await remove.click();
+    const dialog = staff.page.getByRole('dialog');
+    await dialog.getByRole('button', { name: '確認してお知らせを削除', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(remove).toHaveCount(0);
+    expect((await publicNotices()).some(item => item.id === notice.id)).toBe(false);
+    const olderResponse = staff.page.waitForResponse(response => response.url() === apiBase + '/notices' && response.status() === 200);
+    release();
+    await olderResponse;
+    const failedResponse = staff.page.waitForResponse(response => response.url() === apiBase + '/notices' && response.status() === 503);
+    releaseFailures(); await failedResponse;
+    await expect.poll(() => failedReads, 'The replacement read and any retry receive real HTTP failures instead of a newer list').toBeGreaterThanOrEqual(2);
+    await staff.page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    await expect(remove, 'The deleted staff row must remain absent too').toHaveCount(0);
+    await staff.page.getByRole('button', { name: 'お客さんの画面へ', exact: true }).click();
+    await expect(staff.page.getByRole('tab', { name: 'ホーム', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(qr(staff.page)).toBeVisible();
+    await expect(staff.page.getByRole('button', { name: '再読み込み', exact: true }), 'A notice-only refresh error must not cover the usable QR').toHaveCount(0);
+    await expect(staff.page.getByText(title, { exact: true }), 'The old response and failed replacement must never resurrect the deleted announcement').toHaveCount(0);
+    expect((await publicNotices()).some(item => item.id === notice.id)).toBe(false);
+  } finally { release(); releaseFailures(); await staff.context.close(); }
+});

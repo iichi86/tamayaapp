@@ -78,6 +78,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   const [searched, setSearched] = useState(false);
   const [member, setMember] = useState<ServerMember | null>(null);
   const [notices, setNotices] = useState<ServerNotice[]>([]);
+  const removedNoticeIds = useRef(new Set<string>());
   const [accounts, setAccounts] = useState<StaffAccount[]>([]);
   const [scanner, setScanner] = useState(false);
   const [editing, setEditing] = useState<{ id?: string; title: string; body: string; notify: boolean; expectedVersion?: number } | null>(null);
@@ -169,7 +170,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
     const isCurrent = () => alive.current && version === refreshVersion.current;
     const requests = [
       api.stats().then((value) => { if (isCurrent()) setStats(value); }),
-      api.notices().then((value) => { if (isCurrent()) setNotices(value); }),
+      api.notices().then((value) => { if (isCurrent()) setNotices(value.filter(notice => !removedNoticeIds.current.has(notice.id))); }),
     ];
     if (staff.role === 'owner') {
       requests.push(api.staffAccounts().then((value) => { if (isCurrent()) setAccounts(value); }));
@@ -299,6 +300,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
         setMessage(action.active ? 'スタッフ権限を保存しました。' : 'スタッフ権限を停止しました。');
       } else {
         await api.deleteNotice(action.noticeId);
+        removedNoticeIds.current.add(action.noticeId);
         if (!alive.current) return;
         setNotices((current) => current.filter((notice) => notice.id !== action.noticeId));
         onNoticeDeleted?.(action.noticeId);
