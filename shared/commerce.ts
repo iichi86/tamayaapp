@@ -33,6 +33,8 @@ export interface CommerceCapabilities {
   chatEnabled: boolean;
   /** Optional for compatibility with servers published before the own-device test API. */
   pushTestEnabled?: boolean;
+  /** Optional for older servers; store announcements have their own consent. */
+  noticePushEnabled?: boolean;
   pickupLifecycleReady?: boolean;
   pickupLifecycleVersion?: number;
   pickupPolicyVersion?: string;
@@ -105,10 +107,12 @@ export interface RegisterPushDevice {
   platform: 'ios' | 'android';
   bookingUpdates: boolean;
   marketing: boolean;
+  /** Missing in older apps and treated as no announcement consent. */
+  notices?: boolean;
 }
 export interface TimeSaleInput { title: string; body: string }
 export interface TimeSaleResult { id: string; queued: boolean; recipients: number }
-export type PushTestCategory = 'booking' | 'marketing';
+export type PushTestCategory = 'booking' | 'marketing' | 'notices';
 export interface PushTestStatus {
   id: string;
   category: PushTestCategory;

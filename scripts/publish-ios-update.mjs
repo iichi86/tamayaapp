@@ -5,11 +5,13 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 
-export const UPDATE_VERSION = '1.5.1';
+export const UPDATE_VERSION = '1.6.0';
 export const UPDATE_METADATA_PATH = `deployment/store.update-${UPDATE_VERSION}.json`;
 export const COMMERCE_API_VERSION = 3;
 export const BIRTHDAY_REWARDS_VERSION = 1;
 export const PICKUP_LIFECYCLE_VERSION = 1;
+export const NOTICE_PUSH_VERSION = 1;
+export const STORE_CALENDAR_VERSION = 1;
 export const PICKUP_POLICY_VERSION = '2026-12-10-1';
 export const PROJECT_ID = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
 export const BUNDLE_ID = 'jp.oneeight.tamaya.members';
@@ -97,23 +99,33 @@ export async function verifyBackend(expectedStore, request = requestJson) {
     }
     if (health.status === 200 && health.data?.status === 'ok'
       && health.data.features?.distinctReservationNotifications !== true) {
-      throw fail('既存のRenderサービスで受付可否などを区別する通知の準備を確認してください。1.3.0で確認したサーバー機能が必要です。今回の画面改善でSQLを追加・再実行する必要はありません。確認できるまでビルドは開始しません。');
+      throw fail('既存のRenderサービスで受付可否などを区別する通知の準備を確認してください。1.3.0で確認したサーバー機能が必要です。適用済みの更新SQLを再実行する必要はありません。確認できるまでビルドは開始しません。');
     }
     if (health.status === 200 && health.data?.status === 'ok'
       && (health.data.features?.birthdayRewardsVersion !== BIRTHDAY_REWARDS_VERSION
         || health.data.features?.birthdayRewardsReady !== true)) {
-      throw fail('既存の誕生日特典API・DBの準備を確認できません。1.3.0で適用したSupabaseの更新7とRenderの接続・準備状態を確認してください。今回の画面改善で007_birthday_rewards.sqlを再実行する必要はありません。確認できるまでビルドは開始しません。');
+      throw fail('既存の誕生日特典API・DBの準備を確認できません。1.3.0で適用したSupabaseの更新7とRenderの接続・準備状態を確認してください。適用済みの007_birthday_rewards.sqlを再実行する必要はありません。確認できるまでビルドは開始しません。');
     }
     if (health.status === 200 && health.data?.status === 'ok'
       && (health.data.features?.pickupLifecycleVersion !== PICKUP_LIFECYCLE_VERSION
         || health.data.features?.pickupLifecycleReady !== true)) {
-      throw fail('既存の取り置きの再通知・自動キャンセル用APIとDBの準備を確認できません。1.3.0で適用したSupabaseの更新8とRenderの接続・準備状態を確認してください。今回の画面改善で008_pickup_lifecycle.sqlを再実行する必要はありません。確認できるまでビルドは開始しません。');
+      throw fail('既存の取り置きの再通知・自動キャンセル用APIとDBの準備を確認できません。1.3.0で適用したSupabaseの更新8とRenderの接続・準備状態を確認してください。適用済みの008_pickup_lifecycle.sqlを再実行する必要はありません。確認できるまでビルドは開始しません。');
+    }
+    if (health.status === 200 && health.data?.status === 'ok'
+      && (health.data.features?.noticePushVersion !== NOTICE_PUSH_VERSION
+        || health.data.features?.noticePushReady !== true
+        || health.data.features?.calendarVersion !== STORE_CALENDAR_VERSION
+        || health.data.features?.calendarReady !== true)) {
+      throw fail('1.6.0のお知らせ通知・営業日カレンダーの準備を確認できません。先に新しいDBバックアップを保存し、Supabaseの更新9（009_store_updates.sql）と既存Renderサービスの最新デプロイ・通知接続を確認してください。更新1〜8の適用済みSQLは再実行せず、準備が整うまでビルドは開始しません。');
     }
     const store = await request(`${API_URL}/v1/stores/tamaya`);
     const commerce = await request(`${API_URL}/v1/stores/tamaya/commerce/capabilities`);
+    if (commerce.status === 200 && (commerce.data?.pushEnabled !== true || commerce.data?.noticePushEnabled !== true)) {
+      throw fail('1.6.0のお知らせプッシュ通知の接続設定を確認できません。更新9（009_store_updates.sql）と既存Renderサービスの通知接続を確認してください。通知の準備が整うまでビルドは開始しません。');
+    }
     if (commerce.status === 200 && (commerce.data?.pickupLifecycleVersion !== PICKUP_LIFECYCLE_VERSION
       || commerce.data?.pickupLifecycleReady !== true || commerce.data?.pickupPolicyVersion !== PICKUP_POLICY_VERSION)) {
-      throw fail('既存の取り置きの同意対象ルールと再通知・自動キャンセルAPIを確認できません。1.3.0で確認したルール2026-12-10-1と、更新8・Renderの準備状態を確認してください。今回の画面改善で008_pickup_lifecycle.sqlを再実行する必要はありません。npm・認証・ビルドは開始していません。');
+      throw fail('既存の取り置きの同意対象ルールと再通知・自動キャンセルAPIを確認できません。1.3.0で確認したルール2026-12-10-1と、更新8・Renderの準備状態を確認してください。適用済みの008_pickup_lifecycle.sqlを再実行する必要はありません。npm・認証・ビルドは開始していません。');
     }
     const invalid = await request(`${API_URL}/v1/stores/tamaya/me/qr?format=unknown`);
     const stable = await request(`${API_URL}/v1/stores/tamaya/me/qr?format=stable-v2`);
@@ -133,7 +145,7 @@ export async function verifyBackend(expectedStore, request = requestJson) {
 
 function validCommerceCapabilities(value) {
   return object(value) && value.schemaReady === true
-    && ['reservationsEnabled', 'pushEnabled'].every(key => typeof value[key] === 'boolean')
+    && typeof value.reservationsEnabled === 'boolean' && value.pushEnabled === true && value.noticePushEnabled === true
     && value.chatEnabled === true
     && value.pickupLifecycleReady === true && value.pickupLifecycleVersion === PICKUP_LIFECYCLE_VERSION
     && value.pickupPolicyVersion === PICKUP_POLICY_VERSION
@@ -148,7 +160,7 @@ export async function verifyStagedRelease(root) {
   const pkg = await jsonFile(join(root, 'package.json'));
   if (!projectMatches(app) || app.expo.version !== UPDATE_VERSION
     || pkg.name !== 'tamaya-members-demo' || pkg.version !== UPDATE_VERSION) {
-    throw fail('取得した更新ソースが今回の玉屋アプリ1.5.1と一致しません。');
+    throw fail('取得した更新ソースが今回の玉屋アプリ1.6.0と一致しません。');
   }
   const eas = await jsonFile(join(root, 'eas.json'));
   const production = eas.submit?.production?.ios;
@@ -158,13 +170,13 @@ export async function verifyStagedRelease(root) {
     || update?.extends !== 'production' || update.ios?.metadataPath !== UPDATE_METADATA_PATH
     || (update.ios.ascAppId && update.ios.ascAppId !== APP_ID)
     || (update.ios.bundleIdentifier && update.ios.bundleIdentifier !== BUNDLE_ID)) {
-    throw fail('1.5.1の提出先と掲載情報の設定が一致しません。ビルドは開始していません。');
+    throw fail('1.6.0の提出先と掲載情報の設定が一致しません。ビルドは開始していません。');
   }
   const metadata = await jsonFile(join(root, UPDATE_METADATA_PATH));
   if (metadata.configVersion !== 0 || metadata.apple?.version !== UPDATE_VERSION
     || metadata.apple.info?.ja?.title !== 'むさしの玉屋'
     || typeof metadata.apple.info.ja.releaseNotes !== 'string' || !metadata.apple.info.ja.releaseNotes.trim()) {
-    throw fail('1.5.1の掲載情報と更新内容を確認できません。旧版の提出を避けるため停止しました。');
+    throw fail('1.6.0の掲載情報と更新内容を確認できません。旧版の提出を避けるため停止しました。');
   }
 }
 

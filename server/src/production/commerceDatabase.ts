@@ -11,6 +11,8 @@ import type { ProductionIdentity, ProductionMutation } from './types.js';
 import { normalizePickupName, normalizePickupPhone } from '../../../shared/pickupContact.js';
 import { isExpoPushToken, type PushDeliveryJob, type PushDeliveryStore } from './pushDispatcher.js';
 import { reservationChatNotificationCopy, reservationNotificationCopy } from './reservationNotificationCopy.js';
+import type { ServerNotice } from '../../../shared/contracts.js';
+import { noticePushSchemaReady as storeNoticePushSchemaReady } from './storeUpdatesSchema.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const fail = (code: string, status: number, message: string): never => { throw new DomainError(code, status, message); };
@@ -68,6 +70,9 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
       AND (SELECT count(*)=4 FROM information_schema.columns WHERE table_schema='tamaya' AND table_name='pickup_reservations'
         AND column_name IN ('pickup_policy_version','auto_cancel_paused','auto_cancel_paused_at','auto_cancelled_at')) AS ready`);
     return result.rows[0]?.ready === true;
+  }
+  async noticePushSchemaReady(): Promise<boolean> {
+    return await this.schemaReady() && await storeNoticePushSchemaReady(this.pool);
   }
   private async clock(client: PoolClient): Promise<Date> {
     return this.options.now?.() ?? (await client.query<{ now: Date }>('SELECT clock_timestamp() AS now')).rows[0].now;
@@ -142,12 +147,12 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
       + (lock ? ' FOR UPDATE OF r' : ''), [storeId, id])).rows[0];
     if (!row) fail('RESERVATION_NOT_FOUND', 404, '取り置きが見つかりません。'); return row;
   }
-  private async enqueue(client: PoolClient, storeId: string, eventKey: string, audience: 'member' | 'staff', category: 'booking' | 'marketing',
+  private async enqueue(client: PoolClient, storeId: string, eventKey: string, audience: 'member' | 'staff', category: 'booking' | 'marketing' | 'notices',
     now: Date, title: string, body: string, data: Record<string, string>, memberId?: string | null, excludeUid?: string): Promise<number> {
     const result = await client.query<{ recipient_uid: string }>(
       'INSERT INTO tamaya.push_deliveries (id,store_id,device_id,recipient_uid,event_key,category,audience,title,body,data,next_attempt_at,created_at,updated_at) '
       + 'SELECT gen_random_uuid(),d.store_id,d.id,d.uid,$2,$3,$4,$5,$6,$7,$8,$8,$8 FROM tamaya.push_devices d JOIN tamaya.stores s ON s.id=d.store_id '
-      + "WHERE d.store_id=$1 AND d.active AND CASE WHEN $3='marketing' THEN d.marketing ELSE d.booking_updates END "
+      + `WHERE d.store_id=$1 AND d.active AND CASE WHEN $3='marketing' THEN d.marketing ${category === 'notices' ? "WHEN $3='notices' THEN d.notices " : ''}ELSE d.booking_updates END `
       + "AND NOT EXISTS(SELECT 1 FROM tamaya.deletion_jobs j WHERE j.firebase_project_id=s.firebase_project_id AND j.uid=d.uid AND j.state='pending') "
       + "AND CASE WHEN $4='staff' THEN EXISTS(SELECT 1 FROM tamaya.staff st WHERE st.store_id=d.store_id AND st.uid=d.uid AND st.active) "
       + "ELSE EXISTS(SELECT 1 FROM tamaya.members m WHERE m.store_id=d.store_id AND m.uid=d.uid AND m.state='active' AND ($9::uuid IS NULL OR m.id=$9)) END "
@@ -418,7 +423,10 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
 
   async registerPushDevice(storeId: string, input: RegisterPushDevice, mutation: ProductionMutation): Promise<{ registered: true }> {
     if (!input || !uuid.test(input.installationId) || !isExpoPushToken(input.token) || !['ios', 'android'].includes(input.platform)
-      || typeof input.bookingUpdates !== 'boolean' || typeof input.marketing !== 'boolean') fail('INVALID_REQUEST', 400, '通知設定を確認してください。');
+      || typeof input.bookingUpdates !== 'boolean' || typeof input.marketing !== 'boolean'
+      || (input.notices !== undefined && typeof input.notices !== 'boolean')) fail('INVALID_REQUEST', 400, '通知設定を確認してください。');
+    const noticeReady = await this.noticePushSchemaReady();
+    if (input.notices === true && !noticeReady) fail('NOTICE_PUSH_NOT_READY', 503, 'お店のお知らせ通知は準備中です。');
     return this.tx(async (client, now) => {
       const staff = (await client.query('SELECT 1 FROM tamaya.staff WHERE store_id=$1 AND uid=$2 AND active', [storeId, mutation.actor.uid])).rowCount;
       await this.authorize(client, storeId, mutation.actor, Boolean(staff));
@@ -426,11 +434,12 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [key]);
       }
       await client.query('DELETE FROM tamaya.push_devices WHERE store_id=$1 AND installation_id=$2 AND token<>$3', [storeId, input.installationId, input.token]);
-      await client.query('INSERT INTO tamaya.push_devices(id,store_id,installation_id,uid,token,platform,booking_updates,marketing,active,created_at,updated_at) '
-        + 'VALUES($1,$2,$3,$4,$5,$6,$7,$8,true,$9,$9) ON CONFLICT(token) DO UPDATE SET '
+      await client.query(`INSERT INTO tamaya.push_devices(id,store_id,installation_id,uid,token,platform,booking_updates,marketing,active,created_at,updated_at${noticeReady ? ',notices' : ''}) `
+        + `VALUES($1,$2,$3,$4,$5,$6,$7,$8,true,$9,$9${noticeReady ? ',$10' : ''}) ON CONFLICT(token) DO UPDATE SET `
         + 'store_id=EXCLUDED.store_id,installation_id=EXCLUDED.installation_id,uid=EXCLUDED.uid,platform=EXCLUDED.platform,'
-        + 'booking_updates=EXCLUDED.booking_updates,marketing=EXCLUDED.marketing,active=true,updated_at=EXCLUDED.updated_at',
-        [randomUUID(), storeId, input.installationId, mutation.actor.uid, input.token, input.platform, input.bookingUpdates, input.marketing, now]);
+        + `booking_updates=EXCLUDED.booking_updates,marketing=EXCLUDED.marketing,active=true,updated_at=EXCLUDED.updated_at${noticeReady ? ',notices=EXCLUDED.notices' : ''}`,
+        [randomUUID(), storeId, input.installationId, mutation.actor.uid, input.token, input.platform, input.bookingUpdates, input.marketing, now,
+          ...(noticeReady ? [input.notices === true] : [])]);
       return { registered: true };
     });
   }
@@ -474,7 +483,8 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
   /** Only the caller's selected installation can be targeted. The fixed ten-second
    * delay lets them leave/lock the app; no customer broadcast or arbitrary timer is used. */
   async queuePushTest(storeId: string, installationId: string, category: PushTestCategory, mutation: ProductionMutation): Promise<PushTestStatus> {
-    if (!uuid.test(installationId) || !['booking', 'marketing'].includes(category)) fail('INVALID_REQUEST', 400, '通知テストの設定を確認してください。');
+    if (!uuid.test(installationId) || !['booking', 'marketing', 'notices'].includes(category)) fail('INVALID_REQUEST', 400, '通知テストの設定を確認してください。');
+    if (category === 'notices' && !await this.noticePushSchemaReady()) fail('NOTICE_PUSH_NOT_READY', 503, 'お店のお知らせ通知は準備中です。');
     if (!/^[A-Za-z0-9._:-]{8,128}$/.test(mutation.idempotencyKey) || !mutation.fingerprint || mutation.fingerprint.length > 256) fail('IDEMPOTENCY_KEY_REQUIRED', 400, '操作を識別できません。');
     return this.tx(async (client, now) => {
       const uid = mutation.actor.uid;
@@ -483,10 +493,10 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['push-install:' + storeId + ':' + installationId]);
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [storeId + ':' + uid + ':' + mutation.idempotencyKey]);
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['push-test-rate:' + storeId + ':' + uid]);
-      const device = (await client.query<{ id: string; booking_updates: boolean; marketing: boolean }>(
-        'SELECT id,booking_updates,marketing FROM tamaya.push_devices WHERE store_id=$1 AND installation_id=$2 AND uid=$3 AND active FOR SHARE', [storeId, installationId, uid])).rows[0];
+      const device = (await client.query<{ id: string; booking_updates: boolean; marketing: boolean; notices?: boolean }>(
+        `SELECT id,booking_updates,marketing${category === 'notices' ? ',notices' : ''} FROM tamaya.push_devices WHERE store_id=$1 AND installation_id=$2 AND uid=$3 AND active FOR SHARE`, [storeId, installationId, uid])).rows[0];
       if (!device) fail('PUSH_DEVICE_NOT_REGISTERED', 409, 'この端末の通知登録を完了してください。');
-      if (!(category === 'marketing' ? device.marketing : device.booking_updates)) fail('PUSH_TEST_OPT_IN_REQUIRED', 409, 'テストする種類の通知をオンにしてください。');
+      if (!(category === 'notices' ? device.notices === true : category === 'marketing' ? device.marketing : device.booking_updates)) fail('PUSH_TEST_OPT_IN_REQUIRED', 409, 'テストする種類の通知をオンにしてください。');
       const previous = (await client.query<{ fingerprint: string; response: { kind?: string; pushTestId?: string; installationId?: string; category?: string } }>(
         'SELECT fingerprint,response FROM tamaya.idempotency WHERE store_id=$1 AND actor_uid=$2 AND key=$3', [storeId, uid, mutation.idempotencyKey])).rows[0];
       if (previous) {
@@ -500,11 +510,44 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
       const id = randomUUID();
       await client.query('INSERT INTO tamaya.push_deliveries(id,store_id,device_id,recipient_uid,event_key,category,audience,title,body,data,next_attempt_at,created_at,updated_at) '
         + 'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)',
-        [id, storeId, device.id, uid, 'device-test:' + id, category, staff ? 'staff' : 'member', 'むさしの玉屋・通知テスト',
+        [id, storeId, device.id, uid, 'device-test:' + id, category, staff ? 'staff' : 'member', category === 'notices' ? 'むさしの玉屋・お知らせ通知テスト' : 'むさしの玉屋・通知テスト',
           'この端末だけに送信したテスト通知です。', JSON.stringify({ type: 'test', storeId, eventId: 'push-test:' + id, category }), new Date(now.getTime() + 10_000), now]);
       await client.query('INSERT INTO tamaya.idempotency(store_id,actor_uid,key,fingerprint,member_id,response,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)',
         [storeId, uid, mutation.idempotencyKey, mutation.fingerprint, auth.member?.id ?? null, JSON.stringify({ kind: 'push_test', pushTestId: id, installationId, category }), now]);
       return this.ownPushTest(client, storeId, id, uid);
+    });
+  }
+  /** Persist the public notice and its delivery outbox in one staff transaction. */
+  async saveNoticeAndNotify(storeId: string, input: { id?: string; title: string; body: string; expectedVersion?: number }, mutation: ProductionMutation): Promise<ServerNotice> {
+    if (!input || typeof input.title !== 'string' || !input.title.trim() || input.title.trim().length > 80
+      || typeof input.body !== 'string' || !input.body.trim() || input.body.trim().length > 1000
+      || input.title.includes('\0') || input.body.includes('\0')
+      || (input.id !== undefined && (!uuid.test(input.id) || !Number.isSafeInteger(input.expectedVersion) || input.expectedVersion! < 1))) {
+      fail('INVALID_NOTICE', 400, 'お知らせの見出し、本文、版を確認してください。');
+    }
+    if (!await this.noticePushSchemaReady()) fail('NOTICE_PUSH_NOT_READY', 503, 'お店のお知らせ通知は準備中です。');
+    return this.mutate<ServerNotice>(storeId, mutation, true, async ({ client, now }) => {
+      type NoticeRow = { id: string; title: string; body: string; updated_at: Date; version: number; last_notified_version: number };
+      const title = input.title.trim(), body = input.body.trim();
+      let row: NoticeRow;
+      if (input.id) {
+        const current = (await client.query<NoticeRow>('SELECT * FROM tamaya.notices WHERE store_id=$1 AND id=$2 FOR UPDATE', [storeId, input.id])).rows[0];
+        if (!current) fail('NOTICE_NOT_FOUND', 404, 'お知らせが見つかりません。');
+        if (current.version !== input.expectedVersion) fail('NOTICE_CHANGED', 409, 'お知らせが更新されています。読み込み直してください。');
+        row = current;
+        if (title !== current.title || body !== current.body) row = (await client.query<NoticeRow>(
+          'UPDATE tamaya.notices SET title=$3,body=$4,version=version+1,updated_at=$5 WHERE store_id=$1 AND id=$2 RETURNING *',
+          [storeId, input.id, title, body, now])).rows[0];
+      } else row = (await client.query<NoticeRow>('INSERT INTO tamaya.notices(id,store_id,title,body,updated_at) VALUES($1,$2,$3,$4,$5) RETURNING *',
+        [randomUUID(), storeId, title, body, now])).rows[0];
+      const notice = { id: row.id, title: row.title, body: row.body, version: row.version, updatedAt: iso(row.updated_at) };
+      if (row.last_notified_version >= row.version) return { result: { ...notice, push: { queued: false, recipients: 0, alreadyNotified: true } } };
+      const eventId = `notice:${row.id}:${row.version}`;
+      const preview = Array.from(row.body).slice(0, 200).join('');
+      const recipients = await this.enqueue(client, storeId, eventId, 'member', 'notices', now, row.title, preview,
+        { type: 'notice', storeId, eventId, noticeId: row.id, noticeVersion: String(row.version) });
+      await client.query('UPDATE tamaya.notices SET last_notified_version=version WHERE store_id=$1 AND id=$2', [storeId, row.id]);
+      return { result: { ...notice, push: { queued: recipients > 0, recipients } } };
     });
   }
   async announceTimeSale(storeId: string, input: TimeSaleInput, mutation: ProductionMutation): Promise<TimeSaleResult> {
@@ -666,18 +709,20 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
 
   async claimPushJobs(limit: number, leaseSeconds: number): Promise<PushDeliveryJob[]> {
     if (!await this.schemaReady()) return [];
+    const noticeReady = await this.noticePushSchemaReady();
     const count = Number.isFinite(limit) ? Math.max(1, Math.min(100, Math.floor(limit))) : 100;
     const leaseMs = (Number.isFinite(leaseSeconds) ? Math.max(5, Math.min(300, Math.floor(leaseSeconds))) : 30) * 1000;
     return this.tx(async (client, now) => {
       const rows = (await client.query<{
         id: string; store_id: string; event_key: string; token: string; title: string; body: string; data: Record<string, string>; attempts: number; ticket_id: string | null; eligible: boolean;
       }>('SELECT q.id,q.store_id,q.event_key,d.token,q.title,q.body,q.data,q.attempts,q.ticket_id,'
-        + "(d.active AND d.uid=q.recipient_uid AND d.store_id=q.store_id AND CASE WHEN q.category='marketing' THEN d.marketing ELSE d.booking_updates END "
+        + `(d.active AND d.uid=q.recipient_uid AND d.store_id=q.store_id AND CASE WHEN q.category='notices' THEN ${noticeReady ? 'd.notices' : 'false'} WHEN q.category='marketing' THEN d.marketing ELSE d.booking_updates END `
         + "AND NOT EXISTS(SELECT 1 FROM tamaya.deletion_jobs j WHERE j.firebase_project_id=s.firebase_project_id AND j.uid=q.recipient_uid AND j.state='pending') "
         + "AND CASE WHEN q.audience='staff' THEN EXISTS(SELECT 1 FROM tamaya.staff st WHERE st.store_id=q.store_id AND st.uid=q.recipient_uid AND st.active) "
         + "ELSE EXISTS(SELECT 1 FROM tamaya.members m WHERE m.store_id=q.store_id AND m.uid=q.recipient_uid AND m.state='active') END) AS eligible "
         + 'FROM tamaya.push_deliveries q JOIN tamaya.push_devices d ON d.id=q.device_id JOIN tamaya.stores s ON s.id=q.store_id '
         + "WHERE q.state IN ('pending','leased','accepted') AND q.next_attempt_at<=$1 AND (q.lease_until IS NULL OR q.lease_until<=$1) "
+        + (noticeReady ? '' : "AND q.category<>'notices' ")
         + 'AND ($3::text IS NULL OR q.store_id=$3) ORDER BY q.next_attempt_at,q.id LIMIT $2 FOR UPDATE OF q SKIP LOCKED',
         [now, count, this.options.storeId ?? null])).rows;
       // Read lifecycle state in one indexed batch, rather than one cross-region
@@ -686,9 +731,21 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
         /^pickup-lifecycle:([0-9a-f-]{36}):/i.exec(row.event_key)?.[1]).filter((id): id is string => Boolean(id && uuid.test(id))))];
       const current = lifecycleIds.length ? (await client.query<ReservationRow>('SELECT * FROM tamaya.pickup_reservations WHERE id=ANY($1::uuid[])', [lifecycleIds])).rows : [];
       const lifecycleRows = new Map(current.map(row => [row.id, row]));
+      const noticeIds = [...new Set(rows.filter(row => !row.ticket_id && row.data.type === 'notice' && uuid.test(row.data.noticeId ?? '')).map(row => row.data.noticeId))];
+      const currentNotices = noticeReady && noticeIds.length ? (await client.query<{ id: string; store_id: string; version: number; last_notified_version: number }>(
+        'SELECT id,store_id,version,last_notified_version FROM tamaya.notices WHERE id=ANY($1::uuid[])', [noticeIds])).rows : [];
+      const noticeRows = new Map(currentNotices.map(row => [`${row.store_id}:${row.id}`, row]));
       const jobs: PushDeliveryJob[] = [];
       const claimNow = await this.clock(client);
       for (const row of rows) {
+        if (!row.ticket_id && row.data.type === 'notice') {
+          const notice = noticeRows.get(`${row.store_id}:${row.data.noticeId}`);
+          if (!notice || row.data.noticeVersion !== String(notice.version) || notice.last_notified_version < notice.version
+            || row.event_key !== `notice:${notice.id}:${notice.version}` || row.data.eventId !== row.event_key) {
+            await client.query("UPDATE tamaya.push_deliveries SET state='failed',error_code='notice_changed',lease_id=NULL,lease_until=NULL,updated_at=$2 WHERE id=$1", [row.id, claimNow]);
+            continue;
+          }
+        }
         const bookingId = /^pickup-lifecycle:([0-9a-f-]{36}):/i.exec(row.event_key)?.[1].toLowerCase();
         if (!row.ticket_id && !this.lifecyclePushEligible(lifecycleRows.get(bookingId ?? ''), row.store_id, row.event_key, claimNow)) {
           await client.query("UPDATE tamaya.push_deliveries SET state='failed',error_code='reservation_changed',lease_id=NULL,lease_until=NULL,updated_at=$2 WHERE id=$1", [row.id, claimNow]);
@@ -725,6 +782,7 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
     await this.pool.query("UPDATE tamaya.push_deliveries SET state='failed',error_code=$3,lease_id=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE id=$1 AND lease_id=$2 AND state='leased'", [id, leaseId, code.slice(0,100)]);
   }
   async disablePushDevice(token: string): Promise<void> {
-    await this.pool.query('UPDATE tamaya.push_devices SET active=false,booking_updates=false,marketing=false,updated_at=clock_timestamp() WHERE token=$1', [token]);
+    const noticeReady = await this.noticePushSchemaReady();
+    await this.pool.query(`UPDATE tamaya.push_devices SET active=false,booking_updates=false,marketing=false${noticeReady ? ',notices=false' : ''},updated_at=clock_timestamp() WHERE token=$1`, [token]);
   }
 }

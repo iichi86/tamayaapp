@@ -41,7 +41,8 @@ export interface PushDispatcher {
 
 const SEND_URL = 'https://exp.host/--/api/v2/push/send';
 const RECEIPTS_URL = 'https://exp.host/--/api/v2/push/getReceipts';
-const DATA_KEYS = new Set(['type', 'storeId', 'eventId', 'reservationId', 'category']);
+const DATA_KEYS = new Set(['type', 'storeId', 'eventId', 'reservationId', 'category', 'noticeId', 'noticeVersion']);
+const NOTICE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UUID = /^[a-z\d]{8}-[a-z\d]{4}-[a-z\d]{4}-[a-z\d]{4}-[a-z\d]{12}$/i;
 export function isExpoPushToken(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 300
@@ -64,14 +65,18 @@ function message(job: PushDeliveryJob) {
   if (!job.title.trim() || job.title.length > 80 || !job.body.trim() || job.body.length > 1000) throw new PushProviderError('INVALID_PUSH_MESSAGE', false);
   if (!job.data || Object.entries(job.data).some(([key, value]) =>
     !DATA_KEYS.has(key) || typeof value !== 'string' || !value || value.length > 128)
-    || !['reservation', 'time_sale', 'test'].includes(job.data.type) || !job.data.storeId || !job.data.eventId
-    || (job.data.type === 'test' ? !['booking', 'marketing'].includes(job.data.category) || Boolean(job.data.reservationId)
-      || job.data.eventId !== 'push-test:' + job.id : Boolean(job.data.category))) {
+    || !['reservation', 'time_sale', 'notice', 'test'].includes(job.data.type) || !job.data.storeId || !job.data.eventId
+    || (job.data.type === 'test' ? !['booking', 'marketing', 'notices'].includes(job.data.category) || Boolean(job.data.reservationId)
+      || job.data.eventId !== 'push-test:' + job.id : Boolean(job.data.category))
+    || (job.data.type === 'notice' ? !NOTICE_ID.test(job.data.noticeId ?? '') || Boolean(job.data.reservationId)
+      || !/^[1-9][0-9]{0,9}$/.test(job.data.noticeVersion ?? '') || Number(job.data.noticeVersion) > 2_147_483_647
+      || job.data.eventId !== `notice:${job.data.noticeId}:${job.data.noticeVersion}` : Boolean(job.data.noticeId || job.data.noticeVersion))) {
     throw new PushProviderError('INVALID_PUSH_DATA', false);
   }
   const result = {
     to: job.token, title: job.title, body: job.body, data: job.data,
-    sound: 'default', channelId: job.data.type === 'time_sale' || (job.data.type === 'test' && job.data.category === 'marketing') ? 'time-sales' : 'reservations',
+    sound: 'default', channelId: job.data.type === 'notice' || (job.data.type === 'test' && job.data.category === 'notices') ? 'store-notices'
+      : job.data.type === 'time_sale' || (job.data.type === 'test' && job.data.category === 'marketing') ? 'time-sales' : 'reservations',
     priority: 'high', collapseId: job.id,
   };
   if (Buffer.byteLength(JSON.stringify(result), 'utf8') > 4096) throw new PushProviderError('MESSAGE_TOO_BIG', false);

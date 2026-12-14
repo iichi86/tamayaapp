@@ -6,6 +6,7 @@ import { DomainError } from '../types.js';
 import { createMemberQr, createStableMemberQr, readMemberQr } from '../qr.js';
 import { registerCommerceRoutes, type CommerceRuntimeOptions } from './commerceRoutes.js';
 import type { BirthdayMonthInput, StaffRole } from '../../../shared/contracts.js';
+import type { SaveStoreCalendarDay } from '../../../shared/storeCalendar.js';
 import type {
   ProductionDatabasePort, ProductionIdentity, ProductionMutation, ProductionVerifier,
 } from './types.js';
@@ -17,7 +18,7 @@ export interface ProductionAppOptions {
   commerce?: CommerceRuntimeOptions;
 }
 const base = '/v1/stores/:storeId';
-type Params = { storeId: string; memberId?: string; couponId?: string; id?: string; uid?: string };
+type Params = { storeId: string; memberId?: string; couponId?: string; id?: string; uid?: string; date?: string };
 const text = (maxLength: number, minLength = 1) => ({ type: 'string', minLength, maxLength });
 const object = (properties: Record<string, unknown>, required = Object.keys(properties)) => ({
   type: 'object', properties, required, additionalProperties: false,
@@ -25,7 +26,8 @@ const object = (properties: Record<string, unknown>, required = Object.keys(prop
 const paramsSchema = (extra: Record<string, unknown> = {}) => object({
   storeId: { ...text(64), pattern: '^[A-Za-z0-9_-]+$' }, ...extra,
 });
-const noticeBody = object({ title: text(80), body: text(1000) });
+const noticeBody = object({ title: text(80), body: text(1000), notify: { type: 'boolean' },
+  expectedVersion: { type: 'integer', minimum: 1, maximum: 2_147_483_647 } }, ['title','body']);
 const purchaseBody = object({ purchaseAmountYen: { type: 'integer', minimum: 0, maximum: 100_000_000 } });
 function stable(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stable);
@@ -156,6 +158,10 @@ export async function createProductionApp(options: ProductionAppOptions) {
         birthdayRewardsReady: Boolean(await db.birthdayRewardsReady?.()),
         commerceSchemaReady: Boolean(options.commerce && await options.commerce.db.schemaReady()),
         commerceChatReady: Boolean(options.commerce && await options.commerce.db.chatSchemaReady()),
+        noticePushVersion: 1,
+        noticePushReady: Boolean(options.commerce?.pushEnabled && await options.commerce.db.noticePushSchemaReady?.()),
+        calendarVersion: 1,
+        calendarReady: Boolean(await db.calendarReady?.()),
       } };
     }
     catch { return reply.code(503).send({ status: 'unavailable' }); }
@@ -169,6 +175,21 @@ export async function createProductionApp(options: ProductionAppOptions) {
   });
   app.get(base, { schema: { params: paramsSchema() } }, async (request) => db.getStore(configuredStore(request)));
   app.get(`${base}/notices`, { schema: { params: paramsSchema() } }, async (request) => db.listNotices(configuredStore(request)));
+  app.get(`${base}/calendar`, { schema: { params: paramsSchema(), querystring: object({ month: { type: 'string', pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$' } }) } }, async request => {
+    const storeId = configuredStore(request);
+    if (!db.getCalendarMonth) throw new DomainError('CALENDAR_NOT_READY', 503, '営業日カレンダーは準備中です。');
+    return db.getCalendarMonth(storeId, (request.query as { month: string }).month);
+  });
+  app.put(`${base}/staff/calendar/:date`, { schema: { params: paramsSchema({ date: { type: 'string', pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' } }),
+    body: object({ expectedVersion: { type: 'integer', minimum: 0, maximum: 2_147_483_647 },
+      status: { type: 'string', enum: ['default','open','closed'] },
+      opensAt: { anyOf: [{ type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }, { type: 'null' }] },
+      closesAt: { anyOf: [{ type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' }, { type: 'null' }] },
+      note: text(200, 0) }, ['expectedVersion','status','note']) } }, async request => {
+    const actor = await staff(request);
+    if (!db.saveCalendarDay) throw new DomainError('CALENDAR_NOT_READY', 503, '営業日カレンダーは準備中です。');
+    return db.saveCalendarDay(params(request).storeId, params(request).date!, request.body as SaveStoreCalendarDay, mutation(request, actor));
+  });
   app.get(`${base}/me`, { schema: { params: paramsSchema(), querystring: object({ include: { type: 'string', enum: ['member-qr'] } }, []) } }, async (request) => {
     const account = await db.getMe(params(request).storeId, await identity(request));
     if ((request.query as { include?: string }).include !== 'member-qr') return account;
@@ -251,11 +272,27 @@ export async function createProductionApp(options: ProductionAppOptions) {
   app.get(`${base}/staff/stats`, { schema: { params: paramsSchema() } }, async (request) => db.stats(params(request).storeId, await staff(request)));
   app.post(`${base}/staff/notices`, { schema: { params: paramsSchema(), body: noticeBody } }, async (request) => {
     const actor = await staff(request);
-    return db.saveNotice(params(request).storeId, request.body as { title: string; body: string }, mutation(request, actor));
+    const input = request.body as { title: string; body: string; notify?: boolean; expectedVersion?: number };
+    if (input.notify === true) {
+      if (!options.commerce?.pushEnabled || !options.commerce.db.saveNoticeAndNotify || !await options.commerce.db.noticePushSchemaReady?.()) throw new DomainError('NOTICE_PUSH_NOT_READY', 503, 'お店のお知らせ通知は準備中です。');
+      const result = await options.commerce.db.saveNoticeAndNotify(params(request).storeId, input, mutation(request, actor));
+      try { void Promise.resolve(options.commerce.onQueued?.()).catch(() => app.log.warn({ event: 'push_wakeup_failed' }, '通知は送信待ちとして保持されています。')); }
+      catch { app.log.warn({ event: 'push_wakeup_failed' }, '通知は送信待ちとして保持されています。'); }
+      return result;
+    }
+    return db.saveNotice(params(request).storeId, input, mutation(request, actor));
   });
   app.put(`${base}/staff/notices/:id`, { schema: { params: paramsSchema({ id: text(128) }), body: noticeBody } }, async (request) => {
     const actor = await staff(request);
-    return db.saveNotice(params(request).storeId, { ...request.body as { title: string; body: string }, id: params(request).id! }, mutation(request, actor));
+    const input = { ...request.body as { title: string; body: string; notify?: boolean; expectedVersion?: number }, id: params(request).id! };
+    if (input.notify === true) {
+      if (!options.commerce?.pushEnabled || !options.commerce.db.saveNoticeAndNotify || !await options.commerce.db.noticePushSchemaReady?.()) throw new DomainError('NOTICE_PUSH_NOT_READY', 503, 'お店のお知らせ通知は準備中です。');
+      const result = await options.commerce.db.saveNoticeAndNotify(params(request).storeId, input, mutation(request, actor));
+      try { void Promise.resolve(options.commerce.onQueued?.()).catch(() => app.log.warn({ event: 'push_wakeup_failed' }, '通知は送信待ちとして保持されています。')); }
+      catch { app.log.warn({ event: 'push_wakeup_failed' }, '通知は送信待ちとして保持されています。'); }
+      return result;
+    }
+    return db.saveNotice(params(request).storeId, input, mutation(request, actor));
   });
   app.delete(`${base}/staff/notices/:id`, { schema: { params: paramsSchema({ id: text(128) }) } }, async (request) => {
     const actor = await staff(request);

@@ -16,6 +16,7 @@ import { StaffManagementContents, type StaffManagementEntry } from './StaffManag
 import { usePickupDashboard } from './usePickupDashboard';
 import { BackButton } from '../components/BackButton';
 import { ScreenScrollProvider, useRestorableScrollView, useScreenBack } from './ScreenNavigation';
+import { StaffBusinessCalendar } from './StaffBusinessCalendar';
 
 interface Props {
   api: ProductionApi;
@@ -45,10 +46,10 @@ type Confirmation =
   | { kind: 'staff'; uid: string; role: StaffRole; active: boolean }
   | { kind: 'notice'; noticeId: string; title: string };
 
-type StaffWorkspace = 'contents' | 'members' | 'products' | 'requests' | 'today' | 'overdue' | 'held' | 'sale' | 'notices' | 'owner';
+type StaffWorkspace = 'contents' | 'members' | 'products' | 'requests' | 'today' | 'overdue' | 'held' | 'sale' | 'notices' | 'calendar' | 'owner';
 const workspaceTitles: Record<Exclude<StaffWorkspace, 'contents'>, string> = {
   members: '会員証・スタンプ', products: 'メニューリスト', requests: 'お客様からの取り置き依頼',
-  sale: 'タイムセール配信', notices: 'お知らせ', owner: 'スタッフ管理',
+  sale: 'タイムセール配信', notices: 'お知らせ', calendar: '営業日カレンダー', owner: 'スタッフ管理',
   today: '今日のお渡し一覧', overdue: '受取時刻を過ぎた取り置き', held: '自動キャンセル停止中の取り置き',
 };
 
@@ -77,21 +78,27 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   const [searched, setSearched] = useState(false);
   const [member, setMember] = useState<ServerMember | null>(null);
   const [notices, setNotices] = useState<ServerNotice[]>([]);
+  const removedNoticeIds = useRef(new Set<string>());
   const [accounts, setAccounts] = useState<StaffAccount[]>([]);
   const [scanner, setScanner] = useState(false);
-  const [editing, setEditing] = useState<{ id?: string; title: string; body: string } | null>(null);
+  const [editing, setEditing] = useState<{ id?: string; title: string; body: string; notify: boolean; expectedVersion?: number } | null>(null);
+  const [noticePushEnabled, setNoticePushEnabled] = useState(false);
+  const [noticeCapabilitiesChecked, setNoticeCapabilitiesChecked] = useState(!api.commerce);
+  const [noticeCapabilitiesError, setNoticeCapabilitiesError] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [birthdayPurchaseConfirmed, setBirthdayPurchaseConfirmed] = useState(false);
   const [newUid, setNewUid] = useState('');
   const [newRole, setNewRole] = useState<StaffRole>('staff');
   const [operationBusy, setBusy] = useState(false);
   const [commerceBusy, setCommerceBusy] = useState(false);
-  const busy = operationBusy || commerceBusy;
+  const [calendarBusy, setCalendarBusy] = useState(false);
+  const busy = operationBusy || commerceBusy || calendarBusy;
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [permissionLost, setPermissionLost] = useState(false);
   const lock = useRef(false);
   const commerceLock = useRef(false);
+  const calendarLock = useRef(false);
   const busyCallback = useRef(onBusyChange); busyCallback.current = onBusyChange;
   const alive = useRef(true);
   const refreshVersion = useRef(0);
@@ -111,7 +118,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
     const targetKey = requestedReservationId || requestedChatReservationId
       ? `${requestedReservationId ?? ''}:${requestedChatReservationId ?? ''}` : null;
     if (!targetKey) { handledRequestedRoute.current = null; return; }
-    if (!api.commerce || lock.current || commerceLock.current || handledRequestedRoute.current === targetKey) return;
+    if (!api.commerce || lock.current || commerceLock.current || calendarLock.current || handledRequestedRoute.current === targetKey) return;
     handledRequestedRoute.current = targetKey;
     const draft = editingRef.current;
     if (draft) noticeDrafts.current.set(draft.id ?? 'new', { updatedAt: editingBase.current, value: { ...draft } });
@@ -125,7 +132,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   useEffect(() => { setBirthdayPurchaseConfirmed(false); }, [confirmation]);
 
   useLayoutEffect(() => {
-    if (handledRootReset.current === resetToRootKey || lock.current || commerceLock.current || busy) return;
+    if (handledRootReset.current === resetToRootKey || lock.current || commerceLock.current || calendarLock.current || busy) return;
     handledRootReset.current = resetToRootKey;
     returnToContents();
   }, [resetToRootKey, busy]);
@@ -163,7 +170,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
     const isCurrent = () => alive.current && version === refreshVersion.current;
     const requests = [
       api.stats().then((value) => { if (isCurrent()) setStats(value); }),
-      api.notices().then((value) => { if (isCurrent()) setNotices(value); }),
+      api.notices().then((value) => { if (isCurrent()) setNotices(value.filter(notice => !removedNoticeIds.current.has(notice.id))); }),
     ];
     if (staff.role === 'owner') {
       requests.push(api.staffAccounts().then((value) => { if (isCurrent()) setAccounts(value); }));
@@ -184,7 +191,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   }
 
   async function run(operation: () => Promise<void>) {
-    if (lock.current || commerceLock.current || permissionLost) return;
+    if (lock.current || commerceLock.current || calendarLock.current || permissionLost) return;
     lock.current = true;
     busyCallback.current?.(true);
     setBusy(true);
@@ -196,7 +203,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
       reportError(cause);
     } finally {
       lock.current = false;
-      busyCallback.current?.(commerceLock.current);
+      busyCallback.current?.(commerceLock.current || calendarLock.current);
       if (alive.current) setBusy(false);
     }
   }
@@ -204,6 +211,26 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   useEffect(() => {
     void refresh().catch(reportError);
   }, [refresh, reportError]);
+
+  // Notice push readiness is checked only inside its own workspace. It must
+  // never delay the member QR or prevent legacy notice-only publication.
+  useEffect(() => {
+    if (workspace !== 'notices' || permissionLost) return;
+    let current = true;
+    if (!api.commerce) {
+      setNoticePushEnabled(false); setNoticeCapabilitiesChecked(true); setNoticeCapabilitiesError(false);
+      return;
+    }
+    setNoticeCapabilitiesChecked(false); setNoticeCapabilitiesError(false);
+    void api.commerce.getCapabilities().then(capabilities => {
+      if (current && alive.current) setNoticePushEnabled(capabilities.noticePushEnabled === true);
+    }).catch(cause => {
+      if (!current || !alive.current) return;
+      setNoticePushEnabled(false); setNoticeCapabilitiesError(true);
+      if (isAccessError(cause)) reportError(cause);
+    }).finally(() => { if (current && alive.current) setNoticeCapabilitiesChecked(true); });
+    return () => { current = false; };
+  }, [api.commerce, workspace, permissionLost, reportError]);
 
   async function search() {
     const value = query.trim();
@@ -273,6 +300,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
         setMessage(action.active ? 'スタッフ権限を保存しました。' : 'スタッフ権限を停止しました。');
       } else {
         await api.deleteNotice(action.noticeId);
+        removedNoticeIds.current.add(action.noticeId);
         if (!alive.current) return;
         setNotices((current) => current.filter((notice) => notice.id !== action.noticeId));
         onNoticeDeleted?.(action.noticeId);
@@ -307,10 +335,11 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
       { key: 'sale' as const, title: 'タイムセール配信', description: '希望するお客様へのお知らせ通知' },
     ] : []),
     { key: 'notices', title: 'お知らせ', description: 'アプリに掲載するお知らせの追加・編集・削除' },
+    { key: 'calendar', title: '営業日カレンダー', description: '営業日・臨時休業・日ごとの営業時間を設定' },
     ...(staff.role === 'owner' ? [{ key: 'owner' as const, title: 'スタッフ管理', description: 'スタッフ権限の追加・停止' }] : []),
   ];
   function openWorkspace(next: StaffWorkspace) {
-    if (lock.current || commerceLock.current || disabled || (next === 'owner' && staff.role !== 'owner')) return;
+    if (lock.current || commerceLock.current || calendarLock.current || disabled || (next === 'owner' && staff.role !== 'owner')) return;
     setWorkspace(next); setScanner(false); setEditing(null); setConfirmation(null);
     setError(null); setMessage(null);
     if (next !== 'members') { setMember(null); setResults([]); setSearched(false); setQuery(''); }
@@ -318,30 +347,32 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   }
 
   function closeConfirmation() {
-    if (lock.current || commerceLock.current || busy) return;
+    if (lock.current || commerceLock.current || calendarLock.current || busy) return;
     Keyboard.dismiss();
     setConfirmation(null);
   }
 
   function openNoticeEditor(notice?: ServerNotice) {
-    if (lock.current || commerceLock.current || disabled) return;
+    if (lock.current || commerceLock.current || calendarLock.current || disabled || !noticeCapabilitiesChecked) return;
     const key = notice?.id ?? 'new';
     const previous = noticeDrafts.current.get(key);
     editingBase.current = notice?.updatedAt ?? '';
     setScanner(false); setError(null);
-    setEditing(previous?.updatedAt === editingBase.current ? { ...previous.value }
-      : notice ? { id: notice.id, title: notice.title, body: notice.body } : { title: '', body: '' });
+    setEditing(previous?.updatedAt === editingBase.current && previous.value.expectedVersion === notice?.version
+      ? { ...previous.value, notify: previous.value.notify && noticePushEnabled }
+      : notice ? { id: notice.id, title: notice.title, body: notice.body, notify: false, expectedVersion: notice.version }
+        : { title: '', body: '', notify: noticePushEnabled });
   }
 
   function closeNoticeEditor() {
-    if (lock.current || commerceLock.current || busy) return;
+    if (lock.current || commerceLock.current || calendarLock.current || busy) return;
     Keyboard.dismiss();
     if (editing) noticeDrafts.current.set(editing.id ?? 'new', { updatedAt: editingBase.current, value: { ...editing } });
     setEditing(null);
   }
 
   function returnToContents() {
-    if (lock.current || commerceLock.current || busy) return;
+    if (lock.current || commerceLock.current || calendarLock.current || busy) return;
     Keyboard.dismiss();
     const draft = editingRef.current;
     if (draft) noticeDrafts.current.set(draft.id ?? 'new', { updatedAt: editingBase.current, value: { ...draft } });
@@ -359,19 +390,27 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   }
 
   function returnToCustomer() {
-    if (lock.current || commerceLock.current || busy) return;
+    if (lock.current || commerceLock.current || calendarLock.current || busy) return;
     (onBackToCustomer ?? onBack)();
   }
 
   const onCommerceBusyChange = useCallback((pending: boolean) => {
     commerceLock.current = pending;
-    busyCallback.current?.(lock.current || pending);
+    busyCallback.current?.(lock.current || calendarLock.current || pending);
     if (alive.current) setCommerceBusy(pending);
+  }, []);
+
+  const onCalendarBusyChange = useCallback((pending: boolean) => {
+    calendarLock.current = pending;
+    busyCallback.current?.(lock.current || commerceLock.current || pending);
+    if (alive.current) setCalendarBusy(pending);
   }, []);
 
   const canReturnToContents = !permissionLost && (workspace !== 'contents' || scanner || editing !== null || confirmation !== null);
   const hasNavigation = useScreenBack({ active: canReturnToContents, onBack: returnToContents, disabled: busy,
     label: '店舗管理の最初の画面に戻る', priority: confirmation !== null || editing !== null ? 100 : 10 });
+  const noticeNeedsRefresh = Boolean(editing?.id && noticePushEnabled
+    && (!Number.isSafeInteger(editing.expectedVersion) || (editing.expectedVersion ?? 0) < 1));
 
   return (
     <ScreenScrollProvider controller={staffScroll.controller}>
@@ -414,6 +453,9 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
             onBackToContents={returnToContents} refreshKey={commerceRefreshKey}
             onBusyChange={onCommerceBusyChange}
             onChanged={async () => { void pickup.refresh(); await onChanged(); }} onPermissionLost={reportError} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedChatHandled} />}
+          {workspace === 'calendar' && (api.calendar ? <StaffBusinessCalendar api={api.calendar} accountKey={staff.uid}
+            onBusyChange={onCalendarBusyChange} onPermissionLost={reportError} />
+            : <Card><Heading>営業日カレンダー</Heading><Muted>営業日カレンダーは準備中です。</Muted></Card>)}
           {(workspace === 'contents' || workspace === 'members') && <>
           <View style={s.metrics}>
             {[
@@ -531,14 +573,18 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
           </>}
           {workspace === 'notices' && <Card>
             <Heading>お知らせ</Heading>
-            <Button label="お知らせを追加" variant="secondary" disabled={disabled} onPress={() => openNoticeEditor()} />
+            <Muted>掲載したお知らせは、お客様のホームから確認できます。</Muted>
+            {!noticeCapabilitiesChecked ? <Muted>お知らせ通知の準備状況を確認しています。</Muted>
+              : !noticePushEnabled && <Muted>{noticeCapabilitiesError ? '通知の設定を確認できませんでした。通知なしで掲載できます。' : 'お知らせのプッシュ通知は準備中です。通知なしで掲載できます。'}</Muted>}
+            <Button label="お知らせを追加" variant="secondary" disabled={disabled || !noticeCapabilitiesChecked} onPress={() => openNoticeEditor()} />
+            <Button label="お知らせ一覧を更新" variant="ghost" disabled={disabled} onPress={() => { void run(refresh); }} />
             {notices.length === 0 && <Muted>公開中のお知らせはありません。</Muted>}
             {notices.map((notice) => (
               <View key={notice.id} style={s.section}>
                 <Text style={s.subheading}>{notice.title}</Text>
                 <Text style={styles.body}>{notice.body}</Text>
                 <Muted>更新 {dateTime(notice.updatedAt)}</Muted>
-                <Button label={`「${notice.title}」を編集`} variant="ghost" disabled={disabled} onPress={() => openNoticeEditor(notice)} />
+                <Button label={`「${notice.title}」を編集`} variant="ghost" disabled={disabled || !noticeCapabilitiesChecked} onPress={() => openNoticeEditor(notice)} />
                 <Button label={`「${notice.title}」を削除`} variant="ghost" disabled={disabled} onPress={() => { setScanner(false); setConfirmation({ kind: 'notice', noticeId: notice.id, title: notice.title }); }} />
               </View>
             ))}
@@ -661,16 +707,37 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
                 maxLength={1000}
                 style={[styles.input, { minHeight: 150, textAlignVertical: 'top' }]}
               />
-              <Button label="お知らせを保存" loading={busy} disabled={disabled || !editing?.title.trim() || !editing?.body.trim()} onPress={() => {
+              {noticePushEnabled && <>
+                <Pressable accessibilityRole="checkbox" accessibilityLabel="お知らせを通知する"
+                  accessibilityState={{ checked: editing?.notify === true, disabled: disabled || noticeNeedsRefresh }}
+                  aria-checked={editing?.notify === true} disabled={disabled || noticeNeedsRefresh}
+                  style={s.purchaseConfirmation} onPress={() => {
+                    if (lock.current || commerceLock.current || calendarLock.current) return;
+                    setEditing(current => current ? { ...current, notify: !current.notify } : current);
+                  }}>
+                  <View style={[s.checkBox, editing?.notify && s.checkedBox]}><Text style={s.checkMark}>{editing?.notify ? '✓' : ''}</Text></View>
+                  <Text style={s.purchaseConfirmationText}>お知らせを通知する</Text>
+                </Pressable>
+                <Muted>「お店のお知らせ」を受け取る設定のお客様へ、プッシュ通知を予約します。端末の設定などにより、通知が表示されない場合があります。</Muted>
+                <Muted>通知をオフにして保存すると、アプリ内のお知らせ掲載だけを更新します。</Muted>
+                {noticeNeedsRefresh && <Muted>掲載するには、お知らせ一覧を更新してから、もう一度編集を開いてください。</Muted>}
+              </>}
+              <Button label={editing?.notify && noticePushEnabled ? '掲載して通知する' : 'お知らせを保存'} loading={busy} disabled={disabled || noticeNeedsRefresh || !editing?.title.trim() || !editing?.body.trim()} onPress={() => {
                 const input = editing;
-                if (!input) return;
+                if (!input || noticeNeedsRefresh) return;
                 void run(async () => {
-                  const saved = await api.saveNotice(input);
+                  const saved = await api.saveNotice({ ...(input.id ? { id: input.id } : {}), title: input.title, body: input.body,
+                    ...(noticePushEnabled ? { notify: input.notify, ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}) } : {}) });
                   if (!alive.current) return;
                   setNotices((current) => [saved, ...current.filter((notice) => notice.id !== saved.id)]);
                   noticeDrafts.current.delete(input.id ?? 'new');
                   setEditing(null);
-                  setMessage('お知らせを公開しました。');
+                  setMessage(saved.push?.alreadyNotified ? 'お知らせを公開しました。同じ内容の通知はすでに予約済みです。'
+                    : saved.push?.queued ? `お知らせを公開し、${saved.push.recipients}人への通知を予約しました。`
+                      : input.notify && noticePushEnabled ? saved.push?.recipients === 0
+                        ? 'お知らせを公開しました。通知を受け取る対象のお客様はいませんでした。'
+                        : 'お知らせを公開しました。通知の予約状況を確認できませんでした。'
+                      : 'お知らせを公開しました。');
                   refreshAfterChange();
                 });
               }} />

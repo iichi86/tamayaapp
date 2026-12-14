@@ -12,7 +12,7 @@ type Repository = Pick<PostgresCommerceDatabase,
   'schemaReady' | 'listOffers' | 'saveOffer' | 'requestReservation' | 'listReservations'
   | 'decideReservation' | 'collectReservation' | 'registerPushDevice' | 'unregisterPushDevice' | 'announceTimeSale'
   | 'chatSchemaReady' | 'listReservationMessages' | 'sendReservationMessage' | 'queuePushTest' | 'getPushTest'>
-  & Partial<Pick<PostgresCommerceDatabase, 'lifecycleSchemaReady' | 'getStaffDashboard' | 'listStaffReservationsPage' | 'getStaffReservation' | 'setReservationAutoCancelPaused'>>;
+  & Partial<Pick<PostgresCommerceDatabase, 'lifecycleSchemaReady' | 'getStaffDashboard' | 'listStaffReservationsPage' | 'getStaffReservation' | 'setReservationAutoCancelPaused' | 'noticePushSchemaReady' | 'saveNoticeAndNotify'>>;
 export interface CommerceRuntimeOptions {
   db: Repository;
   reservationsEnabled?: boolean;
@@ -48,6 +48,7 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
       schemaReady, reservationsEnabled, paymentMode: 'in_store',
       pushEnabled: schemaReady && runtime?.pushEnabled === true,
       pushTestEnabled: schemaReady && runtime?.pushEnabled === true,
+      noticePushEnabled: schemaReady && runtime?.pushEnabled === true && Boolean(await runtime.db.noticePushSchemaReady?.()),
       chatEnabled: schemaReady && Boolean(await runtime?.db.chatSchemaReady()),
       pickupLifecycleReady: schemaReady && Boolean(await runtime?.db.lifecycleSchemaReady?.()),
       pickupLifecycleVersion: PICKUP_LIFECYCLE_VERSION, pickupPolicyVersion: PICKUP_POLICY_VERSION,
@@ -180,7 +181,8 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
     schema: { params: params(), body: object({
       installationId: identifier, token: str(300, 8), platform: { type: 'string', enum: ['ios', 'android'] },
       bookingUpdates: { type: 'boolean' }, marketing: { type: 'boolean' },
-    }) },
+      notices: { type: 'boolean' },
+    }, ['installationId','token','platform','bookingUpdates','marketing']) },
   }, async request => {
     const db = await database(request), actor = await options.identity(request);
     return db.registerPushDevice(options.storeId, request.body as RegisterPushDevice, options.mutation(request, actor));
@@ -199,7 +201,7 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
     wakePush(); return result;
   });
   app.post(base + commerceRoutes.pushTests, {
-    schema: { params: params(), body: object({ installationId: identifier, category: { type: 'string', enum: ['booking', 'marketing'] } }) },
+    schema: { params: params(), body: object({ installationId: identifier, category: { type: 'string', enum: ['booking', 'marketing', 'notices'] } }) },
   }, async request => {
     if (!(await capabilities(request)).pushTestEnabled) throw new DomainError('PUSH_NOT_CONFIGURED', 503, '通知配信は現在準備中です。');
     const actor = await options.identity(request);

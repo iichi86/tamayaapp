@@ -2,8 +2,11 @@ import type { CommerceApi, PushTestCategory, PushTestStatus } from '../../shared
 import type { AuthPort } from './ports';
 
 export type NotificationPermission = 'unsupported' | 'undetermined' | 'denied' | 'granted';
-export interface PushPreferences { bookingUpdates: boolean; marketing: boolean }
-export interface NotificationTarget { type: 'reservation' | 'time_sale' | 'test'; eventId: string; reservationId?: string; category?: PushTestCategory }
+export interface PushPreferences { bookingUpdates: boolean; marketing: boolean; notices?: boolean }
+export interface NotificationTarget {
+  type: 'reservation' | 'time_sale' | 'notice' | 'test'; eventId: string; reservationId?: string;
+  noticeId?: string; noticeVersion?: number; category?: PushTestCategory;
+}
 export interface PushNotificationPort {
   readonly supported: boolean;
   getPermission(): Promise<NotificationPermission>;
@@ -21,22 +24,32 @@ export interface PushNotificationSnapshot {
   supported: boolean; loading: boolean; busy: boolean; permission: NotificationPermission;
   preferences: PushPreferences; registered: boolean; error: string | null;
   testEnabled: boolean; testBusy: boolean; testChecking: boolean; testError: string | null;
+  /** Undefined until a consented registration checks the server capability. */
+  noticePushEnabled?: boolean;
   test: (PushTestStatus & { deviceReceipt: 'received' | 'response' | null }) | null;
 }
-const NONE: PushPreferences = { bookingUpdates: false, marketing: false };
+const NONE: PushPreferences = { bookingUpdates: false, marketing: false, notices: false };
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 // The server uses e.g. message:<uuid> and reservation:<uuid>:approved:2.
 const EVENT_ID = /^[A-Za-z0-9_:-]{1,128}$/;
 export function notificationTarget(raw: unknown, storeId: string): NotificationTarget | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const data = raw as Record<string, unknown>;
-  if (data.storeId !== storeId || !['reservation', 'time_sale', 'test'].includes(String(data.type))
+  if (data.storeId !== storeId || !['reservation', 'time_sale', 'notice', 'test'].includes(String(data.type))
     || typeof data.eventId !== 'string' || !EVENT_ID.test(data.eventId)) return null;
   if (data.type === 'reservation' && (typeof data.reservationId !== 'string' || !ID.test(data.reservationId))) return null;
-  if (data.type === 'test' && (!['booking', 'marketing'].includes(String(data.category))
+  if (data.type === 'notice' && (typeof data.noticeId !== 'string' || !ID.test(data.noticeId))) return null;
+  let noticeVersion: number | undefined;
+  if (data.type === 'notice' && data.noticeVersion !== undefined) {
+    if (typeof data.noticeVersion !== 'number' && (typeof data.noticeVersion !== 'string' || !/^[1-9]\d{0,9}$/.test(data.noticeVersion))) return null;
+    noticeVersion = Number(data.noticeVersion);
+    if (!Number.isSafeInteger(noticeVersion) || noticeVersion < 1 || noticeVersion > 2_147_483_647) return null;
+  }
+  if (data.type === 'test' && (!['booking', 'marketing', 'notices'].includes(String(data.category))
     || !/^push-test:[A-Za-z0-9_-]{1,100}$/.test(data.eventId))) return null;
   return { type: data.type as NotificationTarget['type'], eventId: data.eventId,
     ...(data.type === 'reservation' ? { reservationId: data.reservationId as string } : {}),
+    ...(data.type === 'notice' ? { noticeId: data.noticeId as string, ...(noticeVersion !== undefined ? { noticeVersion } : {}) } : {}),
     ...(data.type === 'test' ? { category: data.category as PushTestCategory } : {}) };
 }
 /** Status notices open the reservation, while only message notices open its chat. */
@@ -49,14 +62,18 @@ export function readPushPreferences(text: string | null): PushPreferences {
   try {
     const p = JSON.parse(text);
     if (p && typeof p === 'object' && typeof p.bookingUpdates === 'boolean' && typeof p.marketing === 'boolean') {
-      return { bookingUpdates: p.bookingUpdates, marketing: p.marketing };
+      return { bookingUpdates: p.bookingUpdates, marketing: p.marketing, notices: p.notices === true };
     }
   } catch { /* Invalid local preferences do not grant consent. */ }
   return { ...NONE };
 }
-function hasConsent(p: PushPreferences) { return p.bookingUpdates || p.marketing; }
+function hasConsent(p: PushPreferences) { return p.bookingUpdates || p.marketing || p.notices === true; }
+function categoryConsent(category: PushTestCategory | undefined, p: PushPreferences): boolean {
+  return category === 'booking' ? p.bookingUpdates : category === 'marketing' ? p.marketing : category === 'notices' && p.notices === true;
+}
 export function allowsNotification(target: NotificationTarget, p: PushPreferences) {
-  if (target.type === 'test') return target.category === 'booking' ? p.bookingUpdates : target.category === 'marketing' && p.marketing;
+  if (target.type === 'test') return categoryConsent(target.category, p);
+  if (target.type === 'notice') return p.notices === true;
   return target.type === 'reservation' ? p.bookingUpdates : p.marketing;
 }
 export function pushTestFailureMessage(code: string | null) {
@@ -165,7 +182,7 @@ export class PushNotificationController {
     if (previousUser !== uid) this.resetTest();
     this.sessionKey = nextKey; this.user = uid; const epoch = ++this.epoch;
     this.unsubscribeEvents?.(); this.unsubscribeEvents = undefined; this.seenEvents.clear();
-    this.publish({ loading: true, busy: false, registered: false, preferences: { ...NONE }, error: null, testEnabled: false });
+    this.publish({ loading: true, busy: false, registered: false, preferences: { ...NONE }, error: null, testEnabled: false, noticePushEnabled: undefined });
     const nativeCleanup = previousUser && previousUser !== uid
       ? this.options.port.unregister().catch(() => undefined) : Promise.resolve();
     if (!uid || !this.options.scope || !this.options.commerce || !this.options.port.supported) {
@@ -180,27 +197,40 @@ export class PushNotificationController {
       this.listen(uid, epoch, preferences);
       await this.syncRegistration(preferences, uid, epoch, false);
     } catch (error) {
-      if (!(error instanceof SessionChanged)) this.publish({ loading: false, registered: false, error: '通知設定を確認できませんでした。通信が戻ってから再試行してください。' });
+      if (!(error instanceof SessionChanged)) this.publish({ loading: false, registered: false,
+        error: error instanceof Error && error.message === 'NOTICE_PUSH_NOT_READY'
+          ? 'お店のお知らせ通知は配信準備中です。準備が整ってから再試行してください。'
+          : '通知設定を確認できませんでした。通信が戻ってから再試行してください。' });
     }
+  }
+  private async unregisterCurrent(uid: string, epoch: number) {
+    const existing = this.installation ?? await this.options.storage.get(this.key('installation'));
+    this.assert(epoch, uid);
+    if (existing && /^[0-9a-f-]{36}$/i.test(existing)) {
+      await this.options.port.unregister();
+      this.assert(epoch, uid);
+      await this.options.commerce!.unregisterPushDevice(existing);
+    }
+    this.assert(epoch, uid);
   }
   private async syncRegistration(preferences: PushPreferences, uid: string, epoch: number, ask: boolean) {
     this.assert(epoch, uid);
     const commerce = this.options.commerce!;
     if (!hasConsent(preferences)) {
-      const existing = this.installation ?? await this.options.storage.get(this.key('installation'));
-      this.assert(epoch, uid);
-      if (existing && /^[0-9a-f-]{36}$/i.test(existing)) {
-        await this.options.port.unregister();
-        this.assert(epoch, uid);
-        await commerce.unregisterPushDevice(existing);
-      }
-      this.assert(epoch, uid);
+      await this.unregisterCurrent(uid, epoch);
       this.publish({ registered: false }); return;
     }
     const capabilities = await commerce.getCapabilities();
     this.assert(epoch, uid);
-    this.publish({ testEnabled: capabilities.pushEnabled && capabilities.pushTestEnabled === true });
+    const noticePushEnabled = capabilities.noticePushEnabled === true;
+    this.publish({ testEnabled: capabilities.pushEnabled && capabilities.pushTestEnabled === true, noticePushEnabled });
     if (!capabilities.pushEnabled) throw new Error('PUSH_NOT_READY');
+    if (preferences.notices && !noticePushEnabled && !preferences.bookingUpdates && !preferences.marketing) {
+      // All currently supported categories were withdrawn. Preserve the future
+      // notice opt-in locally, but do not leave old booking/sale consent active.
+      await this.unregisterCurrent(uid, epoch);
+      throw new Error('NOTICE_PUSH_NOT_READY');
+    }
     let permission = await this.options.port.getPermission();
     this.assert(epoch, uid);
     if (ask && permission !== 'granted') permission = await this.options.port.requestPermission();
@@ -212,7 +242,11 @@ export class PushNotificationController {
     this.assert(epoch, uid);
     const device = await this.options.port.getToken();
     this.assert(epoch, uid);
-    const pending = commerce.registerPushDevice({ ...device, installationId, ...preferences }).then(() => undefined);
+    // Older APIs reject additional properties. Never break reservation or sale
+    // registration while the new announcement capability is not deployed yet.
+    const pending = commerce.registerPushDevice({ ...device, installationId,
+      bookingUpdates: preferences.bookingUpdates, marketing: preferences.marketing,
+      ...(noticePushEnabled ? { notices: preferences.notices === true } : {}) }).then(() => undefined);
     this.registration = pending;
     try { await pending; } finally { if (this.registration === pending) this.registration = null; }
     this.assert(epoch, uid); this.publish({ registered: true, error: null });
@@ -223,9 +257,9 @@ export class PushNotificationController {
     if (!uid || current.loading || this.snapshot.busy || !this.options.port.supported || !this.options.commerce || !this.options.scope) return;
     this.signingOutUid = null;
     const epoch = ++this.epoch;
-    const preferences = { bookingUpdates: input.bookingUpdates === true, marketing: input.marketing === true };
+    const preferences = { bookingUpdates: input.bookingUpdates === true, marketing: input.marketing === true, notices: input.notices === true };
     const testCategory = this.snapshot.test?.category ?? this.pendingTestCategory;
-    if (testCategory && !(testCategory === 'booking' ? preferences.bookingUpdates : preferences.marketing)) this.resetTest();
+    if (testCategory && !categoryConsent(testCategory, preferences)) this.resetTest();
     this.publish({ preferences, busy: true, registered: false, error: null });
     this.listen(uid, epoch, preferences);
     try {
@@ -235,6 +269,7 @@ export class PushNotificationController {
     } catch (error) {
       if (!(error instanceof SessionChanged)) this.publish({ registered: false, error: error instanceof Error && error.message === 'PUSH_NOT_READY'
         ? '通知の配信準備中です。設定が完了すると利用できます。'
+        : error instanceof Error && error.message === 'NOTICE_PUSH_NOT_READY' ? 'お店のお知らせ通知は配信準備中です。準備が整ってから再試行してください。'
         : '通知を設定できませんでした。通信と端末の設定を確認し、再試行してください。' });
     } finally { if (epoch === this.epoch) this.publish({ busy: false }); }
   }
@@ -299,9 +334,9 @@ export class PushNotificationController {
   /** Sends only to this authenticated account's current installation, never a customer audience. */
   async testNotification(category: PushTestCategory): Promise<void> {
     const current = this.options.auth.getSnapshot(); const uid = current.user?.uid;
-    const consent = category === 'booking' ? this.snapshot.preferences.bookingUpdates : category === 'marketing' && this.snapshot.preferences.marketing;
+    const consent = categoryConsent(category, this.snapshot.preferences);
     if (!uid || current.loading || !current.user?.emailVerified || !consent || !this.snapshot.registered
-      || !this.snapshot.testEnabled || this.snapshot.testBusy || !this.options.commerce) return;
+      || !this.snapshot.testEnabled || (category === 'notices' && this.snapshot.noticePushEnabled !== true) || this.snapshot.testBusy || !this.options.commerce) return;
     const generation = ++this.testGeneration;
     this.clearTestTimer(); this.testPollCount = 0; this.pendingTestCategory = category;
     this.publish({ test: null, testBusy: true, testChecking: false, testError: null });

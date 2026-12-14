@@ -4,6 +4,7 @@ import type {
   StoreInfo, StoreStats,
 } from '../../shared/contracts';
 import type { CommerceApi } from '../../shared/commerce';
+import type { StoreCalendarApi } from '../../shared/storeCalendar';
 
 export interface AuthUser { uid: string; email: string | null; emailVerified: boolean }
 export interface AuthSnapshot { loading: boolean; user: AuthUser | null }
@@ -22,6 +23,7 @@ export interface AuthPort {
 export interface ProductionApi {
   /** Absent on legacy/local adapters; the production HTTP client supplies it. */
   commerce?: CommerceApi;
+  calendar?: StoreCalendarApi;
   birthday?: {
     register(input: BirthdayMonthInput): Promise<AccountSnapshot>;
     redeem(couponId: string, eligiblePurchaseConfirmed: boolean): Promise<CouponResult>;
@@ -40,7 +42,7 @@ export interface ProductionApi {
   scanAndGrantStamp(qr: string): Promise<StampResult>;
   grantVisitStamp(id: string): Promise<StampResult>;
   redeemCoupon(id: string, purchaseAmountYen?: number): Promise<CouponResult>;
-  saveNotice(input: { id?: string; title: string; body: string }): Promise<ServerNotice>;
+  saveNotice(input: { id?: string; title: string; body: string; notify?: boolean; expectedVersion?: number }): Promise<ServerNotice>;
   deleteNotice(id: string): Promise<{ deleted: true }>;
   stats(): Promise<StoreStats>;
   staffAccounts(): Promise<StaffAccount[]>;

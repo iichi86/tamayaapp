@@ -11,28 +11,29 @@ const project = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
 const bundle = 'jp.oneeight.tamaya.members';
 const buildId = '11111111-2222-4333-8444-555555555555';
 const api = 'https://tamayaapp.onrender.com';
-const app = { expo: { owner: 'oneight', slug: 'tamaya-members-demo', extra: { eas: { projectId: project } }, ios: { bundleIdentifier: bundle }, version: '1.5.1' } };
+const app = { expo: { owner: 'oneight', slug: 'tamaya-members-demo', extra: { eas: { projectId: project } }, ios: { bundleIdentifier: bundle }, version: '1.6.0' } };
 const legal = { termsVersion: '2026-12-10-2', privacyVersion: '2026-12-10-2', termsText: '正式な会員規約', privacyText: '正式な方針', supportText: '店舗へ連絡' };
 const store = { id: 'tamaya', legal };
 const envFile = `# Keep the complete original text.\r\nEXPO_PUBLIC_API_URL=${api}\r\nEXPO_PUBLIC_APP_MODE=production\r\nEXPO_PUBLIC_FIREBASE_PROJECT_ID=tamayaapp\r\nEXPO_PUBLIC_FIREBASE_API_KEY=public-firebase-key\r\nEXPO_PUBLIC_FIREBASE_AUTH_DOMAIN=tamayaapp.firebaseapp.com\r\nEXPO_PUBLIC_FIREBASE_APP_ID=fixture-app\r\nEXPO_IOS_BUNDLE_IDENTIFIER=${bundle}\r\nRELEASE_BUSINESS_APPROVED=1\r\nPRIVATE_DB_PASSWORD="must-never-be-copied-or-logged"\r\n`;
-const journalName = '.env.tamaya-update-1.5.1.json';
-const metadataPath = 'deployment/store.update-1.5.1.json';
+const journalName = '.env.tamaya-update-1.6.0.json';
+const metadataPath = 'deployment/store.update-1.6.0.json';
 const healthFeatures = { amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true,
   operationalAudit: false, commerceApiVersion: 3, commerceSchemaReady: true, commerceChatReady: true,
   distinctReservationNotifications: true, birthdayRewardsVersion: 1, birthdayRewardsReady: true,
-  pickupLifecycleVersion: 1, pickupLifecycleReady: true };
+  pickupLifecycleVersion: 1, pickupLifecycleReady: true, noticePushVersion: 1, noticePushReady: true,
+  calendarVersion: 1, calendarReady: true };
 const capabilities = { schemaReady: true, reservationsEnabled: false, paymentMode: 'in_store',
-  pushEnabled: false, chatEnabled: true, pickupLifecycleVersion: 1, pickupLifecycleReady: true,
+  pushEnabled: true, noticePushEnabled: true, chatEnabled: true, pickupLifecycleVersion: 1, pickupLifecycleReady: true,
   pickupPolicyVersion: '2026-12-10-1', unavailableReason: 'お取り置きは現在準備中です。' };
 const readyNotificationCapabilities = { ...capabilities, reservationsEnabled: true, pushEnabled: true,
   pushTestEnabled: true, unavailableReason: null };
-const buildRecord = { id: buildId, app: { id: project }, platform: 'IOS', appIdentifier: bundle, appVersion: '1.5.1' };
+const buildRecord = { id: buildId, app: { id: project }, platform: 'IOS', appIdentifier: bundle, appVersion: '1.6.0' };
 const eas = {
   build: { production: { distribution: 'store' } },
   submit: { production: { ios: { ascAppId: '6830628549', bundleIdentifier: bundle } },
     update: { extends: 'production', ios: { metadataPath } } },
 };
-const metadata = { configVersion: 0, apple: { version: '1.5.1', info: { ja: {
+const metadata = { configVersion: 0, apple: { version: '1.6.0', info: { ja: {
   title: 'むさしの玉屋', releaseNotes: 'スタンプ表示を見やすくしました。' } } } };
 
 async function fixture(t) {
@@ -44,7 +45,7 @@ async function fixture(t) {
   await writeFile(join(root, '.env'), envFile);
   await writeFile(join(root, 'app.json'), JSON.stringify({ ...app, expo: { ...app.expo, version: '1.0.0' } }));
   await writeFile(join(stage, 'app.json'), JSON.stringify(app));
-  await writeFile(join(stage, 'package.json'), JSON.stringify({ name: 'tamaya-members-demo', version: '1.5.1' }));
+  await writeFile(join(stage, 'package.json'), JSON.stringify({ name: 'tamaya-members-demo', version: '1.6.0' }));
   await writeFile(join(stage, 'server/config/tamaya.json'), JSON.stringify(store));
   await writeFile(join(stage, 'eas.json'), JSON.stringify(eas));
   await writeFile(join(stage, metadataPath), JSON.stringify(metadata));
@@ -157,7 +158,7 @@ test('a staged project or version mismatch cannot run commands', async t => {
 });
 
 test('already published or unavailable App Store state cannot create a build', async t => {
-  for (const version of ['1.5.1', '1.6.0', null]) {
+  for (const version of ['1.6.0', '1.6.1', '2.0.0', null]) {
     const f = await fixture(t);
     f.args.ports.request = async url => url.startsWith('https://itunes.apple.com/')
       ? { status: 200, data: version ? { resultCount: 1, results: [{ trackId: 6830628549, bundleId: bundle, version }] } : { resultCount: 0, results: [] } }
@@ -167,10 +168,10 @@ test('already published or unavailable App Store state cannot create a build', a
   }
 });
 
-test('the 1.5.1 binary can be prepared while the public app is 1.2.0, 1.3.0, 1.4.0, 1.4.1 or 1.5.0', async t => {
+test('the 1.6.0 binary can be prepared while the public app is 1.2.0, 1.3.0, 1.4.0, 1.4.1, 1.5.0 or 1.5.1', async t => {
   // A pending 1.3.0 App Review does not prevent a newer TestFlight upload.
   // This helper reads the public lookup only; it does not cancel an Apple review.
-  for (const version of ['1.2.0', '1.3.0', '1.4.0', '1.4.1', '1.5.0']) {
+  for (const version of ['1.2.0', '1.3.0', '1.4.0', '1.4.1', '1.5.0', '1.5.1']) {
     const f = await fixture(t);
     f.args.ports.request = async url => url.startsWith('https://itunes.apple.com/')
       ? { status: 200, data: { resultCount: 1, results: [{ trackId: 6830628549, bundleId: bundle, version }] } }
@@ -237,7 +238,7 @@ test('the App Store lookup must match the exact app id and bundle', async t => {
   assert.equal(await verifyPublishedVersion(f.request), '1.2.0');
 });
 
-test('the actual 1.5.1 app, package, submit target and metadata agree', async () => {
+test('the actual 1.6.0 app, package, submit target and metadata agree', async () => {
   await verifyStagedRelease(fileURLToPath(new URL('..', import.meta.url)));
 });
 
@@ -258,7 +259,7 @@ test('missing commerce protocol or migration stops before installation and build
 
 test('commerce capabilities must match contact-enabled pickup, reservation chat and in-store payment', async t => {
   for (const changed of [
-    { schemaReady: false }, { pushEnabled: undefined }, { reservationsEnabled: undefined },
+    { schemaReady: false }, { reservationsEnabled: undefined },
     { chatEnabled: false }, { chatEnabled: undefined }, { chatEnabled: 'true' },
     { paymentMode: undefined }, { paymentMode: 'online' }, { paymentMode: 'card' },
     { paymentsReady: true }, { paymentsReady: false }, { paymentMethods: ['card'] }, { paymentMethods: [] },
@@ -343,21 +344,52 @@ test('pickup lifecycle capabilities require the exact acknowledged policy before
   }
 });
 
-test('a compatible backend can keep pickup and push disabled without requiring online payment settings', async t => {
+test('store updates require the exact announcement and calendar readiness before dependencies or a build', async t => {
+  for (const changed of [
+    { noticePushVersion: undefined }, { noticePushVersion: 0 }, { noticePushVersion: 2 }, { noticePushVersion: '1' },
+    { noticePushReady: undefined }, { noticePushReady: false }, { noticePushReady: 'true' },
+    { calendarVersion: undefined }, { calendarVersion: 0 }, { calendarVersion: 2 }, { calendarVersion: '1' },
+    { calendarReady: undefined }, { calendarReady: false }, { calendarReady: 'true' },
+  ]) {
+    const f = await fixture(t);
+    f.args.ports.request = async url => url === `${api}/health`
+      ? { status: 200, data: { status: 'ok', authMode: 'firebase', features: { ...healthFeatures, ...changed } } }
+      : f.request(url);
+    await assert.rejects(publishUpdate(f.args), /1\.6\.0.*お知らせ通知.*009_store_updates\.sql/);
+    assert.deepEqual(f.commands, []);
+    await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+  }
+});
+
+test('store announcement delivery configuration must be enabled before dependencies or build reservation', async t => {
+  for (const changed of [
+    { pushEnabled: undefined }, { pushEnabled: false }, { pushEnabled: 'true' },
+    { noticePushEnabled: undefined }, { noticePushEnabled: false }, { noticePushEnabled: 'true' },
+  ]) {
+    const f = await fixture(t);
+    f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
+      ? { status: 200, data: { ...capabilities, ...changed } } : f.request(url);
+    await assert.rejects(publishUpdate(f.args), /お知らせプッシュ通知.*更新9/);
+    assert.deepEqual(f.commands, []);
+    await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
+  }
+});
+
+test('a compatible backend can keep pickup disabled while store-announcement push is ready', async t => {
   const f = await fixture(t);
   await publishUpdate(f.args);
-  assert.match(f.logs.join('\n'), /取り置き受付：準備中、お支払い：商品受取時に店頭、プッシュ通知：無効/);
+  assert.match(f.logs.join('\n'), /取り置き受付：準備中、お支払い：商品受取時に店頭、プッシュ通知：接続設定あり/);
   assert.match(f.logs.join('\n'), /通知到達の確認結果ではありません/);
   assert.match(f.logs.join('\n'), /予約チャット：対応API・DBあり/);
   assert.equal(f.commands.filter(command => command.action === 'build').length, 1);
 });
 
-test('pickup can be enabled independently of online payments and push delivery', async t => {
+test('pickup can be enabled without requiring online payments', async t => {
   const f = await fixture(t);
   f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
     ? { status: 200, data: { ...capabilities, reservationsEnabled: true, unavailableReason: null } } : f.request(url);
   await publishUpdate(f.args);
-  assert.match(f.logs.join('\n'), /取り置き受付：受付設定あり、お支払い：商品受取時に店頭、プッシュ通知：無効/);
+  assert.match(f.logs.join('\n'), /取り置き受付：受付設定あり、お支払い：商品受取時に店頭、プッシュ通知：接続設定あり/);
   assert.equal(f.commands.filter(command => command.action === 'build').length, 1);
 });
 
@@ -371,7 +403,7 @@ test('configured push is reported as configuration rather than successful live d
   assert.match(f.logs.join('\n'), /通知到達の確認結果ではありません/);
 });
 
-test('a stale package, metadata version or submit profile cannot queue the 1.5.1 update', async t => {
+test('a stale package, metadata version or submit profile cannot queue the 1.6.0 update', async t => {
   const mutations = [
     ['package.json', { name: 'tamaya-members-demo', version: '1.0.2' }],
     [metadataPath, { ...metadata, apple: { ...metadata.apple, version: '1.0.2' } }],
@@ -383,22 +415,22 @@ test('a stale package, metadata version or submit profile cannot queue the 1.5.1
   for (const [path, contents] of mutations) {
     const f = await fixture(t);
     await writeFile(join(f.stage, path), JSON.stringify(contents));
-    await assert.rejects(publishUpdate(f.args), /1\.5\.1/);
+    await assert.rejects(publishUpdate(f.args), /1\.6\.0/);
     assert.deepEqual(f.commands, []);
     await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
   }
 });
 
-test('old 1.0.2, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.4.1 and 1.5.0 journals are preserved and do not replace the new update journal', async t => {
+test('old 1.0.2, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.4.1, 1.5.0 and 1.5.1 journals are preserved and do not replace the new update journal', async t => {
   const f = await fixture(t);
-  const oldJournals = ['1.0.2', '1.1.0', '1.2.0', '1.3.0', '1.4.0', '1.4.1', '1.5.0'].map(version => ({
+  const oldJournals = ['1.0.2', '1.1.0', '1.2.0', '1.3.0', '1.4.0', '1.4.1', '1.5.0', '1.5.1'].map(version => ({
     file: `.env.tamaya-update-${version}.json`,
     contents: JSON.stringify({ state: 'queued', ref: 'b'.repeat(40), version, buildId }),
   }));
   for (const previous of oldJournals) await writeFile(join(f.root, previous.file), previous.contents);
   await publishUpdate(f.args);
   for (const previous of oldJournals) assert.equal(await readFile(join(f.root, previous.file), 'utf8'), previous.contents);
-  assert.equal(JSON.parse(await readFile(join(f.root, journalName), 'utf8')).version, '1.5.1');
+  assert.equal(JSON.parse(await readFile(join(f.root, journalName), 'utf8')).version, '1.6.0');
 });
 
 test('a mismatched journal version or different pinned source cannot be silently reused', async t => {
@@ -443,7 +475,7 @@ test('notification-test requires actual enabled capabilities before npm or inter
     f.args.notificationTest = true;
     f.args.ports.request = async url => url.endsWith('/commerce/capabilities')
       ? { status: 200, data: { ...readyNotificationCapabilities, ...changed } } : f.request(url);
-    await assert.rejects(publishUpdate(f.args), /実機通知テストには/);
+    await assert.rejects(publishUpdate(f.args), Object.hasOwn(changed, 'pushEnabled') ? /お知らせプッシュ通知/ : /実機通知テストには/);
     assert.deepEqual(f.commands, []);
     await assert.rejects(readFile(join(f.root, journalName)), { code: 'ENOENT' });
   }

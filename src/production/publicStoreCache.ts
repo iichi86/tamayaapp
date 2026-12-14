@@ -1,4 +1,5 @@
 import type { StoreInfo } from '../../shared/contracts';
+import { isStoreCalendarRegular } from '../../shared/storeCalendar';
 
 export interface PublicStoreCache {
   read(): Promise<StoreInfo | null>;
@@ -37,7 +38,8 @@ export function publicStoreSnapshot(value: unknown, expectedStoreId: string): St
     || !nullableText(value.informationSource) || !Array.isArray(value.products) || value.products.length > 200
     || !value.products.every(product => isObject(product) && text(product.id, 128) && text(product.name, 200))
     || !isObject(value.operator) || !text(value.operator.name, 200) || !text(value.operator.phone, 80) || !nullableText(value.operator.email, 254)
-    || !isObject(value.reward) || !isObject(value.legal)) return null;
+    || !isObject(value.reward) || !isObject(value.legal)
+    || (value.businessHours !== undefined && !isStoreCalendarRegular(value.businessHours))) return null;
   const reward = value.reward, legal = value.legal;
   if (!text(reward.version, 128) || !integer(reward.stampsRequired, 1, 10_000) || !integer(reward.validityDays, 1, 3650)
     || reward.dailyLimit !== 1 || reward.timeZone !== 'Asia/Tokyo' || !integer(reward.minimumPurchaseYen)
@@ -58,6 +60,8 @@ export function publicStoreSnapshot(value: unknown, expectedStoreId: string): St
   return {
     id: value.id, name: value.name, area: value.area, address: value.address, phone: value.phone,
     hours: value.hours, informationSource: value.informationSource,
+    ...(isStoreCalendarRegular(value.businessHours) ? { businessHours: { opensAt: value.businessHours.opensAt,
+      closesAt: value.businessHours.closesAt, closedWeekdays: [...value.businessHours.closedWeekdays] } } : {}),
     products: value.products.map(product => ({ id: (product as { id: string }).id, name: (product as { name: string }).name })),
     operator: { name: value.operator.name, phone: value.operator.phone, email: value.operator.email },
     reward: {

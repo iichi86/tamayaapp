@@ -63,7 +63,7 @@ describe('Expo push dispatch', () => {
     expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toEqual({ ids: ['receipt-a'] });
     expect(db.completePushJob).toHaveBeenCalledExactlyOnceWith(job().id, 'lease-a');
   });
-  it.each([['booking', 'reservations'], ['marketing', 'time-sales']])('sends a private %s test through the correct channel without a business target', async (category, channelId) => {
+  it.each([['booking', 'reservations'], ['marketing', 'time-sales'], ['notices', 'store-notices']])('sends a private %s test through the correct channel without a business target', async (category, channelId) => {
     const testJob = job({ data: { type: 'test', storeId: 'tamaya', eventId: 'push-test:' + job().id, category } });
     const db = store([testJob]);
     const send = vi.fn<typeof fetch>().mockResolvedValue(response([{ status: 'ok', id: 'test-ticket' }]));
@@ -71,6 +71,25 @@ describe('Expo push dispatch', () => {
     expect(result).toMatchObject({ accepted: 1, delivered: 0 });
     expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toEqual([expect.objectContaining({ to: token, channelId, data: testJob.data })]);
     expect(db.completePushJob).not.toHaveBeenCalled();
+  });
+  it('sends a public notice preview through its own channel with a versioned target', async () => {
+    const noticeId = 'e8a4c4bd-459c-4650-84c6-9db09f48b016';
+    const data = { type: 'notice', storeId: 'tamaya', noticeId, noticeVersion: '2', eventId: `notice:${noticeId}:2` };
+    const db = store([job({ data, body: 'お知らせの短い案内' })]);
+    const send = vi.fn<typeof fetch>().mockResolvedValue(response([{ status: 'ok', id: 'notice-ticket' }]));
+    expect(await createExpoPushDispatcher({ store: db, enabled: true, fetchImpl: send }).flush()).toMatchObject({ accepted: 1, delivered: 0 });
+    expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toEqual([expect.objectContaining({ channelId: 'store-notices', data })]);
+  });
+  it.each([
+    { type: 'notice', storeId: 'tamaya', noticeId: 'wrong', noticeVersion: '1', eventId: 'notice:wrong:1' },
+    { type: 'notice', storeId: 'tamaya', noticeId: job().id, noticeVersion: '01', eventId: `notice:${job().id}:01` },
+    { type: 'notice', storeId: 'tamaya', noticeId: job().id, noticeVersion: '1', eventId: `notice:${job().id}:1`, reservationId: 'private-target' },
+    { type: 'notice', storeId: 'tamaya', noticeId: job().id, noticeVersion: '1', eventId: 'wrong-notice-version' },
+    { type: 'time_sale', storeId: 'tamaya', eventId: 'event-1', noticeId: job().id, noticeVersion: '1' },
+  ])('rejects malformed or ambiguous notice targets: %j', async data => {
+    const db = store([job({ data })]), send = vi.fn<typeof fetch>();
+    await createExpoPushDispatcher({ store: db, enabled: true, fetchImpl: send }).flush();
+    expect(send).not.toHaveBeenCalled(); expect(db.failPushJob).toHaveBeenCalledExactlyOnceWith(job().id, 'lease-a', 'INVALID_PUSH_DATA');
   });
   it.each([
     { type: 'test', storeId: 'tamaya', eventId: 'push-test:' + job().id },

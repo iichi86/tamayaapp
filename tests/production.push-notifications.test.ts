@@ -20,7 +20,7 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-function fixture(options: { supported?: boolean; permission?: NotificationPermission } = {}) {
+function fixture(options: { supported?: boolean; permission?: NotificationPermission; noticePushEnabled?: boolean } = {}) {
   let authState: AuthSnapshot = { loading: false, user: { uid: 'member-a', email: 'a@example.invalid', emailVerified: true } };
   const authListeners = new Set<() => void>();
   const auth = {
@@ -44,7 +44,8 @@ function fixture(options: { supported?: boolean; permission?: NotificationPermis
     takeLastResponse: vi.fn(async () => null),
   } satisfies PushNotificationPort;
   const commerce = {
-    getCapabilities: vi.fn(async (): Promise<CommerceCapabilities> => ({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: true, chatEnabled: true, pushTestEnabled: true, unavailableReason: null })),
+    getCapabilities: vi.fn(async (): Promise<CommerceCapabilities> => ({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: true, chatEnabled: true, pushTestEnabled: true,
+      ...(options.noticePushEnabled !== undefined ? { noticePushEnabled: options.noticePushEnabled } : {}), unavailableReason: null })),
     registerPushDevice: vi.fn(async () => ({ registered: true as const })),
     unregisterPushDevice: vi.fn(async () => ({ removed: true as const })),
     queuePushTest: vi.fn(async (_installation: string, category: PushTestStatus['category']): Promise<PushTestStatus> => pushTest('pending', category)),
@@ -66,10 +67,10 @@ afterEach(() => { vi.useRealTimers(); });
 
 describe('push notification data and consent', () => {
   it('keeps booking and marketing consent independent and never trusts malformed storage', () => {
-    expect(readPushPreferences(null)).toEqual({ bookingUpdates: false, marketing: false });
-    expect(readPushPreferences('{"bookingUpdates":"true","marketing":true}')).toEqual({ bookingUpdates: false, marketing: false });
-    expect(readPushPreferences('{"bookingUpdates":true,"marketing":false}')).toEqual({ bookingUpdates: true, marketing: false });
-    expect(readPushPreferences('x'.repeat(300))).toEqual({ bookingUpdates: false, marketing: false });
+    expect(readPushPreferences(null)).toEqual({ bookingUpdates: false, marketing: false, notices: false });
+    expect(readPushPreferences('{"bookingUpdates":"true","marketing":true}')).toEqual({ bookingUpdates: false, marketing: false, notices: false });
+    expect(readPushPreferences('{"bookingUpdates":true,"marketing":false}')).toEqual({ bookingUpdates: true, marketing: false, notices: false });
+    expect(readPushPreferences('x'.repeat(300))).toEqual({ bookingUpdates: false, marketing: false, notices: false });
     expect(allowsNotification({ type: 'time_sale', eventId: 'event-1' }, { bookingUpdates: true, marketing: false })).toBe(false);
   });
   it('accepts only an expected-store typed target and discards arbitrary deep links and private data', () => {
@@ -257,7 +258,7 @@ describe('own-device notification confirmation', () => {
 describe('notification preference lifecycle', () => {
   it('does not prompt or call the server when no consent was given', async () => {
     const f = fixture(); await f.controller.synchronize();
-    expect(f.controller.getSnapshot().preferences).toEqual({ bookingUpdates: false, marketing: false });
+    expect(f.controller.getSnapshot().preferences).toEqual({ bookingUpdates: false, marketing: false, notices: false });
     expect(f.port.requestPermission).not.toHaveBeenCalled();
     expect(f.port.getToken).not.toHaveBeenCalled();
     expect(f.commerce.getCapabilities).not.toHaveBeenCalled();
@@ -277,7 +278,7 @@ describe('notification preference lifecycle', () => {
     expect(f.commerce.registerPushDevice).toHaveBeenCalledExactlyOnceWith({
       installationId, token, platform: 'ios', bookingUpdates: true, marketing: false,
     });
-    expect(f.values.get(prefKey('member-a'))).toBe('{"bookingUpdates":true,"marketing":false}');
+    expect(f.values.get(prefKey('member-a'))).toBe('{"bookingUpdates":true,"marketing":false,"notices":false}');
     expect(f.values.get(installationKey)).toBe(installationId);
     expect(f.controller.getSnapshot().registered).toBe(true);
   });
@@ -374,5 +375,124 @@ describe('notification preference lifecycle', () => {
     await vi.advanceTimersByTimeAsync(4000);
     await expect(logout).resolves.toBeUndefined();
     expect(f.controller.getSnapshot().registered).toBe(false);
+  });
+});
+
+describe('store announcement notification consent and compatibility', () => {
+  const notice = { type: 'notice' as const, eventId: 'notice:notice-1:2', noticeId: 'notice-1', noticeVersion: 2 };
+  it('does not turn historical reservation or sale consent into announcement consent', () => {
+    expect(readPushPreferences('{"bookingUpdates":true,"marketing":true}')).toEqual({ bookingUpdates: true, marketing: true, notices: false });
+    expect(readPushPreferences('{"bookingUpdates":false,"marketing":false,"notices":true}')).toEqual({ bookingUpdates: false, marketing: false, notices: true });
+    expect(readPushPreferences('{"bookingUpdates":false,"marketing":true,"notices":"true"}').notices).toBe(false);
+    expect(allowsNotification(notice, { bookingUpdates: true, marketing: true })).toBe(false);
+    expect(allowsNotification(notice, { bookingUpdates: false, marketing: false, notices: true })).toBe(true);
+    expect(allowsNotification({ type: 'reservation', eventId: 'reservation-1', reservationId: 'reservation-1' }, { bookingUpdates: false, marketing: false, notices: true })).toBe(false);
+    expect(allowsNotification({ type: 'time_sale', eventId: 'sale-1' }, { bookingUpdates: false, marketing: false, notices: true })).toBe(false);
+    expect(reservationNotificationIntent(notice)).toBeNull();
+  });
+  it('keeps only a scoped announcement identifier and validated optional version from a push', () => {
+    const raw = { type: 'notice', storeId: 'tamaya', eventId: notice.eventId, noticeId: notice.noticeId, noticeVersion: '2',
+      title: 'untrusted title', body: 'untrusted body', url: 'https://other.example.invalid/', customerPhone: 'discard-this' };
+    expect(notificationTarget(raw, 'tamaya')).toEqual(notice);
+    expect(notificationTarget({ ...raw, noticeVersion: undefined }, 'tamaya')).toEqual({ type: 'notice', eventId: notice.eventId, noticeId: notice.noticeId });
+    expect(notificationTarget({ ...raw, storeId: 'other' }, 'tamaya')).toBeNull();
+    for (const noticeId of [null, '', '../private', 'https://elsewhere.invalid', 'a'.repeat(129)]) {
+      expect(notificationTarget({ ...raw, noticeId }, 'tamaya')).toBeNull();
+    }
+    for (const noticeVersion of [null, '01', '-1', '1.5', 'Infinity', 0, -1, 1.5, 2_147_483_648]) {
+      expect(notificationTarget({ ...raw, noticeVersion }, 'tamaya')).toBeNull();
+    }
+    expect(notificationTarget({ type: 'test', storeId: 'tamaya', eventId: `push-test:${testId}`, category: 'notices' }, 'tamaya'))
+      .toEqual({ type: 'test', eventId: `push-test:${testId}`, category: 'notices' });
+  });
+  it('checks announcement readiness on explicit opt-in without adding a startup request or enabling other categories', async () => {
+    const f = fixture({ noticePushEnabled: true });
+    await f.controller.synchronize();
+    expect(f.commerce.getCapabilities).not.toHaveBeenCalled();
+    expect(f.port.requestPermission).not.toHaveBeenCalled();
+    await f.controller.updatePreferences({ bookingUpdates: false, marketing: false, notices: true });
+    expect(f.port.requestPermission).toHaveBeenCalledOnce();
+    expect(f.commerce.registerPushDevice).toHaveBeenCalledExactlyOnceWith({ installationId, token, platform: 'ios', bookingUpdates: false, marketing: false, notices: true });
+    expect(f.controller.getSnapshot()).toMatchObject({ registered: true, noticePushEnabled: true, preferences: { notices: true } });
+    f.emit(notice, 'received');
+    f.emit({ type: 'time_sale', eventId: 'sale-1' }, 'received');
+    expect(f.onEvent).toHaveBeenCalledExactlyOnceWith(notice, 'received');
+    f.controller.dispose();
+  });
+  it('omits the new registration field on old servers and keeps reservation notifications usable', async () => {
+    const f = fixture({ permission: 'granted' }); await f.controller.synchronize();
+    await f.controller.updatePreferences({ bookingUpdates: true, marketing: false, notices: true });
+    expect(f.commerce.registerPushDevice).toHaveBeenCalledExactlyOnceWith({ installationId, token, platform: 'ios', bookingUpdates: true, marketing: false });
+    expect(f.controller.getSnapshot()).toMatchObject({ registered: true, noticePushEnabled: false });
+    await f.controller.testNotification('notices'); expect(f.commerce.queuePushTest).not.toHaveBeenCalled();
+    await f.controller.testNotification('booking'); expect(f.commerce.queuePushTest).toHaveBeenCalledExactlyOnceWith(installationId, 'booking');
+    f.controller.dispose();
+  });
+  it('keeps a pending opt-in without prompting on an unready server and rechecks it on foreground refresh', async () => {
+    const f = fixture({ permission: 'granted', noticePushEnabled: false }); await f.controller.synchronize();
+    await f.controller.updatePreferences({ bookingUpdates: false, marketing: false, notices: true });
+    expect(f.port.getPermission).not.toHaveBeenCalled();
+    expect(f.port.requestPermission).not.toHaveBeenCalled();
+    expect(f.commerce.registerPushDevice).not.toHaveBeenCalled();
+    expect(f.controller.getSnapshot()).toMatchObject({ registered: false, noticePushEnabled: false, preferences: { notices: true } });
+    expect(f.controller.getSnapshot().error).toContain('配信準備中');
+    f.commerce.getCapabilities.mockResolvedValue({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: true,
+      chatEnabled: true, pushTestEnabled: true, noticePushEnabled: true, unavailableReason: null });
+    await f.controller.refresh();
+    expect(f.port.requestPermission).not.toHaveBeenCalled();
+    expect(f.commerce.registerPushDevice).toHaveBeenCalledExactlyOnceWith({ installationId, token, platform: 'ios', bookingUpdates: false, marketing: false, notices: true });
+    expect(f.controller.getSnapshot()).toMatchObject({ registered: true, noticePushEnabled: true, error: null });
+    f.controller.dispose();
+  });
+  it('withdraws previously registered categories when the only remaining opt-in is not supported yet', async () => {
+    const f = fixture({ permission: 'granted' }); await f.controller.synchronize();
+    await f.controller.updatePreferences({ bookingUpdates: true, marketing: true });
+    expect(f.controller.getSnapshot().registered).toBe(true);
+    await f.controller.updatePreferences({ bookingUpdates: false, marketing: false, notices: true });
+    expect(f.port.unregister).toHaveBeenCalledOnce();
+    expect(f.commerce.unregisterPushDevice).toHaveBeenCalledExactlyOnceWith(installationId);
+    expect(f.commerce.registerPushDevice).toHaveBeenCalledOnce();
+    expect(f.controller.getSnapshot()).toMatchObject({ registered: false, preferences: { bookingUpdates: false, marketing: false, notices: true } });
+    expect(f.controller.getSnapshot().error).toContain('配信準備中');
+    f.controller.dispose();
+  });
+  it('tests only the current installation and distinguishes notice receipts from the other categories', async () => {
+    const f = fixture({ permission: 'granted', noticePushEnabled: true }); await f.controller.synchronize();
+    await f.controller.updatePreferences({ bookingUpdates: false, marketing: false, notices: true });
+    await f.controller.testNotification('booking'); await f.controller.testNotification('marketing');
+    expect(f.commerce.queuePushTest).not.toHaveBeenCalled();
+    await f.controller.testNotification('notices');
+    expect(f.commerce.queuePushTest).toHaveBeenCalledExactlyOnceWith(installationId, 'notices');
+    f.emit({ type: 'test', eventId: `push-test:${testId}`, category: 'marketing' }, 'received');
+    expect(f.controller.getSnapshot().test?.deviceReceipt).toBeNull();
+    f.emit({ type: 'test', eventId: `push-test:${testId}`, category: 'notices' }, 'received');
+    expect(f.controller.getSnapshot().test?.deviceReceipt).toBe('received');
+    f.emit({ type: 'test', eventId: `push-test:${testId}`, category: 'notices' }, 'response');
+    expect(f.controller.getSnapshot().test?.deviceReceipt).toBe('response');
+    f.controller.dispose();
+  });
+  it('withdraws announcement consent before a late self-test response without disabling reservation consent', async () => {
+    const f = fixture({ permission: 'granted', noticePushEnabled: true }); await f.controller.synchronize();
+    await f.controller.updatePreferences({ bookingUpdates: true, marketing: false, notices: true });
+    const pending = deferred<PushTestStatus>(); f.commerce.queuePushTest.mockImplementationOnce(() => pending.promise);
+    const test = f.controller.testNotification('notices'); await vi.waitFor(() => expect(f.commerce.queuePushTest).toHaveBeenCalledOnce());
+    await f.controller.updatePreferences({ bookingUpdates: true, marketing: false, notices: false });
+    pending.resolve(pushTest('accepted', 'notices')); await test;
+    f.emit(notice, 'response');
+    expect(f.onEvent).not.toHaveBeenCalled();
+    expect(f.controller.getSnapshot()).toMatchObject({ registered: true, test: null, preferences: { bookingUpdates: true, notices: false } });
+    f.controller.dispose();
+  });
+  it('does not carry notice consent or a late notice-test response to another account', async () => {
+    const f = fixture({ permission: 'granted', noticePushEnabled: true }); await f.controller.synchronize();
+    await f.controller.updatePreferences({ bookingUpdates: false, marketing: false, notices: true });
+    const pending = deferred<PushTestStatus>(); f.commerce.queuePushTest.mockImplementationOnce(() => pending.promise);
+    const test = f.controller.testNotification('notices'); await vi.waitFor(() => expect(f.commerce.queuePushTest).toHaveBeenCalledOnce());
+    f.setAuth({ loading: false, user: { uid: 'member-b', email: null, emailVerified: true } }); await f.controller.synchronize();
+    pending.resolve(pushTest('delivered', 'notices')); await test;
+    f.emit(notice, 'response');
+    expect(f.onEvent).not.toHaveBeenCalled();
+    expect(f.controller.getSnapshot()).toMatchObject({ registered: false, test: null, preferences: { bookingUpdates: false, marketing: false, notices: false } });
+    f.controller.dispose();
   });
 });
