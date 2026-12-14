@@ -33,6 +33,9 @@ async function channels() {
   await Notifications.setNotificationChannelAsync('time-sales', {
     name: 'タイムセールのお知らせ', importance: Notifications.AndroidImportance.DEFAULT, sound: 'default',
   });
+  await Notifications.setNotificationChannelAsync('store-notices', {
+    name: 'お店のお知らせ', importance: Notifications.AndroidImportance.DEFAULT, sound: 'default',
+  });
 }
 export const pushNotifications: PushNotificationPort = {
   supported,

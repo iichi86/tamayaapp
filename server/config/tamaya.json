@@ -5,6 +5,7 @@
   "address": "東京都中野区本町4-30-14",
   "phone": "03-3381-7012",
   "hours": "10:00〜19:00（基本定休日：月曜日）",
+  "businessHours": { "opensAt": "10:00", "closesAt": "19:00", "closedWeekdays": [1] },
   "informationSource": "店舗関係者からの提供情報（2026年10月31日）",
   "products": [],
   "operator": {

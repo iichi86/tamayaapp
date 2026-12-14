@@ -1,4 +1,5 @@
 /** Public JSON contracts. No server credentials or Firebase Admin code belong here. */
+import type { StoreCalendarRegular } from './storeCalendar.js';
 export type StaffRole = 'owner' | 'staff';
 export interface StaffAccount { uid: string; role: StaffRole; active: boolean }
 export type RewardBenefit =
@@ -16,13 +17,18 @@ export interface RewardPolicy {
 export interface StoreInfo {
   id: string; name: string; area: string; address: string | null;
   phone: string | null; hours: string | null; informationSource: string | null;
+  businessHours?: StoreCalendarRegular;
   products: { id: string; name: string }[];
   operator: { name: string; phone: string; email: string | null };
   reward: RewardPolicy;
   legal: { termsVersion: string; privacyVersion: string; termsText: string; privacyText: string;
     supportText: string; privacyUrl: string | null; supportUrl: string | null };
 }
-export interface ServerNotice { id: string; title: string; body: string; updatedAt: string }
+export interface ServerNotice {
+  id: string; title: string; body: string; updatedAt: string;
+  version?: number;
+  push?: { queued: boolean; recipients: number; alreadyNotified?: boolean };
+}
 export interface ServerStamp { id: string; createdAt: string; japanDate: string; purchaseAmountYen: number | null }
 export interface ServerCoupon {
   id: string; issuedAt: string; expiresAt: string; usedAt: string | null;

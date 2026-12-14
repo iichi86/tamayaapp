@@ -2,6 +2,7 @@ import type {
   AccountDeletion, AccountSnapshot, AuditRecord, BirthdayMonthInput, CouponResult, MemberSummary,
   ServerMember, ServerNotice, StaffAccount, StaffRole, StampResult, StoreInfo, StoreStats,
 } from '../../../shared/contracts.js';
+import type { SaveStoreCalendarDay, StoreCalendarDay, StoreCalendarMonth } from '../../../shared/storeCalendar.js';
 
 export interface ProductionIdentity {
   uid: string;
@@ -26,6 +27,9 @@ export interface DeletionJob { id: string; uid: string; projectId: string }
 export interface ProductionDatabasePort {
   getStore(storeId: string): Promise<StoreInfo>;
   amountlessStampReady(): Promise<boolean>;
+  calendarReady?(): Promise<boolean>;
+  getCalendarMonth?(storeId: string, month: string): Promise<StoreCalendarMonth>;
+  saveCalendarDay?(storeId: string, date: string, input: SaveStoreCalendarDay, mutation: ProductionMutation): Promise<StoreCalendarDay>;
   birthdayRewardsReady?(): Promise<boolean>;
   registerBirthdayMonth?(storeId: string, input: BirthdayMonthInput, mutation: ProductionMutation): Promise<AccountSnapshot>;
   redeemBirthdayCoupon?(storeId: string, couponId: string, eligiblePurchaseConfirmed: boolean, mutation: ProductionMutation): Promise<CouponResult>;
@@ -39,7 +43,7 @@ export interface ProductionDatabasePort {
   grantVisitStamp(storeId: string, memberId: string, mutation: ProductionMutation): Promise<StampResult>;
   redeemCoupon(storeId: string, couponId: string, purchaseAmountYen: number, mutation: ProductionMutation): Promise<CouponResult>;
   listNotices(storeId: string): Promise<ServerNotice[]>;
-  saveNotice(storeId: string, input: { id?: string; title: string; body: string }, mutation: ProductionMutation): Promise<ServerNotice>;
+  saveNotice(storeId: string, input: { id?: string; title: string; body: string; expectedVersion?: number }, mutation: ProductionMutation): Promise<ServerNotice>;
   deleteNotice(storeId: string, id: string, mutation: ProductionMutation): Promise<{ deleted: true }>;
   stats(storeId: string, actor: ProductionIdentity): Promise<StoreStats>;
   listStaff(storeId: string, actor: ProductionIdentity): Promise<StaffAccount[]>;

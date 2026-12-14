@@ -157,6 +157,10 @@ export function createProductionApi(options: ApiClientOptions): ProductionApi {
   }
   return {
     commerce: createCommerceClient(request),
+    calendar: {
+      getMonth: (month) => request(`/calendar?month=${encodeURIComponent(month)}`, 'GET', undefined, true),
+      saveDay: (date, input) => request(`/staff/calendar/${encodeURIComponent(date)}`, 'PUT', input),
+    },
     birthday: {
       register: (input) => request('/me/birthday', 'POST', input),
       redeem: (id, eligiblePurchaseConfirmed) => request(`/staff/coupons/${encodeURIComponent(id)}/redeem-birthday`, 'POST', { eligiblePurchaseConfirmed }),

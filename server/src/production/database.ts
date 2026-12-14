@@ -7,6 +7,9 @@ import type {
   RewardPolicy, ServerCoupon, ServerMember, ServerNotice, StaffAccount, StaffRole,
   StampResult, StoreInfo, StoreStats,
 } from '../../../shared/contracts.js';
+import type { SaveStoreCalendarDay, StoreCalendarDay, StoreCalendarMonth } from '../../../shared/storeCalendar.js';
+import { calendarSchemaReady, readStoreCalendarMonth, saveStoreCalendarDayInTransaction } from './storeCalendarDatabase.js';
+import { noticeRevisionSchemaReady } from './storeUpdatesSchema.js';
 import { DomainError } from '../types.js';
 import type {
   DeletionJob, ProductionDatabasePort, ProductionIdentity, ProductionMutation, RegistrationInput,
@@ -37,7 +40,7 @@ export class PostgresDatabase implements ProductionDatabasePort {
   }
 
   async migrate(): Promise<void> {
-    for (const filename of ['001_initial.sql', '003_staff_confirmed_visits.sql', '004_commerce.sql', '005_pickup_contacts.sql', '006_pickup_messages.sql', '007_birthday_rewards.sql', '008_pickup_lifecycle.sql']) {
+    for (const filename of ['001_initial.sql', '003_staff_confirmed_visits.sql', '004_commerce.sql', '005_pickup_contacts.sql', '006_pickup_messages.sql', '007_birthday_rewards.sql', '008_pickup_lifecycle.sql', '009_store_updates.sql']) {
       let sql: string;
       try { sql = await readFile(new URL(`../../supabase/${filename}`, import.meta.url), 'utf8'); }
       catch (error) {
@@ -204,6 +207,20 @@ export class PostgresDatabase implements ProductionDatabasePort {
   }
 
   async getStore(storeId: string): Promise<StoreInfo> { return (await this.store(this.pool, storeId)).info; }
+
+  async calendarReady(): Promise<boolean> { return calendarSchemaReady(this.pool); }
+
+  async getCalendarMonth(storeId: string, month: string): Promise<StoreCalendarMonth> {
+    return this.tx(async client => readStoreCalendarMonth(client, (await this.store(client, storeId)).info, month, await this.now(client)));
+  }
+
+  async saveCalendarDay(storeId: string, date: string, input: SaveStoreCalendarDay, mutation: ProductionMutation): Promise<StoreCalendarDay> {
+    return this.mutate(storeId, mutation, async (client, store, now) => ({
+      result: await saveStoreCalendarDayInTransaction(client, store.info, date, input, now),
+    }), false, async client => {
+      if (!await calendarSchemaReady(client)) throw failure('CALENDAR_NOT_READY', 503, '営業日カレンダーは準備中です。');
+    });
+  }
 
   async amountlessStampReady(): Promise<boolean> {
     return this.nullableStampColumn(this.pool);
@@ -508,25 +525,32 @@ export class PostgresDatabase implements ProductionDatabasePort {
 
   async listNotices(storeId: string): Promise<ServerNotice[]> {
     await this.store(this.pool, storeId);
-    return (await this.pool.query<{ id: string; title: string; body: string; updated_at: Date }>('SELECT id,title,body,updated_at FROM tamaya.notices WHERE store_id=$1 ORDER BY updated_at DESC,id DESC LIMIT 100', [storeId])).rows
-      .map((row) => ({ id: row.id, title: row.title, body: row.body, updatedAt: iso(row.updated_at) }));
+    const ready = await noticeRevisionSchemaReady(this.pool);
+    return (await this.pool.query<{ id: string; title: string; body: string; updated_at: Date; version?: number }>(`SELECT id,title,body,updated_at${ready ? ',version' : ''} FROM tamaya.notices WHERE store_id=$1 ORDER BY updated_at DESC,id DESC LIMIT 100`, [storeId])).rows
+      .map((row) => ({ id: row.id, title: row.title, body: row.body, updatedAt: iso(row.updated_at), ...(ready ? { version: row.version } : {}) }));
   }
 
-  async saveNotice(storeId: string, input: { id?: string; title: string; body: string }, mutation: ProductionMutation): Promise<ServerNotice> {
+  async saveNotice(storeId: string, input: { id?: string; title: string; body: string; expectedVersion?: number }, mutation: ProductionMutation): Promise<ServerNotice> {
     if (!input.title?.trim() || input.title.trim().length > 80 || !input.body?.trim() || input.body.trim().length > 1000) {
       throw failure('INVALID_NOTICE', 400, 'お知らせは見出し1〜80文字、本文1〜1000文字で入力してください。');
     }
     return this.mutate(storeId, mutation, async (client, _store, now) => {
+      const ready = await noticeRevisionSchemaReady(client);
+      if (input.expectedVersion !== undefined && (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 1)) throw failure('INVALID_NOTICE', 400, 'お知らせの版を確認してください。');
+      if (input.expectedVersion !== undefined && !ready) throw failure('NOTICE_PUSH_NOT_READY', 503, 'お知らせの更新設定は準備中です。');
       const id = input.id ?? randomUUID();
       if (!/^[0-9a-f-]{36}$/i.test(id)) throw failure('NOTICE_NOT_FOUND', 404, 'お知らせが見つかりません。');
       if (input.id) {
-        const changed = await client.query('UPDATE tamaya.notices SET title=$3,body=$4,updated_at=$5 WHERE store_id=$1 AND id=$2', [storeId, id, input.title.trim(), input.body.trim(), now]);
+        const changed = await client.query(`UPDATE tamaya.notices SET title=$3,body=$4,updated_at=$5${ready ? ',version=version+1' : ''} WHERE store_id=$1 AND id=$2${input.expectedVersion !== undefined ? ' AND version=$6' : ''}`,
+          [storeId, id, input.title.trim(), input.body.trim(), now, ...(input.expectedVersion !== undefined ? [input.expectedVersion] : [])]);
+        if (!changed.rowCount && input.expectedVersion !== undefined && (await client.query('SELECT 1 FROM tamaya.notices WHERE store_id=$1 AND id=$2', [storeId, id])).rowCount) throw failure('NOTICE_CHANGED', 409, 'お知らせが更新されています。読み込み直してください。');
         if (!changed.rowCount) throw failure('NOTICE_NOT_FOUND', 404, 'お知らせが見つかりません。');
       } else {
         await client.query('INSERT INTO tamaya.notices(id,store_id,title,body,updated_at) VALUES($1,$2,$3,$4,$5)', [id, storeId, input.title.trim(), input.body.trim(), now]);
       }
       await this.log(client, storeId, mutation.actor.uid, input.id ? 'notice.update' : 'notice.create', id, now);
-      return { result: { id, title: input.title.trim(), body: input.body.trim(), updatedAt: iso(now) } };
+      const version = ready ? (await client.query<{ version: number }>('SELECT version FROM tamaya.notices WHERE store_id=$1 AND id=$2', [storeId, id])).rows[0].version : undefined;
+      return { result: { id, title: input.title.trim(), body: input.body.trim(), updatedAt: iso(now), ...(version !== undefined ? { version } : {}) } };
     });
   }
 

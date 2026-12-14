@@ -26,12 +26,32 @@ describe('production API boundary', () => {
   it('reports amountless capability only when the live database is migrated', async () => {
     const { options, db } = setup();
     const app = await createProductionApp(options);
-    expect((await app.inject({ url: '/health' })).json().features).toEqual({ amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true, operationalAudit: false, commerceApiVersion: 3, pushTestVersion: 1, distinctReservationNotifications: true, pickupLifecycleVersion: 1, pickupLifecycleReady: false, birthdayRewardsVersion: 1, birthdayRewardsReady: false, commerceSchemaReady: false, commerceChatReady: false });
+    expect((await app.inject({ url: '/health' })).json().features).toEqual({ amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true, operationalAudit: false, commerceApiVersion: 3, pushTestVersion: 1, distinctReservationNotifications: true, pickupLifecycleVersion: 1, pickupLifecycleReady: false, birthdayRewardsVersion: 1, birthdayRewardsReady: false, commerceSchemaReady: false, commerceChatReady: false, noticePushVersion: 1, noticePushReady: false, calendarVersion: 1, calendarReady: false });
     vi.mocked(db.amountlessStampReady).mockResolvedValue(false);
     const health = await app.inject({ url: '/health' });
     expect(health.statusCode).toBe(200);
     expect(health.json().features.amountlessStampReady).toBe(false);
     await app.close();
+  });
+  it('keeps calendar reads public while staff edits require verified staff and a durable operation', async () => {
+    const { options, db } = setup();
+    db.getCalendarMonth = vi.fn(async () => ({ ready: true, month: '2026-12', timeZone: 'Asia/Tokyo', regular: null, days: [] }));
+    const payload = { expectedVersion: 0, status: 'closed' as const, note: '検証用休業' };
+    db.saveCalendarDay = vi.fn(async () => ({ date: '2026-12-20', status: 'closed', note: payload.note, source: 'override', opensAt: null, closesAt: null, version: 1, updatedAt: now().toISOString() }));
+    const app = await createProductionApp(options);
+    try {
+      expect((await app.inject(`${path}/calendar?month=2026-12`)).statusCode).toBe(200);
+      expect((await app.inject('/v1/stores/other/calendar?month=2026-12')).statusCode).toBe(404);
+      for (const query of ['', '?month=2026-13', '?month=2026-12&uid=other']) expect((await app.inject(`${path}/calendar${query}`)).statusCode).toBe(400);
+      const url = `${path}/staff/calendar/2026-12-20`;
+      expect((await app.inject({ method: 'PUT', url, payload })).statusCode).toBe(401);
+      expect((await app.inject({ method: 'PUT', url, headers, payload })).statusCode).toBe(403);
+      vi.mocked(db.getStaff).mockResolvedValue({ uid: actor.uid, role: 'staff', active: true });
+      expect((await app.inject({ method: 'PUT', url, headers: { authorization: headers.authorization }, payload })).statusCode).toBe(400);
+      expect((await app.inject({ method: 'PUT', url, headers, payload: { ...payload, uid: 'other' } })).statusCode).toBe(400);
+      expect((await app.inject({ method: 'PUT', url, headers, payload })).statusCode).toBe(200);
+      expect(db.saveCalendarDay).toHaveBeenCalledExactlyOnceWith('tamaya', '2026-12-20', payload, expect.objectContaining({ actor, idempotencyKey: headers['idempotency-key'] }));
+    } finally { await app.close(); }
   });
   it('registers only a month with consent and an authenticated durable operation', async () => {
     const { options, db } = setup();

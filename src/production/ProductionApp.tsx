@@ -27,6 +27,8 @@ import { RewardTicket } from './RewardTicket';
 import { StampCelebration } from './StampCelebration';
 import { useStampCelebration } from './useStampCelebration';
 import { BackButton } from '../components/BackButton';
+import { HomeNoticePreview } from './HomeNoticePreview';
+import { StoreCalendar } from './StoreCalendar';
 import { ScreenNavigationBoundary, ScreenNavigationProvider, ScreenScrollProvider, useRestorableScrollView, useScreenBack, useScreenNavigation, useScreenScroll, type ScreenBackAction } from './ScreenNavigation';
 
 const tabs = ['ホーム', '会員証', 'メニューリスト', '特典', 'お店'] as const;
@@ -95,10 +97,10 @@ function RuleNote({ store }: { store: StoreInfo }) {
     <Muted>スタンプ付与・特典の使用は店頭スタッフが確認して行います。</Muted>
   </View>;
 }
-function Notices({ notices }: { notices: ServerNotice[] }) {
-  return <Card><Heading>お知らせ</Heading>{notices.length ? notices.map((notice) => <View key={notice.id} style={s.listItem}>
+function Notices({ notices, error }: { notices: ServerNotice[]; error?: string | null }) {
+  return <Card><Heading>お知らせ</Heading>{error && <Muted>最新のお知らせを確認できませんでした。</Muted>}{notices.length ? notices.map((notice) => <View key={notice.id} style={s.listItem}>
     <Text style={styles.label}>{notice.title}</Text><Muted>{notice.body}</Muted><Muted>{date(notice.updatedAt)}</Muted>
-  </View>) : <Muted>現在、新しいお知らせはありません。</Muted>}</Card>;
+  </View>) : !error && <Muted>現在、新しいお知らせはありません。</Muted>}</Card>;
 }
 function useScopedMutation(scope: string | null) {
   const epoch = useRef({ scope, token: Symbol() });
@@ -190,6 +192,32 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const [store, setStore] = useState<StoreInfo | null>(initialStore ?? null);
   const [cachedStoreShown, setCachedStoreShown] = useState(false);
   const [notices, setNotices] = useState<ServerNotice[]>([]);
+  const [noticesLoading, setNoticesLoading] = useState(false);
+  const [noticeView, setNoticeView] = useState<{ id: string | null } | null>(null);
+  const noticeReads = useRef<{ api: ProductionApi; promise: Promise<void> } | null>(null);
+  const noticeRefreshQueued = useRef(false);
+  const noticeApi = useRef(api); noticeApi.current = api;
+  const noticeAlive = useRef(true);
+  useEffect(() => { noticeAlive.current = true; return () => { noticeAlive.current = false; noticeRefreshQueued.current = false; }; }, []);
+  const refreshNotices = useCallback(async (afterCurrent = false): Promise<void> => {
+    if (noticeReads.current?.api === api) {
+      if (afterCurrent) noticeRefreshQueued.current = true;
+      return noticeReads.current.promise;
+    }
+    setNoticesLoading(true);
+    const current = () => noticeAlive.current && noticeApi.current === api;
+    const promise = Promise.resolve().then(() => api.notices()).then(value => {
+      if (current()) { setNotices(value); setNoticesFailure(null); }
+    }).catch((error: unknown) => { if (current()) setNoticesFailure(errorText(error)); }).finally(() => {
+      if (noticeReads.current?.promise !== promise) return;
+      noticeReads.current = null;
+      if (!current()) return;
+      setNoticesLoading(false);
+      if (noticeRefreshQueued.current) { noticeRefreshQueued.current = false; void refreshNotices(); }
+    });
+    noticeReads.current = { api, promise };
+    return promise;
+  }, [api]);
   const [accountRecord, setAccountRecord] = useState<{ uid: string; data: AccountSnapshot } | null>(null);
   const [tab, setTab] = useState<Tab>('ホーム');
   const currentTab = useRef(tab); currentTab.current = tab;
@@ -214,7 +242,8 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const [storeFailure, setStoreFailure] = useState<string | null>(null);
   const [noticesFailure, setNoticesFailure] = useState<string | null>(null);
   const [accountFailure, setAccountFailure] = useState<string | null>(null);
-  const failure = accountFailure ?? storeFailure ?? noticesFailure;
+  // A public-news refresh must never insert a banner above a presented QR.
+  const failure = accountFailure ?? storeFailure;
   const [accountStatus, setAccountStatus] = useState<{ uid: string; state: 'loading' | 'ready' | 'failed' } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -326,8 +355,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       })
         .catch((error: unknown) => { if (isPublicCurrent()) setStoreFailure(errorText(error)); })
         .finally(() => { if (isPublicCurrent()) { setLoading(false); setStoreUpdating(false); } }));
-      reads.push(api.notices().then((value) => { if (isPublicCurrent()) { setNotices(value); setNoticesFailure(null); } })
-        .catch((error: unknown) => { if (isPublicCurrent()) setNoticesFailure(errorText(error)); }));
+      reads.push(refreshNotices(!options?.quiet));
     }
     if (identityKey && readUser?.emailVerified) {
       pendingMemberReads.current.set(identityKey, (pendingMemberReads.current.get(identityKey) ?? 0) + 1);
@@ -372,7 +400,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
     // Quiet background polling keeps the last successful snapshot on transient
     // failure; explicit refresh still reports the failure once in the banner.
     if (!options?.quiet) { refreshCount.current = Math.max(0, refreshCount.current - 1); setRefreshing(refreshCount.current > 0); }
-  }, [api, auth, publicStoreCache, user?.uid, user?.emailVerified, publishQrRecord]);
+  }, [api, auth, publicStoreCache, user?.uid, user?.emailVerified, publishQrRecord, refreshNotices]);
   const onPushEvent = useCallback((target: NotificationTarget, source: 'received' | 'response') => {
     const current = auth.getSnapshot();
     if (current.loading || !current.user?.emailVerified) return;
@@ -385,10 +413,21 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       setQueuedPushOpen({ uid: current.user.uid, target });
       return;
     }
+    if (target.type === 'notice') {
+      void refreshNotices(true);
+      if (source === 'response' && target.noticeId) {
+        navigateTab('ホーム'); setStaffMode(false); setPendingPushOpenUid(null); setStaffCommerceRequested(false);
+        setRequestedReservationId(null); setRequestedChatReservationId(null);
+        setMenu(false); setLegal(null); setDeleting(false); setCouponId(null); setMessage(null);
+        setNoticeView({ id: target.noticeId });
+      }
+      return;
+    }
     if (target.type === 'time_sale') {
       void refresh({ quiet: true });
       if (source === 'response') {
         navigateTab('ホーム'); setStaffMode(false); setPendingPushOpenUid(null); setStaffCommerceRequested(false);
+        setNoticeView(null);
         setRequestedReservationId(null); setRequestedChatReservationId(null);
       }
       return;
@@ -402,12 +441,17 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       setRequestedChatReservationId(intent.openChat ? intent.reservationId : null);
       setPendingPushOpenUid(current.user.uid);
     }
-  }, [auth, refresh, navigateTab, staffMutation.isPending, customerMutation.isPending]);
+  }, [auth, refresh, refreshNotices, navigateTab, staffMutation.isPending, customerMutation.isPending]);
   const notifications = usePushNotifications({
     auth, commerce: api.commerce, scope: notificationScope ?? '',
     storeId: store?.id ?? 'tamaya', onEvent: onPushEvent,
   });
   const routeMutationPending = busy || staffMutation.pending || customerMutation.pending || Boolean(navigation.back?.disabled);
+  useEffect(() => {
+    if (!appActive || staffVisible || (tab !== 'ホーム' && tab !== 'お店')) return;
+    const timer = setInterval(() => { void refreshNotices(); }, 30_000);
+    return () => clearInterval(timer);
+  }, [appActive, staffVisible, tab, refreshNotices]);
   useEffect(() => {
     if (!queuedPushOpen || routeMutationPending) return;
     setQueuedPushOpen(null);
@@ -422,7 +466,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       }
       setStaffCommerceRequested(true); setStaffMode(true);
     } else { setStaffMode(false); navigateTab('メニューリスト'); }
-    setMenu(false); setPendingPushOpenUid(null);
+    setMenu(false); setNoticeView(null); setPendingPushOpenUid(null);
   }, [pendingPushOpenUid, user?.uid, accountStatus, account?.staff?.active, staffVisible, navigateTab, mainScroll.controller, routeMutationPending]);
   useEffect(() => {
     // A tap should reveal the reservation even when this tab was scrolled down.
@@ -431,7 +475,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
     mainScroll.controller.restore(0);
   }, [tab, staffMode, requestedReservationId, requestedChatReservationId, commerceRefreshKey]);
   useEffect(() => {
-    setAccountRecord(null); setAccountStatus(null); publishQrRecord(null); setQrFailure(null); setCouponId(null); setStaffMode(false); setMenu(false);
+    setAccountRecord(null); setAccountStatus(null); publishQrRecord(null); setQrFailure(null); setCouponId(null); setStaffMode(false); setMenu(false); setNoticeView(null);
     setTabRootKeys({}); setStaffRootKey(0); tabPositions.current.clear(); setMenuVisited(false);
     mainScroll.controller.restore(0);
     // Leave registration, verification and the member-card route in place on login.
@@ -588,6 +632,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
         <Text selectable style={s.memberNumber}>会員番号 {member.number}</Text>
         <Text style={s.qrHint}>お会計の際、このQRをご提示ください</Text>
       </View>
+      {compact && <HomeNoticePreview notices={notices} onOpen={notice => openNotice(notice.id)} onViewAll={() => openNotice(null)} />}
       {store && <View style={s.cardProgress}><Progress member={member} store={store} compact={compact}
         animationKey={celebration.event?.kind === 'stamp' ? celebration.event.key : null} /></View>}
       {!compact && <Muted>店頭スタッフがQRを読み取り、来店を確認してからスタンプをお付けします。付与結果は自動更新します。すぐに確認する場合は、画面を下に引いて更新してください。</Muted>}
@@ -615,7 +660,8 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       {store.phone ? <><Text style={styles.label}>店舗の電話番号</Text><Text selectable style={styles.body}>{store.phone}</Text><Button label="店舗に電話する" variant="secondary" onPress={() => { if (store.phone) void openLink(`tel:${store.phone.replace(/[^+\d]/g, '')}`); }} /></> : <Muted>店舗の電話番号は確認後に掲載します。</Muted>}
       {store.hours && <><Text style={styles.label}>営業時間</Text><Text style={styles.body}>{store.hours}</Text></>}
     </Card>
-      <Notices notices={notices} /><RuleNote store={store} /><Card><Heading>アプリについて</Heading>
+      {api.calendar && <StoreCalendar api={api.calendar} active={appActive && !staffVisible} refreshKey={commerceRefreshKey} />}
+      <Notices notices={notices} error={noticesFailure} /><RuleNote store={store} /><Card><Heading>アプリについて</Heading>
         <Muted>会員サービス運営者：{store.operator.name}</Muted><Muted>会員サービスのお問い合わせ：{store.operator.phone}</Muted>
         <Button label="お問い合わせ・機種変更のご案内" variant="secondary" onPress={() => setLegal('support')} />
         <Button label="利用規約" variant="ghost" onPress={() => setLegal('terms')} /><Button label="プライバシーポリシー" variant="ghost" onPress={() => setLegal('privacy')} />
@@ -624,24 +670,30 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const legalTitle = legal === 'terms' ? '利用規約' : legal === 'privacy' ? 'プライバシーポリシー' : 'お問い合わせ・会員の復旧';
   const couponStatus = coupon && coupon.status === 'available' && Date.parse(coupon.expiresAt) <= now ? 'expired' : coupon?.status;
   // Keep one native modal mounted so iOS does not have to present a second modal over the first.
-  const activeSheet = message !== null ? 'message' : legal !== null ? 'legal' : deleting ? 'deletion' : coupon !== null ? 'coupon' : menu ? 'menu' : null;
-  const sheetTitle = activeSheet === 'message' ? 'ご案内' : activeSheet === 'legal' ? legalTitle : activeSheet === 'deletion' ? '退会・アカウント削除' : activeSheet === 'coupon' ? '店頭でご提示ください' : 'アカウントと設定';
+  const openedNotice = noticeView?.id ? notices.find(item => item.id === noticeView.id) ?? null : null;
+  const activeSheet = message !== null ? 'message' : legal !== null ? 'legal' : deleting ? 'deletion' : coupon !== null ? 'coupon' : menu ? 'menu' : noticeView !== null ? 'notice' : null;
+  const sheetTitle = activeSheet === 'message' ? 'ご案内' : activeSheet === 'legal' ? legalTitle : activeSheet === 'deletion' ? '退会・アカウント削除' : activeSheet === 'coupon' ? '店頭でご提示ください' : activeSheet === 'notice' ? (noticeView?.id ? 'お店からのお知らせ' : 'お知らせ一覧') : 'アカウントと設定';
   function closeSheet() {
     if (routeLocked()) return;
     if (activeSheet === 'message') setMessage(null);
     else if (activeSheet === 'legal') setLegal(null);
     else if (activeSheet === 'deletion') { setDeleting(false); setDeletePassword(''); }
     else if (activeSheet === 'coupon') setCouponId(null);
+    else if (activeSheet === 'notice') setNoticeView(null);
     else setMenu(false);
   }
   const headerBack = navigation.back;
   const navigationBusy = busy || staffMutation.pending || customerMutation.pending || Boolean(headerBack?.disabled);
   const routeLocked = () => actionLock.current || backAction.current?.disabled
     || staffMutation.isPending() || customerMutation.isPending();
+  function openNotice(id: string | null) {
+    if (routeLocked()) return;
+    Keyboard.dismiss(); setNoticeView({ id });
+  }
   function returnToSectionRoot() {
     if (routeLocked()) return;
     Keyboard.dismiss(); celebration.dismiss();
-    setMessage(null); setLegal(null); setDeleting(false); setCouponId(null); setMenu(false);
+    setMessage(null); setLegal(null); setDeleting(false); setCouponId(null); setMenu(false); setNoticeView(null);
     setDeletePassword(''); setDeleteConfirmation('');
     onRequestedReservationHandled(); setPendingPushOpenUid(null); setQueuedPushOpen(null); setStaffCommerceRequested(false);
     if (staffVisible) setStaffRootKey(value => value + 1);
@@ -685,6 +737,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
                 : accountPending ? <Card style={s.homeMemberCard}><Heading>会員証</Heading><View style={s.loadingCard}><ActivityIndicator color={theme.green} /><Muted>会員情報を読み込んでいます</Muted></View></Card>
                   : user?.emailVerified && accountStatus?.state === 'failed' ? <Card><Heading>会員情報を確認しています</Heading><Muted>時間をおいて、もう一度読み込んでください。</Muted><Button label="会員情報を再読み込み" onPress={() => { void refresh(); }} /></Card>
                     : <Card style={s.guestWelcome}><Text style={s.welcomeText}>いつものお菓子に、{`\n`}小さなお楽しみを。</Text><Muted>無料の会員登録で、会員QR・来店スタンプ・特典チケットをご利用いただけます。</Muted><Button label="会員登録・ログイン" onPress={requireLogin} /></Card>}
+              {!member && <HomeNoticePreview notices={notices} onOpen={notice => openNotice(notice.id)} onViewAll={() => openNotice(null)} />}
               <View style={s.homeRewards}>
                 <View style={s.sectionTitleRow}><Heading>クーポン・特典</Heading>{member && <Text style={s.availableCount}>{available.length}<Text style={s.availableCountUnit}> 枚</Text></Text>}</View>
                 {accountPending && !member ? <Muted>会員情報の確認後に表示します。</Muted>
@@ -692,7 +745,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
                     : <Muted>{member ? 'スタンプが5個たまると、特典チケットが届きます。' : '会員登録後に、獲得したチケットを確認できます。'}</Muted>}
                 <Button label="クーポン一覧を見る" onPress={() => navigateTab('特典')} style={s.homeRewardsButton} />
               </View>
-              <Notices notices={notices} />{store && <RuleNote store={store} />}
+              {store && <RuleNote store={store} />}
             </>}
             {!staffVisible && tab === '会員証' && membership()}{!staffVisible && tab === '特典' && couponList()}{!staffVisible && tab === 'お店' && shopPage()}
           </ScrollView>
@@ -702,7 +755,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       </Pressable>)}</View>}
     </View>
     <Sheet visible={activeSheet !== null} title={sheetTitle} onBack={returnToSectionRoot} onClose={closeSheet} disabled={navigationBusy}
-      pageKey={activeSheet === 'legal' ? `legal:${legal}` : activeSheet === 'coupon' ? `coupon:${coupon?.id}` : activeSheet ?? 'closed'} scopeKey={user?.uid ?? 'public'}>
+      pageKey={activeSheet === 'legal' ? `legal:${legal}` : activeSheet === 'coupon' ? `coupon:${coupon?.id}` : activeSheet === 'notice' ? `notice:${noticeView?.id ?? 'all'}` : activeSheet ?? 'closed'} scopeKey={user?.uid ?? 'public'}>
       {activeSheet === 'menu' && <>
       {user ? <>
         <Text style={styles.body}>{user.email}</Text><Muted>{user.emailVerified ? 'メール確認済み' : 'メール未確認'}</Muted><Text selectable style={styles.muted}>ログインID（スタッフ権限の登録用）{`\n`}{user.uid}</Text>
@@ -748,6 +801,18 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       }} />
       </>}
       {activeSheet === 'message' && <Text accessibilityRole="alert" style={styles.body}>{message}</Text>}
+      {activeSheet === 'notice' && <>
+        {noticeView?.id ? openedNotice ? <View testID="notice-detail" style={{ gap: 14 }}>
+          <Heading>{openedNotice.title}</Heading><Muted>{date(openedNotice.updatedAt)}</Muted>
+          <Text selectable style={styles.body}>{openedNotice.body}</Text>
+          {noticesFailure && <Muted>最新の情報を確認できませんでした。前回取得した内容を表示しています。</Muted>}
+          <Button label="お知らせ一覧を見る" variant="secondary" onPress={() => setNoticeView({ id: null })} />
+        </View> : noticesLoading ? <><ActivityIndicator color={theme.green} /><Muted>お知らせを読み込んでいます</Muted></>
+          : <><Muted>{noticesFailure ? 'お知らせを確認できませんでした。もう一度更新してください。' : 'このお知らせは掲載を終了したか、現在は表示できません。'}</Muted>
+            <Button label="お知らせを再読み込み" onPress={() => { void refreshNotices(true); }} /></>
+          : <Notices notices={notices} error={noticesFailure} />}
+        {user?.emailVerified && member && api.commerce && <PushNotificationSettings controller={notifications.controller} snapshot={notifications.snapshot} />}
+      </>}
     </Sheet>
   </SafeAreaView></ScreenScrollProvider></ScreenNavigationProvider>;
 }

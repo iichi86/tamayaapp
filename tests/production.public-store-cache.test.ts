@@ -79,4 +79,15 @@ describe('public store startup cache', () => {
     expect(publicStoreSnapshot({ ...value, reward: { ...value.reward, stampsRequired: 0 } }, 'tamaya')).toBeNull();
     expect(publicStoreSnapshot({ ...value, reward: { ...value.reward, minimumPurchaseYen: -1 } }, 'tamaya')).toBeNull();
   });
+
+  it('keeps legacy caches valid and projects only validated public regular hours', () => {
+    const value = store();
+    const { businessHours, ...legacy } = value;
+    expect(publicStoreSnapshot(legacy, 'tamaya')).toEqual(legacy);
+    expect(publicStoreSnapshot({ ...value, businessHours: { ...businessHours, token: 'private-hours-marker' } }, 'tamaya')).toEqual(value);
+    for (const hours of [null, { opensAt: '19:00', closesAt: '10:00', closedWeekdays: [1] },
+      { opensAt: '10:00', closesAt: '19:00', closedWeekdays: [8] }]) {
+      expect(publicStoreSnapshot({ ...value, businessHours: hours }, 'tamaya')).toBeNull();
+    }
+  });
 });

@@ -3,7 +3,7 @@
     "name": "むさしの玉屋 会員アプリ",
     "slug": "tamaya-members-demo",
     "owner": "oneight",
-    "version": "1.5.1",
+    "version": "1.6.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "ios": {

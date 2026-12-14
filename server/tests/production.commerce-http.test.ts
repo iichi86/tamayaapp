@@ -101,7 +101,7 @@ describe('in-store pickup HTTP readiness', () => {
   it('accepts pickup without any payment gateway or push configuration', async () => {
     const { app, commerceDb } = await setup({ commerce: { pushEnabled: false } });
     const capabilities = (await app.inject({ url: base + '/capabilities' })).json();
-    expect(capabilities).toEqual({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: false, pushTestEnabled: false, chatEnabled: true, pickupLifecycleReady: false, pickupLifecycleVersion: 1, pickupPolicyVersion: PICKUP_POLICY_VERSION, unavailableReason: null });
+    expect(capabilities).toEqual({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: false, pushTestEnabled: false, noticePushEnabled: false, chatEnabled: true, pickupLifecycleReady: false, pickupLifecycleVersion: 1, pickupPolicyVersion: PICKUP_POLICY_VERSION, unavailableReason: null });
     expect(capabilities).not.toHaveProperty('paymentsReady');
     expect(capabilities).not.toHaveProperty('paymentMethods');
     const response = await app.inject({ method: 'POST', url: memberPath, headers, payload: requestBody });

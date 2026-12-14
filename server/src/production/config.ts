@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { StoreInfo } from '../../../shared/contracts.js';
+import { isStoreCalendarRegular } from '../../../shared/storeCalendar.js';
 
 export class ProductionConfigurationError extends Error {}
 
@@ -119,6 +120,7 @@ export function loadStoreConfiguration(config: ProductionConfig): StoreInfo {
     || !Number.isSafeInteger(raw.reward.redemptionMinimumPurchaseYen) || raw.reward.redemptionMinimumPurchaseYen < 0 || raw.reward.redemptionMinimumPurchaseYen > 100_000_000
     || raw.reward.dailyLimit !== 1 || raw.reward.timeZone !== 'Asia/Tokyo'
     || !Array.isArray(raw.products) || !Array.isArray(raw.reward.eligibleProducts)
+    || (raw.businessHours !== undefined && !isStoreCalendarRegular(raw.businessHours))
     || (raw.reward.stampEligibleProducts !== undefined && (!Array.isArray(raw.reward.stampEligibleProducts) || raw.reward.stampEligibleProducts.some((value) => typeof value !== 'string' || !value.trim())))) {
     throw new ProductionConfigurationError('店舗設定ファイルの必須項目を確認してください。');
   }
