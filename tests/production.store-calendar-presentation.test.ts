@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calendarDateLabel, calendarDayHours, calendarMonthCells, calendarMonthLabel, calendarStatusLabel } from '../src/production/storeCalendarPresentation';
+import { calendarDateLabel, calendarDayHours, calendarMonthCells, calendarMonthWeeks, calendarMonthLabel, calendarStatusLabel } from '../src/production/storeCalendarPresentation';
 
 describe('business calendar presentation', () => {
   it('aligns real dates under Sunday through Saturday without showing adjacent month dates', () => {
@@ -18,9 +18,26 @@ describe('business calendar presentation', () => {
     expect(short).toHaveLength(28);
     expect(short[0]).toBe('2026-02-01');
   });
+  it('builds complete seven-day weeks for every month shape, keeping blanks in their weekday columns', () => {
+    for (const year of [2026, 2027, 2028]) for (let number = 1; number <= 12; number++) {
+      const month = `${year}-${String(number).padStart(2, '0')}`;
+      const weeks = calendarMonthWeeks(month);
+      expect(weeks.length).toBeGreaterThanOrEqual(4);
+      expect(weeks.length).toBeLessThanOrEqual(6);
+      expect(weeks.flat()).toEqual(calendarMonthCells(month));
+      for (const week of weeks) {
+        expect(week).toHaveLength(7);
+        week.forEach((date, column) => {
+          if (date) expect(new Date(`${date}T00:00:00.000Z`).getUTCDay()).toBe(column);
+        });
+      }
+    }
+    expect(calendarMonthWeeks('2026-12')[2][2]).toBe('2026-12-15');
+    expect(calendarMonthWeeks('2027-12')[2][3]).toBe('2027-12-15');
+  });
   it('does not normalize invalid dates or malformed month input into a different calendar', () => {
     for (const value of ['', '2026-13', '2026-00', '2026-2', '2026/12', '2026-12-01']) {
-      expect(calendarMonthCells(value)).toEqual([]); expect(calendarMonthLabel(value)).toBe('');
+      expect(calendarMonthCells(value)).toEqual([]); expect(calendarMonthWeeks(value)).toEqual([]); expect(calendarMonthLabel(value)).toBe('');
     }
     for (const value of ['2026-02-29', '2026-04-31', '2026-12-32', '2026-1-1']) expect(calendarDateLabel(value)).toBe('');
   });
@@ -29,6 +46,8 @@ describe('business calendar presentation', () => {
     expect(calendarDateLabel('2027-01-01')).toBe('2027年1月1日（金）');
     expect(calendarDateLabel('2028-02-29')).toBe('2028年2月29日（火）');
     expect(calendarDateLabel('2026-03-08')).toBe('2026年3月8日（日）');
+    expect(calendarDateLabel('2026-12-15')).toBe('2026年12月15日（火）');
+    expect(calendarDateLabel('2027-12-15')).toBe('2027年12月15日（水）');
   });
   it('never labels an unknown day as open or shows old hours on a closed day', () => {
     expect(calendarStatusLabel({ status: 'unknown' })).toBe('未設定');

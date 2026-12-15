@@ -9,6 +9,11 @@ export function calendarMonthCells(month: string): (string | null)[] {
   return cells;
 }
 
+export function calendarMonthWeeks(month: string): (string | null)[][] {
+  const cells = calendarMonthCells(month);
+  return Array.from({ length: cells.length / 7 }, (_, index) => cells.slice(index * 7, index * 7 + 7));
+}
+
 export function calendarMonthLabel(month: string): string {
   if (!isCalendarMonth(month)) return '';
   const [year, number] = month.split('-').map(Number);

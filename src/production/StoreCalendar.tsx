@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CALENDAR_FUTURE_MONTHS, CALENDAR_PAST_MONTHS, currentCalendarMonth, isCalendarDate, japanCalendarDate, regularCalendarDay, shiftCalendarMonth, type StoreCalendarApi, type StoreCalendarDay, type StoreCalendarMonth } from '../../shared/storeCalendar';
 import { Button, Card, Heading, Muted, styles, theme } from '../ui';
-import { calendarDateLabel, calendarDayHours, calendarMonthCells, calendarMonthLabel, calendarStatusLabel } from './storeCalendarPresentation';
+import { calendarDateLabel, calendarDayHours, calendarMonthWeeks, calendarMonthLabel, calendarStatusLabel } from './storeCalendarPresentation';
 
 /** Public information only. Hidden tabs and stale reads cannot publish a month. */
 export function useStoreCalendarMonth(api: StoreCalendarApi, month: string, active: boolean, refreshKey = 0, onPermissionLost?: (cause: unknown) => void) {
@@ -67,7 +67,7 @@ export function CalendarMonthView({ month, data, selectedDate, onSelectDate, onC
   const earlier = adjacentMonth(month, -1), later = adjacentMonth(month, 1);
   const previous = earlier && earlier >= firstMonth && earlier <= lastMonth ? earlier : null;
   const next = later && later >= firstMonth && later <= lastMonth ? later : null;
-  const cells = calendarMonthCells(month);
+  const weeks = calendarMonthWeeks(month);
   return <View style={s.month}>
     <View style={s.monthHeading}>
       <Pressable accessibilityRole="button" accessibilityLabel="前の月を表示" disabled={navigationDisabled || !previous}
@@ -78,9 +78,10 @@ export function CalendarMonthView({ month, data, selectedDate, onSelectDate, onC
     </View>
     {month !== currentCalendarMonth() && <Button label="今月を表示" variant="ghost" disabled={navigationDisabled} style={{ minHeight: 48, paddingVertical: 8 }} onPress={() => { if (!navigationDisabled) onChangeMonth(currentCalendarMonth()); }} />}
     {data?.ready && <>
-    <View style={s.week}>{['日', '月', '火', '水', '木', '金', '土'].map(day => <Text key={day} style={s.weekday}>{day}</Text>)}</View>
+    <View testID="calendar-weekdays" style={s.week}>{['日', '月', '火', '水', '木', '金', '土'].map(day => <Text key={day} style={s.weekday}>{day}</Text>)}</View>
     <View style={s.grid}>
-      {cells.map((date, index) => {
+      {/* Explicit seven-cell rows keep native layout rounding from wrapping Saturday. */}
+      {weeks.map((week, weekIndex) => <View key={`week-${weekIndex}`} testID={`calendar-week-${weekIndex}`} style={s.weekRow}>{week.map((date, index) => {
         if (!date) return <View key={`empty-${index}`} style={s.cellSpace} />;
         const day = calendarDayAt(data, date), selected = date === selectedDate;
         const hours = calendarDayHours(day);
@@ -92,7 +93,7 @@ export function CalendarMonthView({ month, data, selectedDate, onSelectDate, onC
           <View style={[s.dayNumberWrap, date === today && s.todayRing]}><Text maxFontSizeMultiplier={1.5} style={[s.dayNumber, day.status === 'closed' && s.closedText]}>{Number(date.slice(-2))}</Text></View>
           <Text maxFontSizeMultiplier={1.5} style={[s.cellStatus, day.status === 'closed' && s.closedText]}>{day.status === 'open' ? '営' : day.status === 'closed' ? '休' : '未'}</Text>
         </Pressable>;
-      })}
+      })}</View>)}
     </View>
     <View style={s.legend}><Text style={s.legendText}>営：営業</Text><Text style={[s.legendText, s.closedText]}>休：休業</Text><Text style={s.legendText}>未：未設定</Text><Text style={s.legendText}>○：今日</Text></View>
     </>}
@@ -137,9 +138,9 @@ export const storeCalendarStyles = StyleSheet.create({
   monthButton: { minWidth: 48, minHeight: 48, borderWidth: 1, borderColor: theme.line, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.pale },
   monthArrow: { fontFamily: theme.bodyFont, fontSize: 27, lineHeight: 32, color: theme.green },
   monthTitle: { flexShrink: 1, textAlign: 'center', fontFamily: theme.bodyFont, fontSize: 20, lineHeight: 30, color: theme.ink, fontWeight: '600' },
-  week: { flexDirection: 'row', paddingTop: 8 }, weekday: { width: '14.285714%', textAlign: 'center', fontFamily: theme.bodyFont, fontSize: 13, lineHeight: 23, color: theme.muted },
-  grid: { flexDirection: 'row', flexWrap: 'wrap' }, cellSpace: { width: '14.285714%', minHeight: 58 },
-  cell: { width: '14.285714%', minHeight: 58, paddingVertical: 4, borderWidth: 1, borderColor: theme.white, borderRadius: 9, alignItems: 'center', justifyContent: 'center', gap: 1 },
+  week: { flexDirection: 'row', paddingTop: 8 }, weekday: { flex: 1, minWidth: 0, textAlign: 'center', fontFamily: theme.bodyFont, fontSize: 13, lineHeight: 23, color: theme.muted },
+  grid: { flexDirection: 'column' }, weekRow: { flexDirection: 'row' }, cellSpace: { flex: 1, minWidth: 0, minHeight: 58, borderWidth: 1, borderColor: 'transparent' },
+  cell: { flex: 1, minWidth: 0, minHeight: 58, paddingVertical: 4, borderWidth: 1, borderColor: theme.white, borderRadius: 9, alignItems: 'center', justifyContent: 'center', gap: 1 },
   selectedCell: { borderColor: theme.green, backgroundColor: theme.pale }, closedCell: { backgroundColor: '#FBECEF' },
   dayNumberWrap: { minWidth: 27, minHeight: 27, borderWidth: 1, borderColor: 'transparent', borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, todayRing: { borderColor: theme.green },
   dayNumber: { fontFamily: theme.bodyFont, fontSize: 16, lineHeight: 24, color: theme.ink, fontWeight: '600' },
