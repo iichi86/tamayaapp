@@ -50,16 +50,19 @@ function apiFor(account: string): StoreCalendarApi {
   };
 }
 let setActive = (_active: boolean) => {};
+let setFrameWidth = (_width: number | null) => {};
 let refresh = () => {};
 let switchAccount = () => {};
 function Fixture() {
   const [active, updateActive] = useState(!query.has('hidden'));
   const [account, updateAccount] = useState(actor);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [frameWidth, updateFrameWidth] = useState<number | null>(null);
   const api = useMemo(() => apiFor(account), [account]);
   setActive = updateActive; refresh = () => setRefreshKey(value => value + 1);
+  setFrameWidth = updateFrameWidth;
   switchAccount = () => { actor = actor === 'calendar-a' ? 'calendar-b' : 'calendar-a'; busy = false; updateAccount(actor); };
-  return <View style={{ maxWidth: 390, width: '100%', alignSelf: 'center', padding: 10, gap: 8 }}>
+  return <View style={{ maxWidth: 390, width: frameWidth ?? '100%', alignSelf: 'center', padding: 10, gap: 8 }}>
     <Text>営業日の確認用画面</Text>
     {query.has('staff') ? <StaffBusinessCalendar api={api} accountKey={account} active={active} onBusyChange={value => {
       busyEvents.push({ actor: account, busy: value }); if (account === actor) busy = value;
@@ -69,11 +72,13 @@ function Fixture() {
 declare global { interface Window { storeCalendarFixture: {
   state(): { reads: typeof reads; writes: typeof writes; busy: boolean; busyEvents: typeof busyEvents; actor: string; pendingReads: number[]; pendingSaves: number[] };
   active(active: boolean): void; refresh(): void; switchAccount(): void; holdSaves(value: boolean): void;
+  frameWidth(width: number | null): void;
   releaseRead(id: number): void; releaseSave(id: number, result?: string): void;
 } } }
 window.storeCalendarFixture = {
   state: () => ({ reads: clone(reads), writes: clone(writes), busy, busyEvents: clone(busyEvents), actor, pendingReads: [...pendingReads.keys()], pendingSaves: [...pendingSaves.keys()] }),
   active: value => setActive(value), refresh: () => refresh(), switchAccount: () => switchAccount(), holdSaves: value => { holdSaves = value; },
+  frameWidth: width => setFrameWidth(width),
   releaseRead: id => { const resolve = pendingReads.get(id); pendingReads.delete(id); resolve?.(); },
   releaseSave: (id, result = 'success') => { const resolve = pendingSaves.get(id); pendingSaves.delete(id); resolve?.(result); },
 };
