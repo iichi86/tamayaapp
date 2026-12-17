@@ -11,7 +11,8 @@ import { chromium } from 'playwright';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const result = await build({
   configFile: false, root, logLevel: 'error',
-  resolve: { extensions: ['.web.tsx', '.web.ts', '.web.js', '.tsx', '.ts', '.js', '.jsx', '.json'], alias: [{ find: /^react-native$/, replacement: 'react-native-web' }, { find: /^react-native-svg$/, replacement: path.join(root, 'node_modules/react-native-svg/lib/module/elements.web.js') }, { find: /^.*\/NativeSvgSoundModule(?:\.js)?$/, replacement: path.join(root, 'tests/fixtures/svg-sound-web.ts') }, { find: /^@react-native\/assets-registry\/registry$/, replacement: path.join(root, 'node_modules/react-native-web/dist/modules/AssetRegistry/index.js') }] },
+  resolve: { extensions: ['.web.tsx', '.web.ts', '.web.js', '.tsx', '.ts', '.js', '.jsx', '.json'], alias: [{ find: /^react-native$/, replacement: 'react-native-web' },
+      { find: /^expo-crypto$/, replacement: path.join(root, 'tests/fixtures/menu-layout-crypto-web.ts') }, { find: /^react-native-svg$/, replacement: path.join(root, 'node_modules/react-native-svg/lib/module/elements.web.js') }, { find: /^.*\/NativeSvgSoundModule(?:\.js)?$/, replacement: path.join(root, 'tests/fixtures/svg-sound-web.ts') }, { find: /^@react-native\/assets-registry\/registry$/, replacement: path.join(root, 'node_modules/react-native-web/dist/modules/AssetRegistry/index.js') }] },
   define: { 'process.env.NODE_ENV': JSON.stringify('development'), __DEV__: 'true', global: 'globalThis' },
   build: { write: false, minify: false, lib: { entry: path.join(root, 'tests/fixtures/commerce-ui-entry.tsx'), name: 'CommerceUiFixture', formats: ['iife'] } },
 });
@@ -38,7 +39,7 @@ async function pageFor(query = '', width = 390, section = query.includes('seed=n
   const page = await browser.newPage({ viewport: { width, height: 1000 } });
   page.setDefaultTimeout(10_000);
   await page.goto(base + '/' + query);
-  await page.getByRole('button', { name: query.includes('view=staff') ? '取り置き管理を更新' : '最新状態に更新', exact: true }).waitFor();
+  await page.getByTestId('permission-lost').waitFor();
   if (query.includes('view=staff')) {
     if (section !== 'contents' && !query.includes('staffSection=')) await openStaffWorkspace(page, section === 'reservations' ? 'requests' : section);
   } else if (section === 'reservations') await showReservations(page);
@@ -184,7 +185,7 @@ try {
     assert.equal(first.input.customerName, 'テスト会員'); assert.equal(first.input.customerPhone, '09012345678');
     assert.equal('totalAmountYen' in first.input, false);
     await page.evaluate(() => window.commerceFixture.approve('order-new-1'));
-    await page.getByRole('button', { name: '最新状態に更新', exact: true }).click();
+    await page.evaluate(() => window.commerceFixture.refresh());
     await hasText(page, '取り置き確定'); await hasText(page, 'お名前：テスト会員');
     await hasText(page, '電話番号：09012345678'); await noOnlinePayment(page);
     await page.screenshot({ path: path.join(captures, 'customer-approved-390.png'), fullPage: true });
@@ -199,7 +200,7 @@ try {
     await fillContact(page, '切替前の氏名', '09099998888');
     await page.getByLabel('お店への連絡（任意）', { exact: true }).fill('private-form-a');
     await page.evaluate(() => window.commerceFixture.delayRead());
-    await page.getByRole('button', { name: '最新状態に更新', exact: true }).click();
+    await page.evaluate(() => window.commerceFixture.refresh());
     await page.waitForFunction(() => window.commerceFixture.state().pendingRead);
     await page.getByTestId('switch-account').click();
     await showReservations(page); await hasText(page, 'ご連絡：customer-bだけの連絡');
@@ -227,7 +228,7 @@ try {
   await check('disabled reservations cannot submit despite independent payment-free configuration', async () => {
     const page = await pageFor('?seed=none');
     await page.evaluate(() => window.commerceFixture.disable());
-    await page.getByRole('button', { name: '最新状態に更新', exact: true }).click();
+    await page.evaluate(() => window.commerceFixture.refresh());
     await hasText(page, '取り置き受付は準備中です');
     assert(await page.getByRole('button', { name: 'いちご大福を選ぶ', exact: true }).isDisabled());
     assert.equal((await state(page)).calls.filter((call) => call.name === 'request').length, 0); await page.close();
@@ -236,7 +237,7 @@ try {
     for (const query of ['', '?view=staff']) {
       const page = await pageFor(query);
       await page.evaluate(() => window.commerceFixture.legacyPaymentState('order-a'));
-      await page.getByRole('button', { name: query ? '取り置き管理を更新' : '最新状態に更新', exact: true }).click();
+      await page.evaluate(() => window.commerceFixture.refresh());
       await hasText(page, '店舗にご確認ください'); await noOnlinePayment(page);
       assert.equal(await page.getByRole('button', { name: 'お渡し完了にする', exact: true }).count(), 0); await page.close();
     }
@@ -244,7 +245,7 @@ try {
   await check('a previous server without the store-payment mode cannot open the new request form', async () => {
     const page = await pageFor('?seed=none');
     await page.evaluate(() => window.commerceFixture.legacyCapabilities());
-    await page.getByRole('button', { name: '最新状態に更新', exact: true }).click();
+    await page.evaluate(() => window.commerceFixture.refresh());
     await hasText(page, '取り置き受付は準備中です');
     assert(await page.getByRole('button', { name: 'いちご大福を選ぶ', exact: true }).isDisabled()); await noOnlinePayment(page); await page.close();
   });
@@ -254,7 +255,7 @@ try {
     await page.evaluate(() => window.commerceFixture.changePrice());
     await page.getByRole('button', { name: 'この内容で取り置きを依頼', exact: true }).click();
     await hasText(page, '商品を更新してください');
-    await page.getByRole('button', { name: '最新状態に更新', exact: true }).click();
+    await page.evaluate(() => window.commerceFixture.refresh());
     await hasText(page, '商品情報を更新しました。価格と内容をご確認ください。'); await hasText(page, '1個 400円（税込）');
     await page.getByRole('button', { name: 'この内容で取り置きを依頼', exact: true }).click(); await hasText(page, 'お店の確認待ち');
     assert.equal((await state(page)).calls.filter((call) => call.name === 'request').at(-1).input.expectedOfferVersion, 4); await page.close();
@@ -273,7 +274,7 @@ try {
   await check('permission loss removes private staff contacts and notifies the parent', async () => {
     const page = await pageFor('?view=staff'); await hasText(page, 'お名前：予約者A');
     await page.evaluate(() => window.commerceFixture.revokeStaff());
-    await page.getByRole('button', { name: '取り置き管理を更新', exact: true }).click(); await hasText(page, 'スタッフ権限がありません。');
+    await page.evaluate(() => window.commerceFixture.refresh()); await hasText(page, 'スタッフ権限がありません。');
     const text = await page.locator('body').innerText();
     for (const contact of ['予約者A', '09011112222', '予約者B', '08033334444']) assert(!text.includes(contact));
     assert.equal(await page.getByRole('button', { name: '取り置きを承認する', exact: true }).count(), 0);
@@ -290,7 +291,7 @@ try {
   await check('disabled push cannot submit a time-sale while reservations remain available', async () => {
     const page = await pageFor('?view=staff'); await openStaffWorkspace(page, 'sale');
     await page.evaluate(() => window.commerceFixture.disablePush());
-    await page.getByRole('button', { name: '取り置き管理を更新', exact: true }).click();
+    await page.evaluate(() => window.commerceFixture.refresh());
     await hasText(page, 'プッシュ通知の接続準備が完了すると配信できます。');
     assert(await page.getByRole('button', { name: 'タイムセールの実施案内を確認', exact: true }).isDisabled());
     assert.equal((await state(page)).calls.filter((call) => call.name === 'announce').length, 0); await page.close();
@@ -338,7 +339,7 @@ try {
     await send.click(); await hasText(page, '受取を相談したいです。'); assert.equal(await field.inputValue(), '');
     assert.equal(await page.getByText('受取を相談したいです。', { exact: true }).count(), 1);
     await page.evaluate(() => window.commerceFixture.duplicateChatReads());
-    await page.getByRole('button', { name: 'チャットを更新', exact: true }).click();
+    await page.evaluate(() => window.commerceFixture.refresh());
     await hasText(page, 'order-aのお店からの返答');
     assert.equal(await page.getByText('受取を相談したいです。', { exact: true }).count(), 1);
     const sent = (await state(page)).calls.filter((call) => call.name === 'chatSend');
@@ -353,7 +354,7 @@ try {
     assert.deepEqual(chronological, Array.from({ length: 52 }, (_, index) => `履歴${String(index + 1).padStart(2, '0')}`));
     const older = (await state(page)).calls.filter((call) => call.name === 'chatRead').find((call) => call.input.before);
     assert(older?.input.before, 'older page must carry an opaque message cursor');
-    await page.getByRole('button', { name: 'チャットを更新', exact: true }).click(); await hasText(page, '履歴01');
+    await page.evaluate(() => window.commerceFixture.refresh()); await hasText(page, '履歴01');
     assert.equal(await page.getByText(/^履歴\d{2}$/).count(), 52); await page.close();
   });
   await check('closing and switching accounts discard chat drafts and stale private reads', async () => {
@@ -364,7 +365,7 @@ try {
     await page.getByRole('button', { name: 'お店とのチャット', exact: true }).click(); await hasText(page, 'order-aのお客様だけの連絡');
     assert.equal(await page.getByLabel('メッセージ', { exact: true }).inputValue(), '');
     await page.evaluate(() => window.commerceFixture.delayChatRead());
-    await page.getByRole('button', { name: 'チャットを更新', exact: true }).click();
+    await page.evaluate(() => window.commerceFixture.refresh());
     await page.waitForFunction(() => window.commerceFixture.state().pendingChatRead);
     await page.getByTestId('switch-account').click(); await showReservations(page); await hasText(page, 'お名前：予約者B');
     await page.getByRole('button', { name: 'お店とのチャット', exact: true }).click(); await hasText(page, 'order-bのお客様だけの連絡');
@@ -382,14 +383,14 @@ try {
     await page.getByRole('button', { name: '送信する', exact: true }).click(); await hasText(page, 'ご連絡を確認しました。');
     assert.equal((await state(page)).calls.filter((call) => call.name === 'chatSend').at(-1).input.staffView, true);
     await page.evaluate(() => window.commerceFixture.closeChatWindow('order-a'));
-    await page.getByRole('button', { name: 'チャットを更新', exact: true }).click();
+    await page.evaluate(() => window.commerceFixture.refresh());
     await hasText(page, 'この取り置きのメッセージ受付期間は終了しました。');
     assert(await page.getByRole('button', { name: '送信する', exact: true }).isDisabled()); await page.close();
   });
   await check('staff permission loss from a chat read clears messages, drafts, and the parent private panel', async () => {
     const page = await pageFor('?view=staff'); await page.getByRole('button', { name: 'お客様とのチャット', exact: true }).first().click();
     await hasText(page, 'order-aのお客様だけの連絡'); await page.getByLabel('メッセージ', { exact: true }).fill('権限失効前の下書き');
-    await page.evaluate(() => window.commerceFixture.revokeStaff()); await page.getByRole('button', { name: 'チャットを更新', exact: true }).click();
+    await page.evaluate(() => window.commerceFixture.revokeStaff()); await page.evaluate(() => window.commerceFixture.refresh());
     await hasText(page, 'スタッフ権限がありません。');
     const text = await page.locator('body').innerText();
     for (const privateValue of ['order-aのお客様だけの連絡', '予約者A', '09011112222', '権限失効前の下書き']) assert(!text.includes(privateValue));
@@ -410,7 +411,7 @@ try {
   });
   await check('missing chat setup leaves pickup usable and never requests message data', async () => {
     const page = await pageFor(); await page.evaluate(() => window.commerceFixture.disableChat());
-    await page.getByRole('button', { name: '最新状態に更新', exact: true }).click(); await hasText(page, 'お名前：予約者A');
+    await page.evaluate(() => window.commerceFixture.refresh()); await hasText(page, 'お名前：予約者A');
     const open = page.getByRole('button', { name: 'お店とのチャット', exact: true });
     if (await open.count()) assert(await open.isDisabled());
     assert.equal((await state(page)).calls.filter((call) => call.name === 'chatRead').length, 0);
@@ -453,7 +454,7 @@ try {
       assert(openedReads.every((call) => call.input.id === id && call.input.staffView === Boolean(query)));
       await page.getByRole('button', { name: 'チャットを閉じる', exact: true }).click();
       const snapshot = await state(page);
-      await page.getByRole('button', { name: query ? '取り置き管理を更新' : '最新状態に更新', exact: true }).click();
+      await page.evaluate(() => window.commerceFixture.refresh());
       await page.waitForFunction((completed) => window.commerceFixture.state().reservationReadsCompleted > completed, snapshot.reservationReadsCompleted);
       assert.equal(await page.getByLabel('メッセージ', { exact: true }).count(), 0);
       assert.equal((await state(page)).requestedChatHandled, 1);
@@ -547,7 +548,7 @@ try {
     await page.waitForFunction(() => window.commerceFixture.state().requestedReservationHandled === 1 && window.commerceFixture.state().requestedReservationId === null && window.commerceFixture.state().requestedChatId === null);
     assert((await state(page)).calls.filter(call => call.name === 'chatRead').every(call => call.input.id === 'order-a' && call.input.staffView === false));
     await page.getByRole('button', { name: 'チャットを閉じる', exact: true }).click();
-    const snapshot = await state(page); await page.getByRole('button', { name: '最新状態に更新', exact: true }).click();
+    const snapshot = await state(page); await page.evaluate(() => window.commerceFixture.refresh());
     await page.waitForFunction(completed => window.commerceFixture.state().reservationReadsCompleted > completed, snapshot.reservationReadsCompleted);
     assert.equal(await page.getByLabel('メッセージ', { exact: true }).count(), 0);
     assert.equal((await state(page)).requestedReservationHandled, 1); await page.close();
@@ -596,7 +597,7 @@ try {
     await row.getByRole('button', { name: '自動キャンセルを停止', exact: true }).click();
     await row.getByRole('button', { name: '自動キャンセル再開の確認へ', exact: true }).waitFor();
     await page.evaluate(() => window.commerceFixture.setNow(window.commerceFixture.state().now + 11 * 60_000));
-    await page.getByRole('button', { name: '取り置き管理を更新', exact: true }).click();
+    await page.evaluate(() => window.commerceFixture.refresh());
     await row.getByRole('button', { name: '自動キャンセル再開の確認へ', exact: true }).click();
     await row.getByText('受取時刻から30分を過ぎているため、再開すると、この取り置きはすぐに自動キャンセルされます。お客様との連絡内容を確認してください。', { exact: true }).waitFor();
     assert.equal((await state(page)).rows.find(value => value.id === 'order-b').status, 'approved');
@@ -624,9 +625,9 @@ try {
   await check('past-deadline unheld reservations cannot be stopped or handed over from stale controls', async () => {
     const page = await pageFor('?view=staff&lifecycle&staffSection=requests');
     await page.evaluate(() => window.commerceFixture.setNow(window.commerceFixture.state().now + 11 * 60_000));
-    await page.getByRole('button', { name: '取り置き管理を更新', exact: true }).click();
+    await page.evaluate(() => window.commerceFixture.refresh());
     const row = page.getByTestId('staff-reservation-order-b');
-    await row.getByText('受取時刻から30分を過ぎています。最新状態に更新してください。', { exact: true }).waitFor();
+    await row.getByText('受取時刻から30分を過ぎています。画面を下に引いて最新状態を確認してください。', { exact: true }).waitFor();
     assert.equal(await row.getByRole('button', { name: '自動キャンセルを停止', exact: true }).isDisabled(), true);
     assert.equal(await row.getByRole('button', { name: 'お渡し完了にする', exact: true }).isDisabled(), true);
     await row.getByRole('button', { name: '自動キャンセルを停止', exact: true }).evaluate(element => element.click());
@@ -640,12 +641,12 @@ try {
     await page.getByRole('button', { name: '取り置きをさらに表示', exact: true }).click();
     await page.getByTestId('staff-reservation-order-b').waitFor();
     assert.equal(await page.getByRole('button', { name: '取り置きをさらに表示', exact: true }).count(), 0);
-    await page.getByRole('button', { name: '取り置き管理を更新', exact: true }).click();
+    await page.evaluate(() => window.commerceFixture.refresh());
     await page.getByTestId('staff-reservation-order-b').waitFor();
     assert.equal(await page.locator('[data-testid^="staff-reservation-"]').count(), 2);
     assert((await state(page)).calls.some(call => call.name === 'staffPage' && call.input.cursor === '1'));
     await page.evaluate(() => window.commerceFixture.revokeStaff());
-    await page.getByRole('button', { name: '取り置き管理を更新', exact: true }).click();
+    await page.evaluate(() => window.commerceFixture.refresh());
     await page.waitForFunction(() => document.querySelector('[data-testid="permission-lost"]')?.textContent === '1');
     assert.equal(await page.locator('[data-testid^="staff-reservation-"]').count(), 0); await page.close();
   });

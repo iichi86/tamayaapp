@@ -34,7 +34,8 @@ async function fillContact(page) {
 async function hasText(page, text) { await page.getByText(text, { exact: true }).first().waitFor(); }
 try {
   const result = await build({ configFile: false, root, logLevel: 'error',
-    resolve: { extensions: ['.web.tsx', '.web.ts', '.web.js', '.tsx', '.ts', '.js', '.jsx', '.json'], alias: [{ find: /^react-native$/, replacement: 'react-native-web' }, { find: /^react-native-svg$/, replacement: path.join(root, 'node_modules/react-native-svg/lib/module/elements.web.js') }, { find: /^.*\/NativeSvgSoundModule(?:\.js)?$/, replacement: path.join(root, 'tests/fixtures/svg-sound-web.ts') }, { find: /^@react-native\/assets-registry\/registry$/, replacement: path.join(root, 'node_modules/react-native-web/dist/modules/AssetRegistry/index.js') }] },
+    resolve: { extensions: ['.web.tsx', '.web.ts', '.web.js', '.tsx', '.ts', '.js', '.jsx', '.json'], alias: [{ find: /^react-native$/, replacement: 'react-native-web' },
+      { find: /^expo-crypto$/, replacement: path.join(root, 'tests/fixtures/menu-layout-crypto-web.ts') }, { find: /^react-native-svg$/, replacement: path.join(root, 'node_modules/react-native-svg/lib/module/elements.web.js') }, { find: /^.*\/NativeSvgSoundModule(?:\.js)?$/, replacement: path.join(root, 'tests/fixtures/svg-sound-web.ts') }, { find: /^@react-native\/assets-registry\/registry$/, replacement: path.join(root, 'node_modules/react-native-web/dist/modules/AssetRegistry/index.js') }] },
     define: { 'process.env.NODE_ENV': JSON.stringify('development'), __DEV__: 'true', global: 'globalThis' },
     build: { write: false, minify: false, lib: { entry: path.join(root, 'tests/fixtures/pickup-policy-ui-entry.tsx'), name: 'PickupPolicyUiFixture', formats: ['iife'] } },
   });
@@ -70,7 +71,7 @@ try {
     assert.equal(await consent(page).count(), 0);
     await submit(page).evaluate(element => element.click());
     assert.equal((await state(page)).calls.length, 0);
-    await hasText(page, '取り置きの受付ルールを確認できません。「最新状態に更新」から、もう一度ご確認ください。');
+    await hasText(page, '取り置きの受付ルールを確認できません。画面を下に引いて、もう一度ご確認ください。');
     await page.close();
   });
   await check('switching accounts or leaving a draft never carries private fields or policy consent', async () => {

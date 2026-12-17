@@ -17,6 +17,7 @@ let reservationReadsCompleted = 0;
 let requestedChatValue: string | null = null;
 let requestedChatHandled = 0;
 let requestChatTarget: (id: string | null) => void = () => {};
+let refreshScreen = () => {};
 let requestedReservationValue: string | null = null;
 let requestedReservationHandled = 0;
 let requestReservationTarget: (id: string | null) => void = () => {};
@@ -179,6 +180,7 @@ const controls = {
   delayDashboard: () => { delayNextDashboard = true; },
   resolveDashboard: () => { pendingDashboard?.(); },
   refreshDashboard: () => { void refreshDashboard(); },
+  refresh: () => refreshScreen(),
   setNow: (timestamp: number) => { fixtureNow = timestamp; },
   pauseReturnsCancelled: () => { returnPauseAsCancelled = true; },
   patchReservation: (id: string, changes: Partial<PickupReservation>) => { Object.assign(find(id), clone(changes)); },
@@ -221,6 +223,8 @@ function DashboardProbe({ account, onLost }: { account: string; onLost(): void }
 }
 
 function Fixture() {
+  const [refreshKey, setRefreshKey] = useState(0);
+  refreshScreen = () => setRefreshKey(value => value + 1);
   const [account, setAccount] = useState<string | null>(actor);
   const [lost, setLost] = useState(0);
   const [requestedId, setRequestedId] = useState<string | null>(null);
@@ -240,12 +244,12 @@ function Fixture() {
     <button data-testid="signout" onClick={() => { actor = null; setRequestedId(null); setRequestedReservationId(null); setAccount(null); }}>テストログアウト</button>
     <output data-testid="permission-lost">{lost}</output>
     <output data-testid="back-to-contents">{backToContents}</output>
-    {parameters.get('view') === 'dashboard' ? <DashboardProbe account={account ?? 'signed-out'} onLost={() => setLost(value => value + 1)} /> : staff ? <CommerceStaffPanel api={api} accountKey={account ?? 'signed-out'} initiallyOpen initialSection={initialSection}
+    {parameters.get('view') === 'dashboard' ? <DashboardProbe account={account ?? 'signed-out'} onLost={() => setLost(value => value + 1)} /> : staff ? <CommerceStaffPanel api={api} refreshKey={refreshKey} accountKey={account ?? 'signed-out'} initiallyOpen initialSection={initialSection}
       initialReservationFilter={(['today', 'overdue', 'held', 'requested', 'approved', 'history'] as const).find(value => value === parameters.get('staffFilter')) ?? 'all'}
       onBackToContents={() => setBackToContents(value => value + 1)} onPermissionLost={() => setLost((value) => value + 1)}
       requestedReservationId={requestedReservationId} onRequestedReservationHandled={requestedReservationId ? handleRequestedReservation : undefined}
       requestedChatReservationId={requestedId} onRequestedChatHandled={handleRequestedChat} />
-      : <CommerceCustomerScreen api={api} accountKey={account} canReserve={Boolean(account)}
+      : <CommerceCustomerScreen api={api} refreshKey={refreshKey} accountKey={account} canReserve={Boolean(account)}
         requestedReservationId={requestedReservationId} onRequestedReservationHandled={requestedReservationId ? handleRequestedReservation : undefined}
         requestedChatReservationId={requestedId} onRequestedChatHandled={handleRequestedChat} />}
   </div>;

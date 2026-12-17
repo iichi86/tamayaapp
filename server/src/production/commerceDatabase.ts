@@ -13,6 +13,8 @@ import { isExpoPushToken, type PushDeliveryJob, type PushDeliveryStore } from '.
 import { reservationChatNotificationCopy, reservationNotificationCopy } from './reservationNotificationCopy.js';
 import type { ServerNotice } from '../../../shared/contracts.js';
 import { noticePushSchemaReady as storeNoticePushSchemaReady } from './storeUpdatesSchema.js';
+import { menuLayoutSchemaReady as storeMenuLayoutSchemaReady, readMenuLayout, saveMenuLayoutInTransaction } from './menuLayoutDatabase.js';
+import type { MenuLayout, SaveMenuLayout } from '../../../shared/menuLayout.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const fail = (code: string, status: number, message: string): never => { throw new DomainError(code, status, message); };
@@ -73,6 +75,22 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
   }
   async noticePushSchemaReady(): Promise<boolean> {
     return await this.schemaReady() && await storeNoticePushSchemaReady(this.pool);
+  }
+  async menuLayoutSchemaReady(): Promise<boolean> { return storeMenuLayoutSchemaReady(this.pool); }
+  async getMenuLayout(storeId: string, actor?: ProductionIdentity, staffView = false): Promise<MenuLayout> {
+    if (!staffView) return readMenuLayout(this.pool, storeId);
+    return this.tx(async client => {
+      await this.authorize(client, storeId, actor!, true);
+      return readMenuLayout(client, storeId, true);
+    });
+  }
+  async saveMenuLayout(storeId: string, input: SaveMenuLayout, mutation: ProductionMutation): Promise<MenuLayout> {
+    return this.mutate(storeId, mutation, true, async ({ client, now }) => {
+      const result = await saveMenuLayoutInTransaction(client, storeId, input, now);
+      await client.query('INSERT INTO tamaya.audit_log(id,store_id,actor_uid,action,target_id,created_at) VALUES($1,$2,$3,$4,$2,$5)',
+        [randomUUID(), storeId, mutation.actor.uid, 'menu_layout_saved', now]);
+      return { result };
+    });
   }
   private async clock(client: PoolClient): Promise<Date> {
     return this.options.now?.() ?? (await client.query<{ now: Date }>('SELECT clock_timestamp() AS now')).rows[0].now;
@@ -175,9 +193,9 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
   async listOffers(storeId: string, actor?: ProductionIdentity, staffView = false): Promise<PickupOffer[]> {
     if (staffView) return this.tx(async (client) => {
       await this.authorize(client, storeId, actor!, true);
-      return (await client.query<OfferRow>('SELECT * FROM tamaya.pickup_offers WHERE store_id=$1 ORDER BY updated_at DESC,id LIMIT 100', [storeId])).rows.map(row => this.offer(row));
+      return (await client.query<OfferRow>('SELECT * FROM tamaya.pickup_offers WHERE store_id=$1 ORDER BY updated_at DESC,id LIMIT 1000', [storeId])).rows.map(row => this.offer(row));
     });
-    return (await this.pool.query<OfferRow>('SELECT * FROM tamaya.pickup_offers WHERE store_id=$1 AND published ORDER BY updated_at DESC,id LIMIT 100', [storeId])).rows.map(row => this.offer(row));
+    return (await this.pool.query<OfferRow>('SELECT * FROM tamaya.pickup_offers WHERE store_id=$1 AND published ORDER BY updated_at DESC,id LIMIT 1000', [storeId])).rows.map(row => this.offer(row));
   }
   async saveOffer(storeId: string, input: SavePickupOffer, mutation: ProductionMutation): Promise<PickupOffer> {
     if (!input || typeof input.name !== 'string' || !input.name.trim() || input.name.trim().length > 80 || typeof input.description !== 'string' || input.description.length > 1000

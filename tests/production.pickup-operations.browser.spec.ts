@@ -1,4 +1,5 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { pullToRefresh } from './helpers/pull-to-refresh.mjs';
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -147,7 +148,7 @@ test('customer accepts the new rule, staff stop cancellation, and a held overdue
     const past = new Date(Date.now() - 40 * 60_000);
     try { await pool.query("UPDATE tamaya.pickup_reservations SET desired_pickup_at=$2 WHERE store_id='tamaya' AND id=$1", [booking.id, past]); }
     finally { await pool.end(); }
-    await staff.page.getByRole('button', { name: '取り置き管理を更新', exact: true }).click();
+    await pullToRefresh(staff.page, 'staff-scroll');
     await expect(row.getByRole('button', { name: 'お渡し完了にする', exact: true })).toBeVisible();
     expect((await dashboard()).counts.held).toBeGreaterThanOrEqual(1);
     await staff.page.setViewportSize({ width: 320, height: 1000 });

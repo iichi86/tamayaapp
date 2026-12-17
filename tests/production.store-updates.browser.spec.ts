@@ -1,4 +1,5 @@
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test';
+import { pullToRefresh } from './helpers/pull-to-refresh.mjs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -304,7 +305,7 @@ test('calendar saves block parent exits, preserve a pickup, enforce versions and
     expect(reset.status).toBe(200); const restored = await reset.json() as StoreCalendarDay;
     expect(restored).toMatchObject({ source: 'regular', version: 3, note: '' });
     const refreshed = staff.page.waitForResponse(response => calendarRequest(response.url()) && response.request().method() === 'GET');
-    await publicCalendar.getByRole('button', { name: '営業日を更新', exact: true }).click();
+    await pullToRefresh(staff.page);
     expect((await refreshed).status()).toBe(200);
     await expect(publicCalendar.getByTestId('calendar-day-details').getByText(openNote, { exact: true })).toHaveCount(0);
     expect(await currentBooking()).toEqual(before); expect(reservationWrites).toBe(0);
@@ -360,7 +361,8 @@ test('a deleted announcement cannot return from an older public read when the fo
     // The staff list is already loaded. A root refresh keeps that workspace
     // mounted, so deletion can finish while its older public read is pending.
     await staff.page.getByRole('button', { name: 'アカウントと設定を開く', exact: true }).click();
-    await staff.page.getByTestId('sheet-scroll').getByRole('button', { name: '最新の情報に更新', exact: true }).click();
+    await pullToRefresh(staff.page, 'sheet-scroll');
+    await staff.page.getByRole('button', { name: '閉じる', exact: true }).click();
     await expect(staff.page.getByRole('dialog')).toHaveCount(0);
     await expect.poll(() => captured).toBe(true);
     await remove.click();
@@ -380,7 +382,7 @@ test('a deleted announcement cannot return from an older public read when the fo
     await staff.page.getByRole('button', { name: 'お客さんの画面へ', exact: true }).click();
     await expect(staff.page.getByRole('tab', { name: 'ホーム', exact: true })).toHaveAttribute('aria-selected', 'true');
     await expect(qr(staff.page)).toBeVisible();
-    await expect(staff.page.getByRole('button', { name: '再読み込み', exact: true }), 'A notice-only refresh error must not cover the usable QR').toHaveCount(0);
+    await expect(staff.page.getByTestId('refresh-error'), 'A notice-only refresh error must not cover the usable QR').toHaveCount(0);
     await expect(staff.page.getByText(title, { exact: true }), 'The old response and failed replacement must never resurrect the deleted announcement').toHaveCount(0);
     expect((await publicNotices()).some(item => item.id === notice.id)).toBe(false);
   } finally { release(); releaseFailures(); await staff.context.close(); }

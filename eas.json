@@ -37,7 +37,7 @@
     "update": {
       "extends": "production",
       "ios": {
-        "metadataPath": "deployment/store.update-1.6.1.json"
+        "metadataPath": "deployment/store.update-1.7.0.json"
       }
     }
   }

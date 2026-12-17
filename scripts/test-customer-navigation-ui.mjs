@@ -32,6 +32,7 @@ try {
   const result = await build({ configFile: false, root, logLevel: 'error',
     resolve: { extensions: ['.web.tsx', '.web.ts', '.web.js', '.tsx', '.ts', '.js', '.jsx', '.json'], alias: [
       { find: /^react-native$/, replacement: 'react-native-web' },
+      { find: /^expo-crypto$/, replacement: path.join(root, 'tests/fixtures/menu-layout-crypto-web.ts') },
       { find: /^react-native-svg$/, replacement: path.join(root, 'node_modules/react-native-svg/lib/module/elements.web.js') },
       { find: /^.*\/NativeSvgSoundModule(?:\.js)?$/, replacement: path.join(root, 'tests/fixtures/svg-sound-web.ts') },
       { find: /^@react-native\/assets-registry\/registry$/, replacement: path.join(root, 'node_modules/react-native-web/dist/modules/AssetRegistry/index.js') },
@@ -57,7 +58,7 @@ try {
     const date = await input(page, '受取希望日（YYYY-MM-DD）').inputValue();
     await page.getByRole('checkbox').click();
     await page.evaluate(() => window.customerNavigationFixture.delayOfferRead());
-    await page.getByRole('button', { name: '最新状態に更新', exact: true }).click();
+    await page.evaluate(() => window.customerNavigationFixture.refresh());
     await page.waitForFunction(() => window.customerNavigationFixture.pending().offers);
     await page.getByRole('button', { name: '商品一覧に戻る', exact: true }).scrollIntoViewIfNeeded();
     const target = await back(page).boundingBox(); assert(target && target.y >= 0 && target.y + target.height <= 64 && target.height >= 48);

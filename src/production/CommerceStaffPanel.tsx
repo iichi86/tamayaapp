@@ -1,14 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { CommerceApi, CommerceCapabilities, PickupOffer, PickupReservation, SavePickupOffer, TimeSaleInput, PickupStaffDashboard, StaffReservationFilter } from '../../shared/commerce';
-import { Button, Card, Heading, Muted, Tag, styles, theme } from '../ui';
+import type { MenuLayout, SaveMenuLayout } from '../../shared/menuLayout';
+import { Button, Card, Heading, Muted, styles, theme } from '../ui';
 import { CommerceField, ReservationDetails, commerceStyles } from './CommerceUi';
-import { isCommerceAccessError, mergeReservation, positiveWholeNumber, yen, pickupDateTime, reservationStatusLabel } from './commercePresentation';
+import { isCommerceAccessError, mergeReservation, positiveWholeNumber, pickupDateTime, reservationStatusLabel } from './commercePresentation';
 import { ReservationChat } from './ReservationChat';
 import { StaffManagementContents } from './StaffManagementContents';
 import { PickupIllustration } from './PickupIllustration';
 import { BackButton } from '../components/BackButton';
 import { useScreenBack, useScreenScroll } from './ScreenNavigation';
+import { MenuProductGrid } from './MenuProductGrid';
+import { StaffMenuLayoutEditor } from './StaffMenuLayoutEditor';
 
 
 function mergeRows(current: PickupReservation[], incoming: PickupReservation[]) {
@@ -59,6 +62,11 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
   const [filter, setFilter] = useState<StaffReservationFilter>(initialReservationFilter);
   const [capabilities, setCapabilities] = useState<CommerceCapabilities | null>(null);
   const [offers, setOffers] = useState<PickupOffer[]>([]);
+  const [menuLayout, setMenuLayout] = useState<MenuLayout | null>(null);
+  const [menuLayoutFailure, setMenuLayoutFailure] = useState<string | null>(null);
+  const [menuLayoutEditing, setMenuLayoutEditing] = useState(false);
+  const [menuLayoutConflict, setMenuLayoutConflict] = useState(false);
+  const [menuReadKey, setMenuReadKey] = useState(0);
   const [reservations, setReservations] = useState<PickupReservation[]>([]);
   const [dashboard, setDashboard] = useState<PickupStaffDashboard | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -92,6 +100,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
   requestedChat.current = { id: requestedId, openChat: Boolean(requestedChatReservationId), handled: onRequestedReservationHandled ?? onRequestedChatHandled };
   const alive = useRef(true);
   const generation = useRef(0);
+  const menuMutationEpoch = useRef(0);
   const lock = useRef(false);
   const chatLock = useRef(false);
   const busyCallback = useRef(onBusyChange); busyCallback.current = onBusyChange;
@@ -115,13 +124,17 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
   }
 
   function onChatSendingChange(sending: boolean) {
+    const completed = chatLock.current && !sending;
     chatLock.current = sending;
-    if (sending) { generation.current++; refreshPending.current = true; }
+    if (sending) { generation.current++; menuMutationEpoch.current++; refreshPending.current = true; }
     busyCallback.current?.(lock.current || sending);
     if (!alive.current) return;
     setChatBusy(sending);
     if (sending) setLoading(false);
-    else if (!lock.current && refreshPending.current) { refreshPending.current = false; void refresh(); }
+    else {
+      if (completed) setMenuReadKey(value => value + 1);
+      if (!lock.current && refreshPending.current) { refreshPending.current = false; void refresh(); }
+    }
   }
 
   useEffect(() => { alive.current = true; return () => { alive.current = false; generation.current++; }; }, []);
@@ -130,9 +143,9 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
     if (!alive.current) return;
     setError(cause instanceof Error ? cause.message : '店舗の取り置き情報を確認できませんでした。もう一度更新してください。');
     if (isCommerceAccessError(cause)) {
-      generation.current++;
+      generation.current++; menuMutationEpoch.current++;
       setLoading(false);
-      setBlocked(true); setOffers([]); setReservations([]); setDashboard(null); setNextCursor(null); setTotal(0); setEditing(null); setSalePreview(null); setResumeReservation(null); setExpandedIds([]);
+      setBlocked(true); setOffers([]); setMenuLayout(null); setMenuLayoutEditing(false); setReservations([]); setDashboard(null); setNextCursor(null); setTotal(0); setEditing(null); setSalePreview(null); setResumeReservation(null); setExpandedIds([]);
       setOpenChatId(null);
       consumeRequestedTarget(); focusedRef.current = null;
       setFocusedReservationId(null);
@@ -204,11 +217,28 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
     finally { if (isCurrent()) setLoading(false); }
   }, [api, report, filter]);
 
+  // The catalog layout is independent of bookings and never blocks their reads.
+  useEffect(() => {
+    if (!open || section !== 'products' || blocked || busy || !api.getMenuLayout) return;
+    let current = true;
+    const epoch = menuMutationEpoch.current;
+    const isCurrent = () => current && alive.current && menuMutationEpoch.current === epoch && !lock.current && !chatLock.current;
+    void api.getMenuLayout(true).then(value => {
+      if (!isCurrent()) return;
+      setMenuLayout(value); setMenuLayoutFailure(null);
+    }).catch(cause => {
+      if (!isCurrent()) return;
+      if (isCommerceAccessError(cause)) report(cause);
+      else setMenuLayoutFailure('メニューの表示設定を確認できませんでした。画面を下に引いて、もう一度確認してください。');
+    });
+    return () => { current = false; };
+  }, [api, open, section, blocked, busy, refreshKey, menuReadKey, report]);
+
   useEffect(() => {
     if (requestedId && !lock.current && !chatLock.current) {
       rememberProductDraft();
       loadedPages.current = 1; setOpen(true); setSection('requests'); setFilter('all'); setOpenChatId(null); focusedRef.current = null; setFocusedReservationId(null); setResumeReservation(null);
-      setEditing(null); setSalePreview(null); scroll?.restore(0);
+      setEditing(null); setMenuLayoutEditing(false); setSalePreview(null); scroll?.restore(0);
     }
   }, [requestedId, busy]);
   const previousRefresh = useRef<{ run: typeof refresh; key: number; target: string | null; open: boolean } | null>(null);
@@ -280,7 +310,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
 
   async function run(work: () => Promise<void>) {
     if (lock.current || chatLock.current || blocked) return;
-    lock.current = true; generation.current++;
+    lock.current = true; generation.current++; menuMutationEpoch.current++;
     busyCallback.current?.(true);
     setBusy(true); setLoading(false); setError(null); setMessage(null);
     try { await work(); }
@@ -289,7 +319,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
       lock.current = false;
       busyCallback.current?.(chatLock.current);
       if (alive.current) {
-        setBusy(false);
+        setBusy(false); setMenuReadKey(value => value + 1);
         if (refreshPending.current) { refreshPending.current = false; void refresh(); }
       }
     }
@@ -315,6 +345,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
     const previous = productDrafts.current.get(offer === 'new' ? 'new' : offer.id);
     const draft = previous?.version === (offer === 'new' ? null : offer.version) ? previous : null;
     setEditing(offer);
+    setMenuLayoutEditing(false);
     setName(draft?.name ?? (offer === 'new' ? '' : offer.name));
     setDescription(draft?.description ?? (offer === 'new' ? '' : offer.description));
     setPrice(draft?.price ?? (offer === 'new' ? '' : String(offer.priceYen)));
@@ -338,6 +369,20 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
     setEditing(null);
     if (!input) scroll?.restore(productReturnPosition.current);
     setMessage(saved.published ? capabilities?.reservationsEnabled ? '商品を保存し、お客様に公開しました。' : '商品を公開設定で保存しました。取り置き受付は準備中です。' : '商品を下書きとして保存しました。');
+  }
+
+  async function saveMenuLayout(input: SaveMenuLayout) {
+    if (!api.saveMenuLayout || !menuLayout?.ready) return;
+    try {
+      const saved = await api.saveMenuLayout(input);
+      if (!alive.current) return;
+      setMenuLayout(saved); setMenuLayoutConflict(false); setMenuLayoutEditing(false);
+      scroll?.restore(productReturnPosition.current);
+      setMessage('分類・並び順・表示列数を保存しました。お客様と店舗の一覧に反映されます。');
+    } catch (cause) {
+      if (alive.current && typeof cause === 'object' && cause !== null && 'status' in cause && cause.status === 409) setMenuLayoutConflict(true);
+      throw cause;
+    }
   }
 
   async function decide(reservation: PickupReservation, decision: 'approve' | 'reject') {
@@ -409,7 +454,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
     sectionPositions.current = {}; detailPositions.current.clear();
     loadedPages.current = 1;
     setFilter('all'); setExpandedIds([]);
-    setSection('contents'); setFocusedReservationId(null); setOpenChatId(null); setEditing(null); setSalePreview(null); setResumeReservation(null);
+    setSection('contents'); setFocusedReservationId(null); setOpenChatId(null); setEditing(null); setMenuLayoutEditing(false); setSalePreview(null); setResumeReservation(null);
     setError(null); setMessage(null);
     scroll?.restore(0);
     onBackToContents?.();
@@ -419,7 +464,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
     if (lock.current || chatLock.current || busy || blocked) return;
     consumeRequestedTarget(); focusedRef.current = null;
     rememberProductDraft(); sectionPositions.current[section] = scroll?.capture() ?? 0;
-    setSection(next); setEditing(null); setOpenChatId(null); setFocusedReservationId(null); setSalePreview(null); setResumeReservation(null);
+    setSection(next); setEditing(null); setMenuLayoutEditing(false); setOpenChatId(null); setFocusedReservationId(null); setSalePreview(null); setResumeReservation(null);
     setError(null); setMessage(null); scroll?.restore(sectionPositions.current[next] ?? 0);
   }
 
@@ -454,7 +499,6 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
         <Button label="目次へ戻る" variant="ghost" disabled={busy} onPress={returnToContents} />
         <Text style={s.breadcrumb}>店舗の管理 ／ {sectionTitle}</Text>
       </View>}
-      <Button label="取り置き管理を更新" variant="ghost" loading={loading} disabled={busy} onPress={() => { void refresh(); }} />
       {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
       {message && <Text accessibilityRole="alert" style={commerceStyles.message}>{message}</Text>}
       {capabilities && !capabilities.schemaReady && <Muted>{capabilities.unavailableReason ?? '取り置き管理は準備中です。'}</Muted>}
@@ -509,7 +553,7 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
               }
             }} />}
           {held ? <View style={s.operationalNotice}><PickupIllustration kind="held" size={34} /><Text style={s.operationalText}>自動キャンセル停止中。お客様との連絡後、お渡し状況を確認してください。</Text></View>
-            : overdue ? <View style={s.operationalNotice}><PickupIllustration kind="overdue" size={34} /><Text style={s.overdueText}>{elapsed ? '受取時刻から30分を過ぎています。最新状態に更新してください。' : '受取時刻を過ぎています。お客様との連絡状況をご確認ください。'}</Text></View> : null}
+            : overdue ? <View style={s.operationalNotice}><PickupIllustration kind="overdue" size={34} /><Text style={s.overdueText}>{elapsed ? '受取時刻から30分を過ぎています。画面を下に引いて最新状態を確認してください。' : '受取時刻を過ぎています。お客様との連絡状況をご確認ください。'}</Text></View> : null}
           {reservation.lifecycle && isActive && !held && deadline !== null && !elapsed && <Muted>自動キャンセルまであと{Math.max(1, Math.ceil((deadline - now) / 60_000))}分 ／ {pickupDateTime(reservation.lifecycle.autoCancelAt)}まで</Muted>}
           <ReservationChat api={api} accountKey={accountKey} reservationId={reservation.id} staffView
             enabled={capabilities.chatEnabled === true} open={openChatId === reservation.id} disabled={busy || blocked}
@@ -548,8 +592,15 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
 
         {section === 'products' && <View style={commerceStyles.inner}>
         <Heading>メニューリスト</Heading>
-        <Muted>お菓子の名前・説明・税込単価を登録します。ここでは商品の掲載内容だけを編集します。</Muted>
+        <Muted>お菓子を種類ごとにまとめて、見やすい並び方にできます。取り置きのお返事は別の画面で行います。</Muted>
+        {menuLayoutFailure && <Text accessibilityRole="alert" style={styles.error}>{menuLayoutFailure}</Text>}
+        {menuLayoutEditing && menuLayout?.ready ? <StaffMenuLayoutEditor layout={menuLayout} offers={offers} busy={busy} conflict={menuLayoutConflict}
+          onConflictReset={() => setMenuLayoutConflict(false)} onSave={input => run(() => saveMenuLayout(input))}
+          onCancel={() => { if (lock.current || chatLock.current || busy) return; setMenuLayoutEditing(false); setError(null); scroll?.restore(productReturnPosition.current); }} /> : <>
         <Button label="お菓子を追加する" variant="secondary" disabled={!canEdit} onPress={() => edit('new')} />
+        <Button label="分類・並び方を編集" variant="secondary" disabled={!canEdit || !menuLayout?.ready || !api.saveMenuLayout}
+          onPress={() => { if (lock.current || chatLock.current || busy || !menuLayout?.ready) return; rememberProductDraft(); productReturnPosition.current = scroll?.capture() ?? 0; setEditing(null); setMenuLayoutConflict(false); setMenuLayoutEditing(true); setError(null); setMessage(null); scroll?.restore(0); }} />
+        {menuLayout && !menuLayout.ready && <Muted>分類の編集は準備中です。商品は横2列で表示しています。</Muted>}
         {editing && <View style={commerceStyles.inset}>
           <CommerceField label="商品名" value={name} onChange={setName} maxLength={80} editable={!busy} />
           <CommerceField label="商品の説明" value={description} onChange={setDescription} maxLength={1000} multiline editable={!busy} />
@@ -558,15 +609,9 @@ function StaffCommerceSession({ api, accountKey, initiallyOpen = false, initialS
           <Button label="商品を保存する" disabled={busy || !name.trim() || !price.trim()} loading={busy} onPress={() => { void run(() => save()); }} />
           <Button label="編集を閉じる" variant="ghost" disabled={busy} onPress={closeProductEditor} />
         </View>}
-        {offers.map((offer) => <View key={offer.id} style={commerceStyles.inset}>
-          <Tag tone={offer.published ? 'green' : 'muted'}>{offer.published ? '公開中' : '下書き・非公開'}</Tag>
-          <Text style={commerceStyles.productTitle}>{offer.name}</Text>
-          {offer.description ? <Muted>{offer.description}</Muted> : null}
-          <Text style={styles.body}>{yen(offer.priceYen)}（税込）</Text>
-          <Button label={`${offer.name}を編集`} variant="secondary" disabled={!canEdit} onPress={() => edit(offer)} />
-          <Button label={offer.published ? `${offer.name}を非公開にする` : `${offer.name}を公開する`} variant="ghost" disabled={!canEdit}
-            onPress={() => { void run(() => save({ id: offer.id, expectedVersion: offer.version, name: offer.name, description: offer.description, priceYen: offer.priceYen, published: !offer.published })); }} />
-        </View>)}
+        <MenuProductGrid offers={offers} layout={menuLayout} staffView disabled={!canEdit} onSelect={offer => edit(offer)}
+          onTogglePublished={offer => { void run(() => save({ id: offer.id, expectedVersion: offer.version, name: offer.name, description: offer.description, priceYen: offer.priceYen, published: !offer.published })); }} />
+        </>}
         </View>}
 
         {section === 'sale' && <View style={commerceStyles.inner}>

@@ -64,7 +64,7 @@ function Fixture() {
   switchAccount = () => { actor = actor === 'calendar-a' ? 'calendar-b' : 'calendar-a'; busy = false; updateAccount(actor); };
   return <View style={{ maxWidth: 390, width: frameWidth ?? '100%', alignSelf: 'center', padding: 10, gap: 8 }}>
     <Text>営業日の確認用画面</Text>
-    {query.has('staff') ? <StaffBusinessCalendar api={api} accountKey={account} active={active} onBusyChange={value => {
+    {query.has('staff') ? <StaffBusinessCalendar api={api} accountKey={account} active={active} refreshKey={refreshKey} onBusyChange={value => {
       busyEvents.push({ actor: account, busy: value }); if (account === actor) busy = value;
     }} /> : <StoreCalendar api={api} active={active} refreshKey={refreshKey} />}
   </View>;

@@ -199,8 +199,7 @@ function ReservationChatSession({ api, reservationId, staffView = false, refresh
 
   return <View style={s.session}>
     <Muted>受取日時などの変更は、お店の返答をご確認ください。メッセージを送るだけでは予約内容は変わりません。</Muted>
-    <Button label="チャットを更新" variant="ghost" loading={reading && !loadingOlder && !quietRead} disabled={!active || disabled || reading || sending || blocked.current}
-      onPress={() => { void loadPage(); }} />
+    {reading && !loadingOlder && !quietRead && <Muted>メッセージを確認しています。</Muted>}
     {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     {history.nextCursor && <Button label="以前のメッセージを読む" variant="secondary" loading={loadingOlder}
       disabled={!active || disabled || reading || sending || blocked.current} onPress={() => { void loadPage(true); }} />}

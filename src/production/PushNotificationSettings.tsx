@@ -42,9 +42,6 @@ export function PushNotificationSettings({ controller, snapshot }: {
             : snapshot.test.state === 'failed' ? <Text style={styles.error}>{pushTestFailureMessage(snapshot.test.errorCode)}</Text>
             : <Muted>{['accepted', 'delivered'].includes(snapshot.test.state) ? '配信サービスへの引き渡しを確認しました。端末での受信は、まだ確認できていません。' : '配信を待っています。'}</Muted>}
           <Muted>アプリを開いたままの状態と、ホーム画面・ロック画面で通知が表示されるか確認してください。集中モードや端末の設定により、バナーが表示されない場合があります。</Muted>
-          {!snapshot.test.deviceReceipt && !['delivered', 'failed'].includes(snapshot.test.state)
-            && <Button label="配信状況を再確認" variant="secondary" disabled={snapshot.testChecking || snapshot.testBusy}
-              onPress={() => { void controller.refreshTestStatus(); }} />}
         </View>}
         {snapshot.testError && <Text accessibilityRole="alert" style={styles.error}>{snapshot.testError}</Text>}
       </>}

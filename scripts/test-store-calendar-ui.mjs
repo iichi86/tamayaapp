@@ -69,6 +69,7 @@ try {
   const result = await build({ configFile: false, root, logLevel: 'error',
     resolve: { extensions: ['.web.tsx', '.web.ts', '.web.js', '.tsx', '.ts', '.js', '.jsx', '.json'], alias: [
       { find: /^react-native$/, replacement: 'react-native-web' },
+      { find: /^expo-crypto$/, replacement: path.join(root, 'tests/fixtures/menu-layout-crypto-web.ts') },
       { find: /^react-native-svg$/, replacement: path.join(root, 'node_modules/react-native-svg/lib/module/elements.web.js') },
       { find: /^.*\/NativeSvgSoundModule(?:\.js)?$/, replacement: path.join(root, 'tests/fixtures/svg-sound-web.ts') },
       { find: /^@react-native\/assets-registry\/registry$/, replacement: path.join(root, 'node_modules/react-native-web/dist/modules/AssetRegistry/index.js') },
@@ -154,9 +155,9 @@ try {
     assert.equal((await state(page)).writes.length, 1); assert.equal((await state(page)).writes[0].input.expectedVersion, 0);
     assert.equal(await next(page).isDisabled(), true); assert.equal(await input(page, 'お客様へのご案内').inputValue(), '未保存のご案内');
     await page.evaluate(() => window.storeCalendarFixture.releaseSave(1, 'conflict'));
-    await page.getByText('ほかの端末で営業日が変更されました。「営業日の最新情報を確認」で最新の内容を読み込んでから、もう一度設定してください。', { exact: true }).waitFor();
+    await page.getByText('ほかの端末で営業日が変更されました。画面を下に引いて最新の内容を読み込んでから、もう一度設定してください。', { exact: true }).waitFor();
     assert.equal((await state(page)).busy, false); assert.equal(await save(page).isDisabled(), true); assert.equal(await input(page, 'お客様へのご案内').inputValue(), '未保存のご案内');
-    await page.getByRole('button', { name: '営業日の最新情報を確認', exact: true }).click();
+    await page.evaluate(() => window.storeCalendarFixture.refresh());
     await page.waitForFunction(() => document.querySelector('[aria-label="お客様へのご案内"]')?.value === '別端末で設定されたご案内');
     assert.equal(await save(page).isDisabled(), false); await page.getByRole('button', { name: '休業', exact: true }).click();
     await input(page, 'お客様へのご案内').fill('臨時休業の確認'); await page.evaluate(() => window.storeCalendarFixture.holdSaves(false)); await save(page).click();

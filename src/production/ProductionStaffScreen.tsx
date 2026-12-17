@@ -17,6 +17,7 @@ import { usePickupDashboard } from './usePickupDashboard';
 import { BackButton } from '../components/BackButton';
 import { ScreenScrollProvider, useRestorableScrollView, useScreenBack } from './ScreenNavigation';
 import { StaffBusinessCalendar } from './StaffBusinessCalendar';
+import { usePullToRefresh } from './usePullToRefresh';
 
 interface Props {
   api: ProductionApi;
@@ -76,7 +77,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<MemberSummary[]>([]);
   const [searched, setSearched] = useState(false);
-  const [member, setMember] = useState<ServerMember | null>(null);
+  const [member, setMemberState] = useState<ServerMember | null>(null);
   const [notices, setNotices] = useState<ServerNotice[]>([]);
   const removedNoticeIds = useRef(new Set<string>());
   const [accounts, setAccounts] = useState<StaffAccount[]>([]);
@@ -95,6 +96,9 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   const busy = operationBusy || commerceBusy || calendarBusy;
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [localRefreshKey, setLocalRefreshKey] = useState(0);
+  const childRefreshKey = commerceRefreshKey + localRefreshKey;
   const [permissionLost, setPermissionLost] = useState(false);
   const lock = useRef(false);
   const commerceLock = useRef(false);
@@ -109,6 +113,14 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   const editingRef = useRef(editing); editingRef.current = editing;
   const handledRequestedRoute = useRef<string | null>(null);
   const handledRootReset = useRef(resetToRootKey);
+  const pendingPullRefresh = useRef(false);
+  const memberRef = useRef(member); memberRef.current = member;
+  const memberReadVersion = useRef(0);
+  const setMember = useCallback((value: ServerMember | null) => {
+    memberReadVersion.current++;
+    memberRef.current = value;
+    setMemberState(value);
+  }, []);
 
   useEffect(() => {
     noticeDrafts.current.clear();
@@ -139,7 +151,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
 
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; refreshVersion.current++; };
+    return () => { alive.current = false; refreshVersion.current++; memberReadVersion.current++; };
   }, []);
 
   const reportError = useCallback((cause: unknown) => {
@@ -163,7 +175,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   }, [onError]);
 
   const pickup = usePickupDashboard({ api: api.commerce, accountKey: staff.uid, enabled: !permissionLost,
-    refreshKey: commerceRefreshKey, onPermissionLost: reportError });
+    refreshKey: childRefreshKey, onPermissionLost: reportError });
 
   const refresh = useCallback(async () => {
     const version = ++refreshVersion.current;
@@ -182,6 +194,40 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
     if (failure) reportError(failure.reason);
   }, [api, staff.role, reportError]);
 
+  async function pullRefresh() {
+    if (permissionLost) return;
+    if (lock.current || commerceLock.current || calendarLock.current) { pendingPullRefresh.current = true; return; }
+    pendingPullRefresh.current = false;
+    setRefreshing(true); setError(null); setLocalRefreshKey(value => value + 1);
+    const selectedId = memberRef.current?.id;
+    const readVersion = ++memberReadVersion.current;
+    const isCurrentMemberRead = () => alive.current && memberReadVersion.current === readVersion
+      && memberRef.current?.id === selectedId && !lock.current && !commerceLock.current && !calendarLock.current;
+    try {
+      await Promise.all([
+        refresh(), onChanged(),
+        ...(selectedId ? [api.staffMember(selectedId).then(value => {
+          if (!isCurrentMemberRead()) return;
+          if (value.id !== selectedId) throw new Error('会員情報の取得結果を確認できませんでした。画面を下に引いて更新してください。');
+          setMember(value);
+        }).catch(cause => { if (isCurrentMemberRead()) throw cause; })] : []),
+      ]);
+    } catch (cause) { reportError(cause); }
+    finally { if (alive.current) setRefreshing(false); }
+  }
+
+  useEffect(() => {
+    if (!busy && pendingPullRefresh.current) void pullRefresh();
+  }, [busy]);
+
+  const previousExternalRefresh = useRef(commerceRefreshKey);
+  useEffect(() => {
+    if (previousExternalRefresh.current === commerceRefreshKey) return;
+    previousExternalRefresh.current = commerceRefreshKey;
+    if (lock.current || commerceLock.current || calendarLock.current) { pendingPullRefresh.current = true; return; }
+    void refresh().catch(reportError);
+  }, [commerceRefreshKey, refresh, reportError]);
+
   // Publish the mutation result first. A slow notice/statistics refresh must not
   // hold up the next customer or turn a successful award into a failed action.
   function refreshAfterChange() {
@@ -192,6 +238,9 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
 
   async function run(operation: () => Promise<void>) {
     if (lock.current || commerceLock.current || calendarLock.current || permissionLost) return;
+    // A pre-action member snapshot cannot replace a later stamp/redemption,
+    // even when its response arrives after this action has already unlocked.
+    memberReadVersion.current++;
     lock.current = true;
     busyCallback.current?.(true);
     setBusy(true);
@@ -230,7 +279,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
       if (isAccessError(cause)) reportError(cause);
     }).finally(() => { if (current && alive.current) setNoticeCapabilitiesChecked(true); });
     return () => { current = false; };
-  }, [api.commerce, workspace, permissionLost, reportError]);
+  }, [api.commerce, workspace, permissionLost, reportError, childRefreshKey]);
 
   async function search() {
     const value = query.trim();
@@ -411,6 +460,8 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
     label: '店舗管理の最初の画面に戻る', priority: confirmation !== null || editing !== null ? 100 : 10 });
   const noticeNeedsRefresh = Boolean(editing?.id && noticePushEnabled
     && (!Number.isSafeInteger(editing.expectedVersion) || (editing.expectedVersion ?? 0) < 1));
+  const pullToRefresh = usePullToRefresh({ refreshing, enabled: !disabled,
+    onRefresh: () => { void pullRefresh(); }, isAtTop: () => staffScroll.controller.capture() <= 0 });
 
   return (
     <ScreenScrollProvider controller={staffScroll.controller}>
@@ -423,6 +474,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
       onContentSizeChange={staffScroll.onContentSizeChange}
       scrollEventThrottle={16}
       contentContainerStyle={s.content}
+      {...pullToRefresh} alwaysBounceVertical
       keyboardShouldPersistTaps="handled"
       automaticallyAdjustKeyboardInsets
     >
@@ -443,17 +495,17 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
       ) : (
         <>
           {workspace === 'contents' && <>
-            {pickup.error && <View style={s.errorBox}><Muted>{pickup.error}</Muted><Button label="取り置き件数を更新" variant="secondary" onPress={() => { void pickup.refresh(); }} /></View>}
+            {pickup.error && <View style={s.errorBox}><Muted>{pickup.error}</Muted><Muted>画面を下に引いて更新できます。</Muted></View>}
             <StaffManagementContents entries={contents} onSelect={openWorkspace} disabled={disabled} />
             {pickup.dashboard && <Muted>取り置き件数の確認日時 {dateTime(pickup.dashboard.now)}</Muted>}
           </>}
           {api.commerce && commerceWorkspace && <CommerceStaffPanel key={staff.uid + ':' + workspace} api={api.commerce} accountKey={staff.uid}
             initiallyOpen initialSection={workspace === 'today' || workspace === 'overdue' || workspace === 'held' ? 'requests' : workspace}
             initialReservationFilter={workspace === 'today' || workspace === 'overdue' || workspace === 'held' ? workspace : 'all'}
-            onBackToContents={returnToContents} refreshKey={commerceRefreshKey}
+            onBackToContents={returnToContents} refreshKey={childRefreshKey}
             onBusyChange={onCommerceBusyChange}
             onChanged={async () => { void pickup.refresh(); await onChanged(); }} onPermissionLost={reportError} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedChatHandled} />}
-          {workspace === 'calendar' && (api.calendar ? <StaffBusinessCalendar api={api.calendar} accountKey={staff.uid}
+          {workspace === 'calendar' && (api.calendar ? <StaffBusinessCalendar api={api.calendar} accountKey={staff.uid} refreshKey={childRefreshKey}
             onBusyChange={onCalendarBusyChange} onPermissionLost={reportError} />
             : <Card><Heading>営業日カレンダー</Heading><Muted>営業日カレンダーは準備中です。</Muted></Card>)}
           {(workspace === 'contents' || workspace === 'members') && <>
@@ -468,14 +520,6 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
             ))}
           </View>
           <Muted>「本日」の件数は日本時間で表示しています。</Muted>
-          <Button label="最新の情報に更新" variant="ghost" disabled={disabled} loading={busy} onPress={() => {
-            void run(async () => {
-              await refresh();
-              await pickup.refresh();
-              if (member) setMember(await api.staffMember(member.id));
-              await onChanged();
-            });
-          }} />
           </>}
           {workspace === 'members' && <>
           {!store.reward.operationsEnabled && (
@@ -577,7 +621,6 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
             {!noticeCapabilitiesChecked ? <Muted>お知らせ通知の準備状況を確認しています。</Muted>
               : !noticePushEnabled && <Muted>{noticeCapabilitiesError ? '通知の設定を確認できませんでした。通知なしで掲載できます。' : 'お知らせのプッシュ通知は準備中です。通知なしで掲載できます。'}</Muted>}
             <Button label="お知らせを追加" variant="secondary" disabled={disabled || !noticeCapabilitiesChecked} onPress={() => openNoticeEditor()} />
-            <Button label="お知らせ一覧を更新" variant="ghost" disabled={disabled} onPress={() => { void run(refresh); }} />
             {notices.length === 0 && <Muted>公開中のお知らせはありません。</Muted>}
             {notices.map((notice) => (
               <View key={notice.id} style={s.section}>
@@ -720,7 +763,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
                 </Pressable>
                 <Muted>「お店のお知らせ」を受け取る設定のお客様へ、プッシュ通知を予約します。端末の設定などにより、通知が表示されない場合があります。</Muted>
                 <Muted>通知をオフにして保存すると、アプリ内のお知らせ掲載だけを更新します。</Muted>
-                {noticeNeedsRefresh && <Muted>掲載するには、お知らせ一覧を更新してから、もう一度編集を開いてください。</Muted>}
+                {noticeNeedsRefresh && <Muted>掲載するには、いったん編集を閉じて画面を下に引いて更新し、もう一度編集を開いてください。</Muted>}
               </>}
               <Button label={editing?.notify && noticePushEnabled ? '掲載して通知する' : 'お知らせを保存'} loading={busy} disabled={disabled || noticeNeedsRefresh || !editing?.title.trim() || !editing?.body.trim()} onPress={() => {
                 const input = editing;

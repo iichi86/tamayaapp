@@ -3,7 +3,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import type { ServerNotice, StoreInfo } from '../../shared/contracts';
+import type { ServerMember, ServerNotice, StoreInfo } from '../../shared/contracts';
 import type { CommerceApi } from '../../shared/commerce';
 import type { ProductionApi } from '../../src/production/ports';
 import { ProductionStaffScreen } from '../../src/production/ProductionStaffScreen';
@@ -23,10 +23,43 @@ let rows: ServerNotice[] = [{ id: 'notice-fixture', title: '既存のお知ら�
 const calls: Parameters<ProductionApi['saveNotice']>[0][] = [];
 let busy = false, exits = 0, changes = 0, hold = false;
 let pending: (() => void) | null = null;
+let memberRecord: ServerMember = {
+  id: 'member-fixture', number: '000001', nickname: '会員確認用', stamps: 2,
+  createdAt: '2026-12-01T00:00:00.000Z', stampHistory: [],
+  coupons: [{ id: 'coupon-fixture', issuedAt: '2026-12-01T00:00:00.000Z', expiresAt: '2027-03-01T00:00:00.000Z',
+    usedAt: null, status: 'available', benefit: { kind: 'item', label: '確認用の生菓子特典' }, eligibleProducts: ['確認用のお菓子'],
+    combinationRule: '併用できます', policyVersion: 'fixture', redemptionMinimumPurchaseYen: 0 }],
+};
+let holdMemberRead = false, memberReadCount = 0, stampWrites = 0, couponWrites = 0;
+let pendingMemberRead: (() => void) | null = null;
 const commerce = { getCapabilities: async () => ({ schemaReady: true, reservationsEnabled: false, paymentMode: 'in_store', pushEnabled: true,
   chatEnabled: false, unavailableReason: null, ...(query.has('missing') ? {} : { noticePushEnabled: !query.has('legacy') }) }) } as CommerceApi;
-const api = {
+const apiMethods: Partial<ProductionApi> = {
   commerce, stats: async () => ({ members: 1, stampsToday: 0, redemptionsToday: 0 }), notices: async () => clone(rows),
+  staffMembers: async () => [{ id: memberRecord.id, number: memberRecord.number, nickname: memberRecord.nickname, stamps: memberRecord.stamps }],
+  staffMember: async () => {
+    memberReadCount++;
+    const snapshot = clone(memberRecord);
+    if (holdMemberRead) {
+      holdMemberRead = false;
+      await new Promise<void>(resolve => { pendingMemberRead = () => { pendingMemberRead = null; resolve(); }; });
+    }
+    return snapshot;
+  },
+  grantVisitStamp: async () => {
+    stampWrites++;
+    memberRecord = { ...memberRecord, stamps: memberRecord.stamps + 1, stampHistory: [
+      ...memberRecord.stampHistory, { id: 'stamp-fixture', createdAt: new Date().toISOString(),
+        japanDate: new Date(Date.now() + 9 * 60 * 60_000).toISOString().slice(0, 10), purchaseAmountYen: null },
+    ] };
+    return { member: clone(memberRecord), coupon: null };
+  },
+  redeemCoupon: async () => {
+    couponWrites++;
+    const coupon = { ...memberRecord.coupons[0], status: 'used' as const, usedAt: new Date().toISOString() };
+    memberRecord = { ...memberRecord, coupons: [coupon] };
+    return { member: clone(memberRecord), coupon: clone(coupon) };
+  },
   saveNotice: async (input: Parameters<ProductionApi['saveNotice']>[0]) => {
     calls.push(clone(input));
     if (hold) { hold = false; await new Promise<void>(resolve => { pending = () => { pending = null; resolve(); }; }); }
@@ -36,11 +69,14 @@ const api = {
       ...(input.notify ? { push: { queued: true, recipients: 3 } } : {}) };
     rows = [saved, ...rows.filter(row => row.id !== saved.id)]; return clone(saved);
   },
-} as ProductionApi;
+};
+const api = apiMethods as ProductionApi;
 const fixture = {
-  state: () => ({ calls: clone(calls), busy, exits, changes, pending: Boolean(pending) }),
+  state: () => ({ calls: clone(calls), busy, exits, changes, pending: Boolean(pending),
+    pendingMemberRead: Boolean(pendingMemberRead), memberReadCount, stampWrites, couponWrites }),
   holdSave: () => { hold = true; }, releaseSave: () => pending?.(),
   restoreVersion: () => { rows[0].version = 3; },
+  holdMemberRead: () => { holdMemberRead = true; }, releaseMemberRead: () => pendingMemberRead?.(),
 };
 declare global { interface Window { staffNoticeFixture: typeof fixture } }
 window.staffNoticeFixture = fixture;

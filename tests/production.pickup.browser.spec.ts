@@ -1,4 +1,5 @@
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { pullToRefresh } from './helpers/pull-to-refresh.mjs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -77,7 +78,7 @@ async function staffPickup(page: Page) {
   await page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'お店の管理', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'お客様からの取り置き依頼', exact: true }).click();
-  await expect(page.getByRole('button', { name: '取り置き管理を更新', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'お客様からの取り置き依頼', exact: true })).toBeVisible();
 }
 async function pickupFields(page: Page, customerName: string, phone: string, quantity = '1') {
   const date = new Date(Date.now() + 2 * 86_400_000 + 9 * 3_600_000).toISOString().slice(0, 10);
@@ -183,14 +184,14 @@ test('real customer contact, staff approval and collection use store payment wit
     await expect(staff.page.getByRole('button', { name: 'お渡し完了にする', exact: true })).toBeVisible();
     await noOnlinePayment(staff.page);
 
-    await customer.page.getByRole('button', { name: '最新状態に更新', exact: true }).click();
+    await pullToRefresh(customer.page);
     await expect(customer.page.getByText('取り置き確定', { exact: true })).toBeVisible();
     await expect(customer.page.getByText('お受け取りの際にこの画面をご提示ください。お支払いは店頭でお願いします。', { exact: true })).toBeVisible();
     expect((await reservations(customerToken)).find(row => row.id === reservation.id)?.status).toBe('approved');
 
     await staff.page.getByRole('button', { name: 'お渡し完了にする', exact: true }).click();
     await expect(staff.page.getByText('お受け取り済み', { exact: true })).toBeVisible();
-    await customer.page.getByRole('button', { name: '最新状態に更新', exact: true }).click();
+    await pullToRefresh(customer.page);
     await expect(customer.page.getByText('お受け取り済み', { exact: true })).toBeVisible();
     expect((await reservations(customerToken)).find(row => row.id === reservation.id)?.status).toBe('collected');
     expect(customer.paymentCalls).toEqual([]); expect(staff.paymentCalls).toEqual([]);
@@ -229,7 +230,7 @@ test('required contact validation prevents submission and a rejected request nev
     await staff.page.getByRole('button', { name: '今回はお断りする', exact: true }).click();
     await expect(staff.page.getByText('今回はお受けできませんでした', { exact: true })).toBeVisible();
     await expect(staff.page.getByRole('button', { name: 'お渡し完了にする', exact: true })).toHaveCount(0);
-    await customer.page.getByRole('button', { name: '最新状態に更新', exact: true }).click();
+    await pullToRefresh(customer.page);
     await expect(customer.page.getByText('今回はお受けできませんでした', { exact: true })).toBeVisible();
     expect((await reservations(otherToken)).find(row => row.id === reservation.id)?.status).toBe('rejected');
     await noOnlinePayment(customer.page); await noOnlinePayment(staff.page);
@@ -359,7 +360,7 @@ test('private reservation chat reaches another staff session and replies without
     expect(replyResult.status()).toBe(200);
     expect(await replyResult.json()).toMatchObject({ reservationId: reservation.id, senderRole: 'staff', text: staffText });
 
-    await customer.page.getByRole('button', { name: 'チャットを更新', exact: true }).click();
+    await pullToRefresh(customer.page);
     await expect(customer.page.getByText(staffText, { exact: true })).toBeVisible();
     const afterReply = (await reservations(chatToken)).find(row => row.id === reservation.id)!;
     expect(afterReply).toMatchObject({ status: 'requested', version: reservation.version });
@@ -390,7 +391,7 @@ test('private reservation chat reaches another staff session and replies without
     // Conversation does not approve an order or invalidate the decision version.
     await staffReservation.getByRole('button', { name: '取り置きを承認する', exact: true }).click();
     await expect(staffReservation.getByText('取り置き確定', { exact: true })).toBeVisible();
-    await customer.page.getByRole('button', { name: '最新状態に更新', exact: true }).click();
+    await pullToRefresh(customer.page);
     await expect(customer.page.getByText('取り置き確定', { exact: true })).toBeVisible();
     expect((await reservations(chatToken)).find(row => row.id === reservation.id)?.status).toBe('approved');
     await noOnlinePayment(customer.page); await noOnlinePayment(staff.page);

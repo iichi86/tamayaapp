@@ -128,7 +128,6 @@ export function StoreCalendar({ api, active = true, refreshKey = 0 }: { api: Sto
       {isCalendarDate(selectedDate) && <CalendarDayDetails day={calendarDayAt(calendar.data, selectedDate)} />}
       <Muted>表示は日本時間です。臨時の変更もこのカレンダーでご確認ください。</Muted>
     </> : !calendar.loading && !calendar.error ? <Muted>営業日カレンダーは準備中です。営業時間はお店の情報をご確認ください。</Muted> : null}
-    <Button label="営業日を更新" variant="secondary" loading={calendar.loading} disabled={!active} onPress={() => { void calendar.load(); }} />
   </Card>;
 }
 
