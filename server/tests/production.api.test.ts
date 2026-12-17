@@ -26,7 +26,7 @@ describe('production API boundary', () => {
   it('reports amountless capability only when the live database is migrated', async () => {
     const { options, db } = setup();
     const app = await createProductionApp(options);
-    expect((await app.inject({ url: '/health' })).json().features).toEqual({ amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true, operationalAudit: false, commerceApiVersion: 3, pushTestVersion: 1, distinctReservationNotifications: true, pickupLifecycleVersion: 1, pickupLifecycleReady: false, birthdayRewardsVersion: 1, birthdayRewardsReady: false, commerceSchemaReady: false, commerceChatReady: false, noticePushVersion: 1, noticePushReady: false, calendarVersion: 1, calendarReady: false });
+    expect((await app.inject({ url: '/health' })).json().features).toEqual({ amountlessStampReady: true, noticeDeletion: true, embeddedMemberQr: true, operationalAudit: false, commerceApiVersion: 3, pushTestVersion: 1, distinctReservationNotifications: true, pickupLifecycleVersion: 1, pickupLifecycleReady: false, birthdayRewardsVersion: 1, birthdayRewardsReady: false, commerceSchemaReady: false, commerceChatReady: false, noticePushVersion: 1, noticePushReady: false, calendarVersion: 1, calendarReady: false, menuLayoutVersion: 1, menuLayoutReady: false });
     vi.mocked(db.amountlessStampReady).mockResolvedValue(false);
     const health = await app.inject({ url: '/health' });
     expect(health.statusCode).toBe(200);

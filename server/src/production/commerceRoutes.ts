@@ -4,6 +4,7 @@ import type {
   RequestPickupReservation, SavePickupOffer, TimeSaleInput, PushTestCategory, StaffReservationPageInput, SetReservationAutoCancelPaused,
 } from '../../../shared/commerce.js';
 import { commerceRoutes, PICKUP_POLICY_VERSION, PICKUP_LIFECYCLE_VERSION } from '../../../shared/commerce.js';
+import { emptyMenuLayout, MENU_LAYOUT_MAX_OFFERS, MENU_LAYOUT_MAX_SECTIONS, MENU_LAYOUT_TITLE_LENGTH, MENU_LAYOUT_DESCRIPTION_LENGTH, type SaveMenuLayout } from '../../../shared/menuLayout.js';
 import { DomainError } from '../types.js';
 import type { PostgresCommerceDatabase } from './commerceDatabase.js';
 import type { ProductionIdentity, ProductionMutation } from './types.js';
@@ -12,7 +13,8 @@ type Repository = Pick<PostgresCommerceDatabase,
   'schemaReady' | 'listOffers' | 'saveOffer' | 'requestReservation' | 'listReservations'
   | 'decideReservation' | 'collectReservation' | 'registerPushDevice' | 'unregisterPushDevice' | 'announceTimeSale'
   | 'chatSchemaReady' | 'listReservationMessages' | 'sendReservationMessage' | 'queuePushTest' | 'getPushTest'>
-  & Partial<Pick<PostgresCommerceDatabase, 'lifecycleSchemaReady' | 'getStaffDashboard' | 'listStaffReservationsPage' | 'getStaffReservation' | 'setReservationAutoCancelPaused' | 'noticePushSchemaReady' | 'saveNoticeAndNotify'>>;
+  & Partial<Pick<PostgresCommerceDatabase, 'lifecycleSchemaReady' | 'getStaffDashboard' | 'listStaffReservationsPage' | 'getStaffReservation' | 'setReservationAutoCancelPaused' | 'noticePushSchemaReady' | 'saveNoticeAndNotify'
+    | 'menuLayoutSchemaReady' | 'getMenuLayout' | 'saveMenuLayout'>>;
 export interface CommerceRuntimeOptions {
   db: Repository;
   reservationsEnabled?: boolean;
@@ -49,6 +51,7 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
       pushEnabled: schemaReady && runtime?.pushEnabled === true,
       pushTestEnabled: schemaReady && runtime?.pushEnabled === true,
       noticePushEnabled: schemaReady && runtime?.pushEnabled === true && Boolean(await runtime.db.noticePushSchemaReady?.()),
+      menuLayoutReady: schemaReady && Boolean(await runtime?.db.menuLayoutSchemaReady?.()),
       chatEnabled: schemaReady && Boolean(await runtime?.db.chatSchemaReady()),
       pickupLifecycleReady: schemaReady && Boolean(await runtime?.db.lifecycleSchemaReady?.()),
       pickupLifecycleVersion: PICKUP_LIFECYCLE_VERSION, pickupPolicyVersion: PICKUP_POLICY_VERSION,
@@ -82,6 +85,31 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
     } catch { app.log.warn({ event: 'push_wakeup_failed' }, '通知は送信待ちとして保持されています。'); }
   }
   app.get(base + commerceRoutes.capabilities, { schema: { params: params() } }, capabilities);
+  app.get(base + commerceRoutes.menuLayout, { schema: { params: params() } }, async request => {
+    options.configuredStore(request);
+    if (!runtime?.db.getMenuLayout || !await runtime.db.menuLayoutSchemaReady?.()) return emptyMenuLayout();
+    return runtime.db.getMenuLayout(options.storeId);
+  });
+  app.get(base + commerceRoutes.staffMenuLayout, { schema: { params: params() } }, async request => {
+    options.configuredStore(request);
+    const actor = await options.staff(request);
+    if (!runtime?.db.getMenuLayout || !await runtime.db.menuLayoutSchemaReady?.()) return emptyMenuLayout();
+    return runtime.db.getMenuLayout(options.storeId, actor, true);
+  });
+  app.put(base + commerceRoutes.staffMenuLayout, {
+    bodyLimit: 256 * 1024,
+    schema: { params: params(), body: object({ expectedVersion: { type: 'integer', minimum: 0, maximum: 2_147_483_646 },
+      unassignedColumns: { type: 'integer', enum: [1, 2, 3] }, sections: { type: 'array', maxItems: MENU_LAYOUT_MAX_SECTIONS,
+        items: object({ id: identifier, title: str(MENU_LAYOUT_TITLE_LENGTH, 1), description: str(MENU_LAYOUT_DESCRIPTION_LENGTH),
+          columns: { type: 'integer', enum: [1, 2, 3] }, offerIds: { type: 'array', maxItems: MENU_LAYOUT_MAX_OFFERS, uniqueItems: true, items: identifier } }) } }) },
+  }, async request => {
+    options.configuredStore(request);
+    const actor = await options.staff(request);
+    if (!runtime?.db.saveMenuLayout || !await runtime.db.menuLayoutSchemaReady?.()) {
+      throw new DomainError('MENU_LAYOUT_NOT_READY', 503, 'メニューの分類設定は現在準備中です。');
+    }
+    return runtime.db.saveMenuLayout(options.storeId, request.body as SaveMenuLayout, options.mutation(request, actor));
+  });
   app.get(base + commerceRoutes.offers, { schema: { params: params() } }, async request => {
     const db = await database(request);
     return db.listOffers(options.storeId);

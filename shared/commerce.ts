@@ -1,3 +1,5 @@
+import type { MenuLayout, SaveMenuLayout } from './menuLayout.js';
+
 /** Physical goods only. Prices are integer JPY and are always computed by the server. */
 export type PaymentMethod = 'card' | 'paypay';
 // Historical payment states remain readable, but no online payment action is exposed.
@@ -35,6 +37,8 @@ export interface CommerceCapabilities {
   pushTestEnabled?: boolean;
   /** Optional for older servers; store announcements have their own consent. */
   noticePushEnabled?: boolean;
+  /** Custom categories and columns are optional for older servers. */
+  menuLayoutReady?: boolean;
   pickupLifecycleReady?: boolean;
   pickupLifecycleVersion?: number;
   pickupPolicyVersion?: string;
@@ -130,6 +134,8 @@ export interface CommerceApi {
   requestReservation(input: RequestPickupReservation): Promise<PickupReservation>;
   listStaffOffers(): Promise<PickupOffer[]>;
   saveOffer(input: SavePickupOffer): Promise<PickupOffer>;
+  getMenuLayout?(staffView?: boolean): Promise<MenuLayout>;
+  saveMenuLayout?(input: SaveMenuLayout): Promise<MenuLayout>;
   listStaffReservations(): Promise<PickupReservation[]>;
   getStaffDashboard?(): Promise<PickupStaffDashboard>;
   getStaffReservation?(id: string): Promise<PickupReservation>;
@@ -151,6 +157,8 @@ export const commerceRoutes = {
   offers: '/commerce/offers',
   myReservations: '/commerce/me/reservations',
   staffOffers: '/commerce/staff/offers',
+  menuLayout: '/commerce/menu-layout',
+  staffMenuLayout: '/commerce/staff/menu-layout',
   staffReservations: '/commerce/staff/reservations',
   staffDashboard: '/commerce/staff/dashboard',
   pushDevices: '/commerce/me/push-devices',

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  ActivityIndicator, AppState, BackHandler, Keyboard, Linking, Modal, Platform, Pressable, RefreshControl, ScrollView,
+  ActivityIndicator, AppState, BackHandler, Keyboard, Linking, Modal, Platform, Pressable, ScrollView,
   StyleSheet, Text, TextInput, View, useWindowDimensions,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -29,6 +29,7 @@ import { useStampCelebration } from './useStampCelebration';
 import { BackButton } from '../components/BackButton';
 import { HomeNoticePreview } from './HomeNoticePreview';
 import { StoreCalendar } from './StoreCalendar';
+import { usePullToRefresh } from './usePullToRefresh';
 import { ScreenNavigationBoundary, ScreenNavigationProvider, ScreenScrollProvider, useRestorableScrollView, useScreenBack, useScreenNavigation, useScreenScroll, type ScreenBackAction } from './ScreenNavigation';
 
 const tabs = ['ホーム', '会員証', 'メニューリスト', '特典', 'お店'] as const;
@@ -116,10 +117,13 @@ function useScopedMutation(scope: string | null) {
   const isPending = useCallback(() => !!(epoch.current.scope && current.current?.token === epoch.current.token && current.current.busy), []);
   return { pending: !!(scope && record?.token === token && record.busy), isPending, onBusyChange };
 }
-function Sheet({ visible, onBack, onClose, title, pageKey, scopeKey, disabled = false, children }: {
-  visible: boolean; onBack: () => void; onClose: () => void; title: string; pageKey: string; scopeKey: string; disabled?: boolean; children: React.ReactNode;
+function Sheet({ visible, onBack, onClose, title, pageKey, scopeKey, disabled = false, refreshing = false, onRefresh, children }: {
+  visible: boolean; onBack: () => void; onClose: () => void; title: string; pageKey: string; scopeKey: string; disabled?: boolean;
+  refreshing?: boolean; onRefresh?(): void; children: React.ReactNode;
 }) {
   const scroll = useRestorableScrollView(scopeKey);
+  const pullToRefresh = usePullToRefresh({ refreshing, enabled: visible && !disabled && !!onRefresh,
+    onRefresh: () => onRefresh?.(), isAtTop: () => scroll.controller.capture() <= 0 });
   const positions = useRef(new Map<string, number>());
   useLayoutEffect(() => { positions.current.clear(); }, [scopeKey]);
   useLayoutEffect(() => {
@@ -132,7 +136,7 @@ function Sheet({ visible, onBack, onClose, title, pageKey, scopeKey, disabled = 
         <View style={{ flex: 1 }}><Heading style={s.sheetHeading}>{title}</Heading></View>
       </View>
       <ScreenScrollProvider controller={scroll.controller}>
-        <ScrollView testID="sheet-scroll" ref={scroll.ref} style={{ flexShrink: 1 }}
+        <ScrollView testID="sheet-scroll" ref={scroll.ref} style={{ flexShrink: 1 }} {...pullToRefresh} alwaysBounceVertical
           onScroll={(event) => { scroll.onScroll(event); if (visible) positions.current.set(pageKey, Math.max(0, event.nativeEvent.contentOffset.y)); }}
           onContentSizeChange={scroll.onContentSizeChange} scrollEventThrottle={16}
           contentContainerStyle={{ gap: 18, padding: 22 }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
@@ -284,6 +288,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const staffScope = staffVisible && account?.staff ? `${account.staff.uid}:${account.staff.role}` : null;
   const staffMutation = useScopedMutation(staffScope);
   const customerMutation = useScopedMutation(!staffVisible && tab === 'メニューリスト' && user?.emailVerified ? `${user.uid}:customer-menu:${member ? 'member' : 'visitor'}` : null);
+  const pendingPullRefresh = useRef<{ uid: string | null } | null>(null);
   const navigation = useScreenNavigation(`${user?.uid ?? 'public'}:${user?.emailVerified ? 'verified' : 'unverified'}:${staffVisible ? `staff:${account?.staff?.role}` : tab}`);
   const backAction = useRef<ScreenBackAction | null>(null);
   const qr = user?.emailVerified && qrRecord?.uid === user.uid && qrRecord.memberId === member?.id ? qrRecord.data : null;
@@ -584,7 +589,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       <Button label="別のアカウントでログインする" disabled={busy} variant="ghost" onPress={() => { void run(() => auth.signOut()); }} />
     </Card>;
     if (accountStatus?.uid !== user.uid || accountStatus.state === 'loading') return <Card><ActivityIndicator color={theme.green} /><Muted>会員情報を読み込んでいます</Muted></Card>;
-    if (accountStatus.state === 'failed') return <Card><Heading>会員情報を確認できませんでした</Heading><Muted>時間をおいて、もう一度読み込んでください。</Muted><Button label="会員情報を再読み込み" onPress={() => { void refresh(); }} /></Card>;
+    if (accountStatus.state === 'failed') return <Card><Heading>会員情報を確認できませんでした</Heading><Muted>時間をおいて、画面を下に引いて更新してください。</Muted></Card>;
     return <Card>
       <Heading>ニックネームを登録</Heading><Muted>お名前の代わりに、店頭でお呼びできるニックネームを登録してください。0スタンプから始まります。</Muted>
       <Field label="ニックネーム" value={nickname} onChange={setNickname} editable={!busy} maxLength={20} />
@@ -629,7 +634,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
         </View> : <View style={s.qrPlaceholder}>
           <ActivityIndicator color={theme.green} />
           <Muted>{!appActive ? 'アプリに戻ると会員QRを更新します。' : qrFailure ?? '会員QRを取得しています。しばらくお待ちください。'}</Muted>
-          {appActive && <Button label="会員証を更新" variant="secondary" onPress={() => { setQrRetry((value) => value + 1); void refresh(); }} />}
+          {appActive && <Muted>画面を下に引いて更新できます。</Muted>}
         </View>}
         <Text selectable style={s.memberNumber}>会員番号 {member.number}</Text>
         <Text style={s.qrHint}>お会計の際、このQRをご提示ください</Text>
@@ -656,7 +661,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
     </>;
   }
   function shopPage() {
-    if (!store) return <Card>{loading && <ActivityIndicator color={theme.green} />}<Muted>{loading ? 'お店の情報を読み込んでいます' : 'お店の情報を取得できませんでした。時間をおいて更新してください。'}</Muted><Button label="お店の情報を更新" variant="secondary" onPress={() => { void refresh(); }} /></Card>;
+    if (!store) return <Card>{loading && <ActivityIndicator color={theme.green} />}<Muted>{loading ? 'お店の情報を読み込んでいます' : 'お店の情報を取得できませんでした。時間をおいて、画面を下に引いて更新してください。'}</Muted></Card>;
     return <><Card><Heading eyebrow={store.area}>{store.name}</Heading>
       {store.address ? <><Text style={styles.label}>住所</Text><Text selectable style={styles.body}>{store.address}</Text><Button label="地図で住所を開く" variant="secondary" onPress={() => { void openLink(`https://maps.apple.com/?q=${encodeURIComponent(`${store.name} ${store.address}`)}`); }} /></> : <Muted>住所は確認後に掲載します。</Muted>}
       {store.phone ? <><Text style={styles.label}>店舗の電話番号</Text><Text selectable style={styles.body}>{store.phone}</Text><Button label="店舗に電話する" variant="secondary" onPress={() => { if (store.phone) void openLink(`tel:${store.phone.replace(/[^+\d]/g, '')}`); }} /></> : <Muted>店舗の電話番号は確認後に掲載します。</Muted>}
@@ -688,6 +693,27 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const navigationBusy = busy || staffMutation.pending || customerMutation.pending || Boolean(headerBack?.disabled);
   const routeLocked = () => actionLock.current || backAction.current?.disabled
     || staffMutation.isPending() || customerMutation.isPending();
+  function pullRefresh() {
+    const uid = auth.getSnapshot().user?.uid ?? null;
+    if (routeLocked()) { pendingPullRefresh.current = { uid }; return; }
+    pendingPullRefresh.current = null;
+    // A general pull must not cancel an already running QR renewal. Retry the
+    // separate presentation only when it is missing, expired or has failed.
+    if (qrFailure || !qr || !isCurrentMemberPresentation(qr, Date.now())) setQrRetry(value => value + 1);
+    setCommerceRefreshKey(value => value + 1);
+    void refresh();
+    if (notifications.snapshot.test && !['delivered', 'failed'].includes(notifications.snapshot.test.state)) {
+      void notifications.controller.refreshTestStatus();
+    }
+  }
+  useEffect(() => {
+    const pending = pendingPullRefresh.current;
+    if (!pending) return;
+    if (pending.uid !== (user?.uid ?? null)) { pendingPullRefresh.current = null; return; }
+    if (!navigationBusy && !routeLocked()) pullRefresh();
+  }, [navigationBusy, user?.uid, refresh]);
+  const pullToRefresh = usePullToRefresh({ refreshing, enabled: !staffVisible && !navigationBusy,
+    onRefresh: pullRefresh, isAtTop: () => mainScroll.controller.capture() <= 0 });
   function openNotice(id: string | null) {
     if (routeLocked()) return;
     Keyboard.dismiss(); setNoticeView({ id });
@@ -719,15 +745,14 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
         <View style={{ flex: 1, gap: 1 }}><Text style={s.brand}>{store?.name ?? 'むさしの玉屋'}</Text><Text style={s.subtitle}>{staffVisible ? '店舗スタッフ' : '会員のひろば'}</Text></View>
         <Pressable accessibilityRole="button" accessibilityLabel="アカウントと設定を開く" accessibilityState={{ disabled: navigationBusy }} disabled={navigationBusy} onPress={() => { if (routeLocked()) return; Keyboard.dismiss(); setMenu(true); setNickname(member?.nickname ?? ''); }} style={[s.menuButton, navigationBusy && { opacity: .4 }]}><Text style={s.link}>設定</Text></Pressable>
       </View>
-      {failure && <View style={s.failure} accessibilityRole="alert"><Text style={s.warning}>{failure}</Text><Button label="再読み込み" variant="secondary" onPress={() => { void refresh(); }} /></View>}
+      {failure && <View testID="refresh-error" style={s.failure} accessibilityRole="alert"><Text style={s.warning}>{failure}</Text><Muted>画面を下に引いて更新できます。</Muted></View>}
       {store && !storeFresh && <View style={s.cacheStatus}><Muted>{storeUpdating ? '店舗情報を更新しています' : cachedStoreShown ? '前回取得した店舗情報を表示しています' : '保存済みの店舗情報を表示しています'}</Muted></View>}
       {staffVisible && account?.staff && store && <ProductionStaffScreen key={`${account.staff.uid}:${account.staff.role}`} api={api} store={store} staff={account.staff} onChanged={refresh} onBusyChange={staffMutation.onBusyChange} onNoticeDeleted={(id) => { removedNotices.current.ids.add(id); setNotices(current => current.filter(notice => notice.id !== id)); }} onBack={exitStaff} onBackToCustomer={exitStaff}
         resetToRootKey={staffRootKey} commerceRequested={staffCommerceRequested} commerceRefreshKey={commerceRefreshKey} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedReservationHandled} />}
       <ScrollView testID="customer-scroll" ref={contentScroll} style={{ flex: 1, display: staffVisible ? 'none' : 'flex' }} accessibilityElementsHidden={staffVisible} importantForAccessibility={staffVisible ? 'no-hide-descendants' : 'auto'}
             onScroll={(event) => { if (!staffVisible) { mainScroll.onScroll(event); tabPositions.current.set(tab, Math.max(0, event.nativeEvent.contentOffset.y)); } }}
             onContentSizeChange={mainScroll.onContentSizeChange} scrollEventThrottle={16}
-            contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
-            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setCommerceRefreshKey(value => value + 1); void refresh(); }} tintColor={theme.green} />}>
+            contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets alwaysBounceVertical {...pullToRefresh}>
             {(menuVisited || tab === 'メニューリスト') && <ScreenNavigationBoundary active={!staffVisible && tab === 'メニューリスト'}><View style={{ display: !staffVisible && tab === 'メニューリスト' ? 'flex' : 'none' }} accessibilityElementsHidden={staffVisible || tab !== 'メニューリスト'} importantForAccessibility={staffVisible || tab !== 'メニューリスト' ? 'no-hide-descendants' : 'auto'}>
               {api.commerce ? <><CommerceCustomerScreen api={api.commerce} accountKey={user?.emailVerified ? user.uid : null} canReserve={!!member} active={!staffVisible && tab === 'メニューリスト'} refreshKey={commerceRefreshKey}
               onRequireLogin={requireLogin} resetToRootKey={tabRootKeys['メニューリスト'] ?? 0} onBusyChange={customerMutation.onBusyChange} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedReservationHandled} />
@@ -737,7 +762,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
             {!staffVisible && tab === 'ホーム' && <>
               {member ? <>{memberCard(true)}{stampCelebration()}</>
                 : accountPending ? <Card style={s.homeMemberCard}><Heading>会員証</Heading><View style={s.loadingCard}><ActivityIndicator color={theme.green} /><Muted>会員情報を読み込んでいます</Muted></View></Card>
-                  : user?.emailVerified && accountStatus?.state === 'failed' ? <Card><Heading>会員情報を確認しています</Heading><Muted>時間をおいて、もう一度読み込んでください。</Muted><Button label="会員情報を再読み込み" onPress={() => { void refresh(); }} /></Card>
+                  : user?.emailVerified && accountStatus?.state === 'failed' ? <Card><Heading>会員情報を確認しています</Heading><Muted>時間をおいて、画面を下に引いて更新してください。</Muted></Card>
                     : <Card style={s.guestWelcome}><Text style={s.welcomeText}>いつものお菓子に、{`\n`}小さなお楽しみを。</Text><Muted>無料の会員登録で、会員QR・来店スタンプ・特典チケットをご利用いただけます。</Muted><Button label="会員登録・ログイン" onPress={requireLogin} /></Card>}
               {!member && <HomeNoticePreview notices={notices} onOpen={notice => openNotice(notice.id)} onViewAll={() => openNotice(null)} />}
               <View style={s.homeRewards}>
@@ -757,6 +782,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       </Pressable>)}</View>}
     </View>
     <Sheet visible={activeSheet !== null} title={sheetTitle} onBack={returnToSectionRoot} onClose={closeSheet} disabled={navigationBusy}
+      refreshing={refreshing} onRefresh={pullRefresh}
       pageKey={activeSheet === 'legal' ? `legal:${legal}` : activeSheet === 'coupon' ? `coupon:${coupon?.id}` : activeSheet === 'notice' ? `notice:${noticeView?.id ?? 'all'}` : activeSheet ?? 'closed'} scopeKey={user?.uid ?? 'public'}>
       {activeSheet === 'menu' && <>
       {user ? <>
@@ -770,7 +796,6 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
         <Button label="ログアウトする" disabled={busy} variant="secondary" onPress={() => { void run(async () => { await notifications.controller.beforeSignOut(); await auth.signOut(); setMenu(false); }); }} />
         <Button label="退会・アカウント削除" disabled={busy} variant="ghost" onPress={() => { setDeletePassword(''); setDeleteConfirmation(''); setDeleting(true); }} />
       </> : <Button label="会員登録・ログインへ" onPress={() => { setMenu(false); requireLogin(); }} />}
-      <Button label="最新の情報に更新" disabled={busy} variant="secondary" onPress={() => { void refresh(); setMenu(false); }} />
       <Button label="お問い合わせ・機種変更" variant="ghost" onPress={() => setLegal('support')} />
       <Button label="利用規約" variant="ghost" onPress={() => setLegal('terms')} /><Button label="プライバシーポリシー" variant="ghost" onPress={() => setLegal('privacy')} />
       </>}
@@ -810,8 +835,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
           {noticesFailure && <Muted>最新の情報を確認できませんでした。前回取得した内容を表示しています。</Muted>}
           <Button label="お知らせ一覧を見る" variant="secondary" onPress={() => setNoticeView({ id: null })} />
         </View> : noticesLoading ? <><ActivityIndicator color={theme.green} /><Muted>お知らせを読み込んでいます</Muted></>
-          : <><Muted>{noticesFailure ? 'お知らせを確認できませんでした。もう一度更新してください。' : 'このお知らせは掲載を終了したか、現在は表示できません。'}</Muted>
-            <Button label="お知らせを再読み込み" onPress={() => { void refreshNotices(true); }} /></>
+          : <Muted>{noticesFailure ? 'お知らせを確認できませんでした。画面を下に引いて更新してください。' : 'このお知らせは掲載を終了したか、現在は表示できません。画面を下に引くと最新の情報を確認できます。'}</Muted>
           : <Notices notices={notices} error={noticesFailure} />}
         {user?.emailVerified && member && api.commerce && <PushNotificationSettings controller={notifications.controller} snapshot={notifications.snapshot} />}
       </>}

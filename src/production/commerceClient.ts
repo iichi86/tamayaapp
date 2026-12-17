@@ -1,5 +1,6 @@
 import type { CommerceApi, CommerceCapabilities } from '../../shared/commerce';
 import { commerceRoutes } from '../../shared/commerce';
+import type { MenuLayout } from '../../shared/menuLayout';
 
 /** Uses the normal production transport so authentication and operation IDs stay shared. */
 export type CommerceTransport = <T>(path: string, method?: string, body?: unknown, publicRead?: boolean) => Promise<T>;
@@ -19,6 +20,14 @@ export function createCommerceClient(request: CommerceTransport): CommerceApi {
       }
     },
     listOffers: () => request(commerceRoutes.offers, 'GET', undefined, true),
+    getMenuLayout: async (staffView = false) => {
+      try { return await request<MenuLayout>(staffView ? commerceRoutes.staffMenuLayout : commerceRoutes.menuLayout, 'GET', undefined, !staffView); }
+      catch (cause) {
+        if (typeof cause !== 'object' || cause === null || !('status' in cause) || cause.status !== 404) throw cause;
+        return { ready: false, version: 0, unassignedColumns: 2, sections: [] };
+      }
+    },
+    saveMenuLayout: input => request(commerceRoutes.staffMenuLayout, 'PUT', input),
     listMyReservations: () => request(commerceRoutes.myReservations),
     requestReservation: (input) => request(commerceRoutes.myReservations, 'POST', input),
     listStaffOffers: () => request(commerceRoutes.staffOffers),

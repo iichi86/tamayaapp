@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AppState, Pressable, Text, TextInput, View } from 'react-native';
 import type { CommerceApi, CommerceCapabilities, PickupOffer, PickupReservation } from '../../shared/commerce';
+import type { MenuLayout } from '../../shared/menuLayout';
 import { normalizePickupName, normalizePickupPhone } from '../../shared/pickupContact';
 import { Button, Card, Heading, Muted, styles } from '../ui';
 import { CommerceField, ReservationDetails, commerceStyles } from './CommerceUi';
@@ -9,6 +10,7 @@ import { ReservationChat } from './ReservationChat';
 import { PickupIllustration } from './PickupIllustration';
 import { useScreenBack, useScreenScroll } from './ScreenNavigation';
 import { BackButton } from '../components/BackButton';
+import { MenuProductGrid } from './MenuProductGrid';
 
 export interface CommerceCustomerScreenProps {
   api: CommerceApi;
@@ -38,6 +40,8 @@ export function CommerceCustomerScreen(props: CommerceCustomerScreenProps) {
 function CommerceCustomerSession({ api, accountKey, canReserve, active = true, onBusyChange, onRequireLogin, resetToRootKey = 0, refreshKey = 0, requestedReservationId = null, onRequestedReservationHandled, requestedChatReservationId = null, onRequestedChatHandled }: CommerceCustomerScreenProps) {
   const [capabilities, setCapabilities] = useState<CommerceCapabilities | null>(null);
   const [offers, setOffers] = useState<PickupOffer[]>([]);
+  const [menuLayout, setMenuLayout] = useState<MenuLayout | null>(null);
+  const [menuLayoutFailure, setMenuLayoutFailure] = useState<string | null>(null);
   const [section, setSection] = useState<'products' | 'reservations'>(requestedReservationId || requestedChatReservationId ? 'reservations' : 'products');
   const [privateRows, setPrivateRows] = useState<{ key: string | null; rows: PickupReservation[] }>({ key: null, rows: [] });
   const [selected, setSelected] = useState<PickupOffer | null>(null);
@@ -92,6 +96,20 @@ function CommerceCustomerSession({ api, accountKey, canReserve, active = true, o
   const pickupPolicy = pickupPolicyState(capabilities);
   const policyVersion = pickupPolicy.version;
   const policyAgreed = policyVersion !== null && acceptedPolicyVersion === policyVersion;
+
+  // Layout is a public enhancement; its read never holds up products or a booking.
+  useEffect(() => {
+    if (!active || !api.getMenuLayout || busy) return;
+    let current = true;
+    void api.getMenuLayout().then(value => {
+      if (!current) return;
+      setMenuLayout(value); setMenuLayoutFailure(null);
+    }).catch(() => {
+      if (!current) return;
+      setMenuLayout(null); setMenuLayoutFailure('商品の分類を確認できませんでした。画面を下に引くと、もう一度確認できます。');
+    });
+    return () => { current = false; };
+  }, [api, active, refreshKey, busy]);
 
   useEffect(() => { alive.current = true; return () => { alive.current = false; generation.current++; busyListener.current?.(false); }; }, []);
   useEffect(() => { setAcceptedPolicyVersion(null); }, [policyVersion]);
@@ -226,7 +244,7 @@ function CommerceCustomerSession({ api, accountKey, canReserve, active = true, o
 
   async function requestReservation() {
     if (!selected || !accountKey || !canReserve || chatMutation.current || !visible.current) return;
-    if (pickupPolicy.kind === 'unavailable') throw new Error('取り置きの受付ルールを確認できません。最新状態に更新して、もう一度ご確認ください。');
+    if (pickupPolicy.kind === 'unavailable') throw new Error('取り置きの受付ルールを確認できません。画面を下に引いて、もう一度ご確認ください。');
     if (policyVersion && !policyAgreed) throw new Error('受取時刻30分後の自動キャンセルについて確認し、同意してください。');
     if (!customerName.trim()) throw new Error('お名前を入力してください。');
     const normalizedName = normalizePickupName(customerName);
@@ -337,7 +355,6 @@ function CommerceCustomerSession({ api, accountKey, canReserve, active = true, o
         <Text style={[commerceStyles.segmentText, section === value && commerceStyles.segmentTextSelected]}>{label}{value === 'reservations' && activeCount > 0 ? `（${activeCount}）` : ''}</Text>
       </Pressable>)}
     </View>
-    <Button label="最新状態に更新" variant="ghost" style={commerceStyles.compactButton} loading={loading} disabled={busy} onPress={() => { void refresh(); }} />
     {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     {message && <View style={commerceStyles.total}><Text accessibilityRole="alert" style={commerceStyles.message}>{message}</Text></View>}
     {capabilities && !canRequest && <Card style={commerceStyles.smallCard}><Text style={styles.label}>取り置き受付は準備中です</Text><Muted>{capabilities.unavailableReason ?? '受付の準備が整うまでお待ちください。'}</Muted></Card>}
@@ -390,18 +407,15 @@ function CommerceCustomerSession({ api, accountKey, canReserve, active = true, o
             <Text style={commerceStyles.policyConsentText}>受取時刻30分後の自動キャンセルについて確認し、同意します</Text>
           </Pressable>
         </View>}
-        {pickupPolicy.kind === 'unavailable' && <Muted>取り置きの受付ルールを確認できません。「最新状態に更新」から、もう一度ご確認ください。</Muted>}
+        {pickupPolicy.kind === 'unavailable' && <Muted>取り置きの受付ルールを確認できません。画面を下に引いて、もう一度ご確認ください。</Muted>}
         <Button label="この内容で取り置きを依頼" disabled={busy || !canRequest || !canReserve || Boolean(policyVersion && !policyAgreed)} loading={busy} onPress={() => { void run(requestReservation); }} />
         <Button label="商品一覧に戻る" variant="ghost" disabled={busy} onPress={backToProducts} />
       </View>
     </Card> : <>
-      <View style={commerceStyles.intro}><Text accessibilityRole="header" style={commerceStyles.sectionTitle}>お菓子の一覧</Text><Muted>商品を選ぶと、数量と受取希望日時を入力できます。</Muted></View>
-      {offers.length ? offers.map((offer) => <Card key={offer.id} style={commerceStyles.smallCard}>
-        <Text accessibilityRole="header" style={commerceStyles.productTitle}>{offer.name}</Text>
-        {offer.description ? <Text style={styles.body}>{offer.description}</Text> : null}
-        <Text style={commerceStyles.price}>{yen(offer.priceYen)}<Text style={styles.muted}> / 個（税込）</Text></Text>
-        <Button label={`${offer.name}を選ぶ`} disabled={busy || !canRequest} onPress={() => chooseOffer(offer)} />
-      </Card>) : !loading && !error && <Card style={commerceStyles.smallCard}><Text style={styles.label}>現在、取り置きできる商品はありません。</Text><Muted>商品が追加されるまでお待ちください。</Muted></Card>}
+      <View style={commerceStyles.intro}><Muted>商品を選ぶと、数量と受取希望日時を入力できます。</Muted></View>
+      {menuLayoutFailure && <Muted>{menuLayoutFailure}</Muted>}
+      {offers.length ? <MenuProductGrid key={resetToRootKey} offers={offers} layout={menuLayout} disabled={busy || !canRequest} onSelect={chooseOffer} />
+        : !loading && !error && <Card style={commerceStyles.smallCard}><Text style={styles.label}>現在、取り置きできる商品はありません。</Text><Muted>商品が追加されるまでお待ちください。</Muted></Card>}
       {loading && !offers.length && <Muted>商品を読み込んでいます。</Muted>}
     </>)}
     {section === 'reservations' && canReserve && <><Heading>あなたの取り置き</Heading>

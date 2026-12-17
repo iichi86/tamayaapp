@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import jsQR from 'jsqr';
+import { pullToRefresh } from './helpers/pull-to-refresh.mjs';
 import { PNG } from 'pngjs';
 import type { ServerMember, StoreInfo } from '../shared/contracts';
 
@@ -68,7 +69,8 @@ async function settings(page: Page) {
 }
 async function refreshMembership(page: Page) {
   await settings(page);
-  await page.getByRole('button', { name: '最新の情報に更新', exact: true }).click();
+  await pullToRefresh(page, 'sheet-scroll');
+  await page.getByRole('button', { name: '閉じる', exact: true }).click();
 }
 const membershipQrSelector = 'svg[viewBox^="-8 -8 "]';
 async function membershipQr(page: Page) {
@@ -516,12 +518,12 @@ test('a transient connection failure preserves the current card but a disabled a
     await expect(customer.page.getByRole('button', { name: '1スタンプを付与', exact: true })).toHaveCount(0);
     await customer.context.setOffline(true);
     await refreshMembership(customer.page);
-    await expect(customer.page.getByRole('button', { name: '再読み込み', exact: true })).toBeVisible();
+    await expect(customer.page.getByTestId('refresh-error')).toBeVisible();
     await expect(customer.page.getByText(`会員番号 ${four.number}`, { exact: true })).toBeVisible();
     expect(await membershipQr(customer.page), 'A read failure must not erase or rotate the already displayed member code').toBe(originalQr);
     await customer.context.setOffline(false);
-    await customer.page.getByRole('button', { name: '再読み込み', exact: true }).click();
-    await expect(customer.page.getByRole('button', { name: '再読み込み', exact: true })).toHaveCount(0);
+    await pullToRefresh(customer.page);
+    await expect(customer.page.getByTestId('refresh-error')).toHaveCount(0);
     expect(await membershipQr(customer.page)).toBe(originalQr);
     await auth.updateUser(fixtures.four.uid, { disabled: true });
     await refreshMembership(customer.page);
@@ -684,14 +686,14 @@ test('a store-info startup failure cannot turn an existing member into a new-reg
     await expect(failureBanner).toBeVisible();
     const publicFailure = await failureBanner.textContent();
     expect(publicFailure).toBeTruthy();
-    await expect(page.getByRole('button', { name: '再読み込み', exact: true })).toBeVisible();
+    await expect(page.getByTestId('refresh-error')).toBeVisible();
 
     const beforePoll = memberResponses;
     await page.clock.fastForward(31_000);
     await expect.poll(() => memberResponses).toBeGreaterThan(beforePoll);
     expect(await membershipQr(page)).toBe(originalQr);
     await expect(failureBanner).toHaveText(publicFailure!);
-    await expect(page.getByRole('button', { name: '再読み込み', exact: true }), 'A successful member-only poll must not hide an unresolved shop-information error').toBeVisible();
+    await expect(page.getByTestId('refresh-error'), 'A successful member-only poll must not hide an unresolved shop-information error').toBeVisible();
   } finally { await context.close(); }
 });
 

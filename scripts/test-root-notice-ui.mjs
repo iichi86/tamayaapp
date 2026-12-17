@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build, transformWithOxc } from 'vite';
 import { chromium } from 'playwright';
+import { pullToRefresh } from '../tests/helpers/pull-to-refresh.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const result = await build({ configFile: false, root, logLevel: 'error',
@@ -17,6 +18,7 @@ const result = await build({ configFile: false, root, logLevel: 'error',
     { find: /^\.\/usePushNotifications$/, replacement: path.join(root, 'tests/fixtures/root-notice-push-mock.ts') },
     { find: /^expo-status-bar$/, replacement: path.join(root, 'node_modules/expo-status-bar/build/StatusBar.web.js') },
     { find: /^react-native$/, replacement: 'react-native-web' },
+      { find: /^expo-crypto$/, replacement: path.join(root, 'tests/fixtures/menu-layout-crypto-web.ts') },
     { find: /^react-native-svg$/, replacement: path.join(root, 'node_modules/react-native-svg/lib/module/elements.web.js') },
     { find: /^.*\/NativeSvgSoundModule(?:\.js)?$/, replacement: path.join(root, 'tests/fixtures/svg-sound-web.ts') },
     { find: /^@react-native\/assets-registry\/registry$/, replacement: path.join(root, 'node_modules/react-native-web/dist/modules/AssetRegistry/index.js') },
@@ -47,6 +49,33 @@ async function pageFor(clock = false) {
 }
 async function check(name, action) { scenario = name; await action(); count++; console.log(`PASS ${name}`); }
 try {
+  await check('downward pulls refresh Home and settings without update buttons or losing an unsaved nickname', async () => {
+    const page = await pageFor(true);
+    assert.equal(await page.getByRole('button', { name: /更新|再読み込み/ }).count(), 0);
+    const before = await state(page);
+    await page.evaluate(() => window.rootNoticeFixture.publish('notice-pull', 'スワイプで確認するお知らせ', '更新ボタンを押さずに確認できます。'));
+    await pullToRefresh(page);
+    await page.getByTestId('home-notice-latest').getByText('スワイプで確認するお知らせ', { exact: true }).waitFor();
+    assert((await state(page)).memberReads > before.memberReads);
+    assert.equal((await state(page)).qrReads, 0, 'Pulling keeps the already usable embedded QR');
+    await page.getByRole('button', { name: 'アカウントと設定を開く', exact: true }).click();
+    const field = page.getByRole('textbox', { name: 'ニックネームの変更', exact: true });
+    await field.fill('まだ保存していない入力');
+    const settingsBefore = await state(page);
+    await pullToRefresh(page, 'sheet-scroll');
+    await page.waitForFunction(value => window.rootNoticeFixture.state().memberReads > value, settingsBefore.memberReads);
+    assert.equal(await field.inputValue(), 'まだ保存していない入力');
+    await page.evaluate(() => window.rootNoticeFixture.holdNickname());
+    await page.getByRole('button', { name: 'ニックネームを保存', exact: true }).click();
+    await page.waitForFunction(() => window.rootNoticeFixture.state().pendingNickname);
+    const locked = await state(page);
+    await pullToRefresh(page, 'sheet-scroll');
+    assert.equal((await state(page)).noticeReads, locked.noticeReads, 'A pending save disables refresh gestures');
+    assert.equal(await field.inputValue(), 'まだ保存していない入力');
+    await page.evaluate(() => window.rootNoticeFixture.releaseNickname());
+    await page.getByText('ニックネームを変更しました。', { exact: true }).waitFor();
+    await page.close();
+  });
   await check('foreground notices update the in-flow preview without moving the QR and quiet poll failures do not add a fixed banner', async () => {
     const page = await pageFor(true), scroll = page.getByTestId('customer-scroll');
     await scroll.evaluate(element => { element.scrollTop = 80; }); await page.waitForFunction(() => document.querySelector('[data-testid="customer-scroll"]').scrollTop === 80);

@@ -11,6 +11,7 @@ export interface StaffBusinessCalendarProps {
   /** Current staff account scopes transient editing state; never a server identity claim. */
   accountKey: string;
   active?: boolean;
+  refreshKey?: number;
   onBusyChange?(busy: boolean): void;
   onPermissionLost?(cause: unknown): void;
 }
@@ -27,7 +28,7 @@ export function StaffBusinessCalendar(props: StaffBusinessCalendarProps) {
   return <StaffCalendarSession key={props.accountKey} {...props} />;
 }
 
-function StaffCalendarSession({ api, active = true, onBusyChange, onPermissionLost }: StaffBusinessCalendarProps) {
+function StaffCalendarSession({ api, active = true, refreshKey = 0, onBusyChange, onPermissionLost }: StaffBusinessCalendarProps) {
   const [month, setMonth] = useState(currentCalendarMonth);
   const [selectedDate, setSelectedDate] = useState(japanCalendarDate);
   const calendar = useStoreCalendarMonth(api, month, active, 0, onPermissionLost);
@@ -39,13 +40,16 @@ function StaffCalendarSession({ api, active = true, onBusyChange, onPermissionLo
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const lock = useRef(false);
+  const pendingRefresh = useRef(false);
+  const previousRefreshKey = useRef(refreshKey);
+  const conflictedRef = useRef(conflicted); conflictedRef.current = conflicted;
   const alive = useRef(true);
   const visible = useRef(active); visible.current = active;
   const operationVersion = useRef(0);
   const busyCallback = useRef(onBusyChange); busyCallback.current = onBusyChange;
   const accessCallback = useRef(onPermissionLost); accessCallback.current = onPermissionLost;
   const applyDraft = useCallback((day: StoreCalendarDay, regular: StoreCalendarRegular | null) => {
-    const next = draftFor(day, regular); draftRef.current = next; setDraft(next); setConflicted(false);
+    const next = draftFor(day, regular); draftRef.current = next; setDraft(next); conflictedRef.current = false; setConflicted(false);
   }, []);
   useEffect(() => {
     alive.current = true;
@@ -72,10 +76,22 @@ function StaffCalendarSession({ api, active = true, onBusyChange, onPermissionLo
     setMonth(next); setError(null); setMessage(null); setConflicted(false);
   }
   function reload() {
-    if (lock.current || !visible.current) return;
-    dirty.current = false; draftRef.current = null; setDraft(null); setError(null); setMessage(null);
+    if (!visible.current) return;
+    if (lock.current) { pendingRefresh.current = true; return; }
+    pendingRefresh.current = false;
+    // A normal pull keeps the unsaved draft. A conflict reload starts from the
+    // newer server version rather than silently rebasing the rejected input.
+    if (conflictedRef.current) {
+      dirty.current = false; draftRef.current = null; setDraft(null); setConflicted(false);
+    }
+    setError(null); setMessage(null);
     void calendar.load();
   }
+  useEffect(() => {
+    if (previousRefreshKey.current === refreshKey) return;
+    previousRefreshKey.current = refreshKey;
+    reload();
+  }, [refreshKey]);
   async function save() {
     const input = draftRef.current;
     if (!input || lock.current || !visible.current || calendar.loading || !calendar.data?.ready || conflicted) return;
@@ -100,12 +116,15 @@ function StaffCalendarSession({ api, active = true, onBusyChange, onPermissionLo
       if (!isCurrent()) return;
       const status = (cause as { status?: number } | null)?.status;
       if (status === 409) {
-        setConflicted(true); setError('ほかの端末で営業日が変更されました。「営業日の最新情報を確認」で最新の内容を読み込んでから、もう一度設定してください。');
+        conflictedRef.current = true; setConflicted(true); setError('ほかの端末で営業日が変更されました。画面を下に引いて最新の内容を読み込んでから、もう一度設定してください。');
       } else setError(cause instanceof Error ? cause.message : '営業日を保存できませんでした。入力内容を残しています。時間をおいて、もう一度お試しください。');
       if (status === 401 || status === 403 || status === 410) accessCallback.current?.(cause);
     } finally {
       lock.current = false;
-      if (isCurrent()) { setSaving(false); busyCallback.current?.(false); }
+      if (isCurrent()) {
+        setSaving(false); busyCallback.current?.(false);
+        if (pendingRefresh.current) reload();
+      }
     }
   }
   const currentDraft = draft?.date === selectedDate ? draft : null;
@@ -140,7 +159,6 @@ function StaffCalendarSession({ api, active = true, onBusyChange, onPermissionLo
       </View>}
       <Muted>カレンダーを変更しても、取り置きの承認やキャンセルは自動で行われません。</Muted>
     </> : !calendar.loading && !calendar.error ? <Muted>営業日カレンダーは準備中です。</Muted> : null}
-    <Button label="営業日の最新情報を確認" variant="secondary" loading={calendar.loading} disabled={!active || saving} onPress={reload} />
   </Card>;
 }
 

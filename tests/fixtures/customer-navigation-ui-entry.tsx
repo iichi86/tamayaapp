@@ -65,6 +65,7 @@ let changeActive = (_value: boolean) => {};
 let changeAccount = () => {};
 let requestChat = (_other = false) => {};
 let resetRoot = () => {};
+let refresh = () => {};
 let state = () => ({ calls: clone(calls), busy: parentBusy, busyEvents: clone(busyEvents), actor, active: !query.has('hidden'), handled: 0, offset: 0, target: null as string | null });
 
 function Fixture() {
@@ -80,6 +81,7 @@ function Fixture() {
   changeAccount = () => { actor = actor === 'nav-a' ? 'nav-b' : 'nav-a'; setTarget(null); setAccount(actor); };
   requestChat = (other = false) => { setTarget(`${other ? 'other-' : ''}reservation-${actor}`); setRefreshKey(key => key + 1); };
   resetRoot = () => setResetToRootKey(key => key + 1);
+  refresh = () => setRefreshKey(key => key + 1);
   state = () => ({ calls: clone(calls), busy: parentBusy, busyEvents: clone(busyEvents), actor, active, handled, offset: scroll.controller.capture(), target });
   return <ScreenNavigationProvider controller={navigation}><ScreenScrollProvider controller={scroll.controller}>
     <View style={{ height: '100%', maxWidth: 390, width: '100%', alignSelf: 'center' }}>
@@ -100,7 +102,7 @@ function Fixture() {
   </ScreenScrollProvider></ScreenNavigationProvider>;
 }
 const controls = {
-  state: () => state(), active: (value: boolean) => changeActive(value), switchAccount: () => changeAccount(), requestChat: (other = false) => requestChat(other), resetRoot: () => resetRoot(),
+  state: () => state(), active: (value: boolean) => changeActive(value), switchAccount: () => changeAccount(), requestChat: (other = false) => requestChat(other), resetRoot: () => resetRoot(), refresh: () => refresh(),
   delayOfferRead: () => { delayOffers = true; }, releaseOffers: () => { offerVersion++; const release = offerRelease; offerRelease = null; release?.(); },
   delayReservationRead: () => { delayReservations = true; }, releaseReservations: () => { const release = reservationRelease; reservationRelease = null; release?.(); },
   delayMessageSend: () => { delaySend = true; }, releaseSend: () => { const release = sendRelease; sendRelease = null; release?.(); },

@@ -162,6 +162,8 @@ export async function createProductionApp(options: ProductionAppOptions) {
         noticePushReady: Boolean(options.commerce?.pushEnabled && await options.commerce.db.noticePushSchemaReady?.()),
         calendarVersion: 1,
         calendarReady: Boolean(await db.calendarReady?.()),
+        menuLayoutVersion: 1,
+        menuLayoutReady: Boolean(await options.commerce?.db.menuLayoutSchemaReady?.()),
       } };
     }
     catch { return reply.code(503).send({ status: 'unavailable' }); }
