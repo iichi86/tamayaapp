@@ -38,8 +38,11 @@ function stable(value: unknown): unknown {
 function escape(value: string): string {
   return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!));
 }
-function page(title: string, body: string, operator: string): string {
-  return `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)}</title><style>body{margin:0;background:#f5f2e9;color:#292f2b;font:18px/1.85 system-ui,sans-serif}main{max-width:760px;margin:auto;padding:32px 24px}h1{font-size:28px;line-height:1.5}p{white-space:pre-wrap;overflow-wrap:anywhere}a{color:#234c3a}</style><main><h1>${escape(title)}</h1><p>${escape(body)}</p><p>${escape(operator)}</p><p><a href="/privacy">プライバシーポリシー</a>　<a href="/terms">利用規約</a>　<a href="/support">お問い合わせ</a></p></main></html>`;
+function page(title: string, body: string, operator: string, deletionPhone?: string): string {
+  const telephone = deletionPhone?.replace(/[\s()-]/g, '');
+  const contact = telephone && /^\+?[0-9]{6,15}$/.test(telephone)
+    ? `<p><a href="tel:${escape(telephone)}">電話で退会・アカウント削除を依頼する</a></p>` : '';
+  return `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)}</title><style>body{margin:0;background:#f5f2e9;color:#292f2b;font:18px/1.85 system-ui,sans-serif}main{max-width:760px;margin:auto;padding:32px 24px}h1{font-size:28px;line-height:1.5}p{white-space:pre-wrap;overflow-wrap:anywhere}a{color:#234c3a}</style><main><h1>${escape(title)}</h1>${contact}<p>${escape(body)}</p><p>${escape(operator)}</p><p><a href="/privacy">プライバシーポリシー</a>　<a href="/terms">利用規約</a>　<a href="/support">お問い合わせ</a>　<a href="/account-deletion">退会・アカウント削除</a></p></main></html>`;
 }
 
 /** Also called on startup/interval so interrupted deletion resumes without a valid client token. */
@@ -174,6 +177,23 @@ export async function createProductionApp(options: ProductionAppOptions) {
   ] as const) app.get(route, async (_request, reply) => {
     const store = await db.getStore(options.storeId);
     return reply.type('text/html; charset=utf-8').send(page(`${store.name} ${title}`, store.legal[field], `会員サービス運営者：${store.operator.name}　お問い合わせ電話：${store.operator.phone}`));
+  });
+  app.get('/account-deletion', async (_request, reply) => {
+    const store = await db.getStore(options.storeId);
+    // Keep deletion and retention details tied to the existing published policy.
+    const privacySections = store.legal.privacyText.split(/\n(?=[0-9]+．)/)
+      .filter(section => /^(5|6|7|9|10)．/.test(section.trimStart()));
+    const body = [
+      `${store.name} 会員サービスの退会・アカウント削除`,
+      `アプリを利用できない場合の削除依頼\nアプリへのログインや再インストールをせずに、会員サービス運営者の${store.operator.name}へ電話で退会・アカウント削除をご依頼いただけます。\nお問い合わせ電話：${store.operator.phone}\n本人確認のための手続きをご案内し、確認後に削除手続きを進めます。電話やメッセージで、パスワードや確認コードを伝えないでください。`,
+      'アプリから申請する場合\n「設定」→「退会・アカウント削除」から申請できます。現在のパスワードは、アプリ内の本人確認画面に入力してください。スタッフ権限がある場合は、先にオーナーが権限を停止します。登録メールを利用できない場合も、上記の会員サービス窓口へご相談ください。',
+      '削除後の利用について\n退会により、スタンプと未使用の特典は失効し、元に戻せません。アプリのアンインストールだけでは、退会・アカウント削除の申請にはなりません。',
+      '削除する情報と保存期間\n認証アカウントと会員情報の削除を進めます。取り置きのお名前・電話番号・備考、取り置きのチャット、誕生月、通知の端末登録などの削除・解除と、一時的に残る記録やバックアップの取り扱いは、以下のプライバシーポリシーのとおりです。',
+      privacySections.length ? privacySections.join('\n\n') : store.legal.privacyText,
+      '公開中のプライバシーポリシー全文とお問い合わせ先も、下のリンクから確認できます。',
+    ].join('\n\n');
+    return reply.type('text/html; charset=utf-8').send(page(`${store.name} アカウント削除のご案内`, body,
+      `会員サービス運営者：${store.operator.name}　お問い合わせ電話：${store.operator.phone}`, store.operator.phone));
   });
   app.get(base, { schema: { params: paramsSchema() } }, async (request) => db.getStore(configuredStore(request)));
   app.get(`${base}/notices`, { schema: { params: paramsSchema() } }, async (request) => db.listNotices(configuredStore(request)));

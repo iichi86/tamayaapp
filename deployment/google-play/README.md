@@ -1,14 +1,24 @@
-# Google Play掲載用下書き
+# Google Play掲載用下書き（1.7.0）
 
-1.1.0の候補用。公開・提出・アカウント作成は未実施。
+`draft/ja-JP/` は現在の1.7.0の機能に合わせた日本語の掲載文案。Play Consoleへの入力、アカウント登録、Androidビルド、審査提出、公開の完了を示すものではない。
 
-- 初回Google Play Consoleアカウントは未作成とのユーザー回答。
-- Android packageは既存iOSの識別子と同じjp.oneeight.tamaya.membersを採用。日本語運営名はオンエイト。既存Expo/Firebase/Appleのtechnical IDsは変更しない。
-- productionはAAB、previewは端末確認用APK。ネイティブ通知を含むため、Androidアプリ用google-services.jsonをEASファイル型環境変数GOOGLE_SERVICES_JSONへ設定する。管理者用鍵はアプリへ入れない。
-- google-services.jsonのFirebaseアプリ設定と、EAS側のFCM v1配信資格情報は別物。両方の店舗・プロジェクト一致を確認し、Android実機への通知到達を試験する。
-- 公開前に所有者の本人確認、現行の登録費・テスト条件、署名、FCM v1、Data safety、コンテンツ評価、プライバシーURL等を実画面で確認する。管理画面・規約の現在値は未確認。
-- 取り置きは名前・電話番号を入力し、店舗の承認で確定。支払いは商品受取時に店頭で行う。オンライン決済の契約・APIキーは今回の公開条件に含めない。
-- 予約ごとのチャットを申込本人と店舗スタッフだけに提供する。メッセージの送信だけで承認・数量・受取日時を変更しない。006のチャットDBが未準備の場合はチャットを開始しない。
-- draft/の取り置き・チャット・通知の説明は、対応サーバー・DBと実機受入の確認後に掲載する。下書きファイルがあることを公開済みとしない。
-- Data safetyでは、名前・電話番号に加えてメッセージ内容の収集目的・利用範囲・削除方針を実装とプライバシーポリシーに合わせて申告する。電話番号の入力を本人確認済みとして扱わない。
-- Androidの実画面から掲載画像を用意する。以前のApp Store用iPhone枠画像をAndroidの実画面と称して流用しない。
+- アプリ名：むさしの玉屋
+- Android package：`jp.oneeight.tamaya.members`
+- 会員サービス運営者：オンエイト
+- Firebase：`tamayaapp`
+- 既存のExpo・Firebase・iOSの識別子を引き継ぐ。Google Playの開発者アカウント種別や法的な登録主体は、所有者が実際の事業形態に合わせて選ぶ。
+
+[公開手順](../../docs/GOOGLE_PLAY_RELEASE.md)と[データセーフティの下書き](../../docs/GOOGLE_PLAY_DATA_SAFETY.md)を使用する。登録費、本人確認、対象API、必要なテスト人数・期間、提出画面の現在値は、所有者のPlay ConsoleとGoogle公式案内で確認する。
+
+productionはAAB、previewは実機確認用APK。Androidアプリ用の `google-services.json` を、EASのファイル型環境変数 `GOOGLE_SERVICES_JSON` として設定する。FCM v1のサーバー配信資格情報はこれと別の設定であり、管理者用サービスアカウントJSONをアプリの設定ファイルとして入れない。
+
+1.7.0の分類表示には既存DB更新10までの準備が必要。Android公開準備のために新しいDB更新は追加しない。既存DB・サーバーの対応とAndroid実機の動作・通知到達を確認してから、掲載文に記載した機能を公開する。
+
+画像の準備状況：
+
+- `assets/app-icon.png` は既存アプリアイコンの元データ。Play用画像の書き出しと現在の仕様への適合確認は別に行う。
+- Android実機またはAndroidエミュレーターから、実際の1.7.0画面を撮影する。
+- 既存のブラウザー検証画像やiPhone枠付き画像を、Androidの実画面として提出しない。
+- 会員番号・QR・電話番号・チャット等は、掲載専用の架空データを使用する。実在会員の個人情報を使わない。
+
+取り置きの支払いは受取時に店頭で行う。アプリ内オンライン決済は提供しない。予約ごとのチャットは申込本人と店舗スタッフに限定される。現在のGoogle Playのユーザー生成コンテンツに関する要件を、チャットの用途・利用範囲と照合する。Googleの承認が済んでいるとは扱わない。
