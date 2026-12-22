@@ -19,6 +19,39 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 afterEach(() => { vi.useRealTimers(); });
 
 describe('production transport and durable operation IDs', () => {
+  it('negotiates nullable signup coupon presentation and keeps signup redemption separate from purchase amount entry', async () => {
+    const fetcher = vi.fn(async () => json({})) as unknown as typeof fetch;
+    const s = setup(fetcher);
+    await s.api.store(); await s.api.me();
+    await s.api.signupReward!.redeem('signup-a/b', true);
+    const calls = vi.mocked(fetcher).mock.calls;
+    for (const [, request] of calls.slice(1)) expect(request?.headers).toHaveProperty('x-tamaya-coupon-version', '2');
+    expect(calls[0][1]?.headers).not.toHaveProperty('x-tamaya-coupon-version');
+    expect(calls[0][1]?.headers).not.toHaveProperty('Authorization');
+    expect(String(calls[2][0])).toMatch(/\/staff\/coupons\/signup-a%2Fb\/redeem-signup$/);
+    expect(calls[2][1]?.headers).toHaveProperty('Authorization', 'Bearer private-id-token');
+    expect(calls[2][1]?.headers).toHaveProperty('Idempotency-Key');
+    expect(JSON.parse(String(calls[2][1]?.body))).toEqual({ eligiblePurchaseConfirmed: true });
+    expect(String(calls[2][1]?.body)).not.toContain('purchaseAmountYen');
+  });
+  it('reuses an uncertain signup redemption operation and drops a response after account change', async () => {
+    let lost = true; const keys: unknown[] = [];
+    const fetcher = vi.fn(async (_url, request) => {
+      keys.push((request?.headers as Record<string, string>)['Idempotency-Key']);
+      if (lost) { lost = false; throw new Error('lost after redemption'); }
+      return json({ coupon: { id: 'signup-a', status: 'used', expiresAt: null } });
+    }) as unknown as typeof fetch;
+    const s = setup(fetcher);
+    await expect(s.api.signupReward!.redeem('signup-a', true)).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    await createProductionApi(s.options).signupReward!.redeem('signup-a', true);
+    expect(keys).toEqual(['operation-1', 'operation-1']);
+    let resolve!: (value: Response) => void;
+    const late = setup(vi.fn(() => new Promise<Response>(done => { resolve = done; })) as unknown as typeof fetch);
+    const pending = late.api.signupReward!.redeem('signup-b', true);
+    await vi.waitFor(() => expect(resolve).toBeTypeOf('function'));
+    late.changeUser('customer-b'); resolve(json({ coupon: { id: 'signup-b', status: 'used', expiresAt: null } }));
+    await expect(pending).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
+  });
   it('sends birthday consent and staff purchase confirmation as protected separate mutations', async () => {
     const fetcher = vi.fn(async () => json({})) as unknown as typeof fetch;
     const s = setup(fetcher);

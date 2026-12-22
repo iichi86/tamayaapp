@@ -255,6 +255,7 @@ test('separate customer/staff/owner sessions issue and redeem once, protect expi
     const issued = await me(fixtures.four.email);
     expect(issued.stamps).toBe(0); expect(issued.coupons.filter((coupon) => coupon.status === 'available')).toHaveLength(1);
     const earned = issued.coupons.find((coupon) => coupon.status === 'available')!;
+    if (earned.expiresAt === null) throw new Error('Stamp reward must retain its finite expiration');
     expect(Date.parse(earned.expiresAt) - Date.parse(earned.issuedAt)).toBe(90 * 86_400_000);
     const duplicate = await apiRequest(`/staff/members/${four.id}/stamps`, staffToken, { method: 'POST', body: JSON.stringify({ purchaseAmountYen: 500 }) });
     expect(duplicate.status).toBe(409);

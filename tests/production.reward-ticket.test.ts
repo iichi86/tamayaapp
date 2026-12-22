@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ServerCoupon } from '../shared/contracts';
-import { rewardTicketCondition, rewardTicketDeadline, rewardTicketStatus } from '../src/production/rewardTicketPresentation';
+import { isNonExpiringSignupCoupon, rewardTicketCondition, rewardTicketDeadline, rewardTicketStatus } from '../src/production/rewardTicketPresentation';
 
 const ticket = (overrides: Partial<ServerCoupon> = {}): ServerCoupon => ({
   id: 'ticket-a', issuedAt: '2026-12-12T00:00:00Z', expiresAt: '2027-01-01T00:00:00Z', usedAt: null,
@@ -11,6 +11,7 @@ const ticket = (overrides: Partial<ServerCoupon> = {}): ServerCoupon => ({
 describe('server-issued reward ticket presentation', () => {
   it('keeps the server used/expired decision and expires available tickets at the exact boundary', () => {
     const coupon = ticket();
+    if (coupon.expiresAt === null) throw new Error('Finite stamp ticket expected');
     const expires = Date.parse(coupon.expiresAt);
     expect(rewardTicketStatus(coupon, expires - 1)).toBe('available');
     expect(rewardTicketStatus(coupon, expires)).toBe('expired');
@@ -36,5 +37,24 @@ describe('server-issued reward ticket presentation', () => {
       redemptionMinimumPurchaseYen: 500 }))).toBe('割引前の税込500円以上のお買い上げで使えます');
     expect(rewardTicketCondition(ticket({ redemptionMinimumPurchaseYen: 1000 }))).toBe('1,000円以上のお買い上げで使えます');
     expect(rewardTicketCondition(ticket({ source: 'birthday' }))).toBe('ご利用条件は詳細をご確認ください');
+  });
+  it('keeps only explicit non-expiring signup tickets available across months while preserving server-used status', () => {
+    const signup = ticket({ source: 'signup', expiresAt: null, benefit: { kind: 'yen', value: 100, label: '会員登録100円引きチケット' }, redemptionMinimumPurchaseYen: 500 });
+    expect(isNonExpiringSignupCoupon(signup)).toBe(true);
+    expect(rewardTicketStatus(signup, Date.parse('2036-12-31T15:00:00Z'))).toBe('available');
+    expect(rewardTicketStatus({ ...signup, status: 'used', usedAt: '2026-12-13T03:00:00Z' }, 0)).toBe('used');
+    expect(rewardTicketStatus({ ...signup, status: 'expired' }, 0)).toBe('expired');
+    expect(rewardTicketStatus(signup, Number.NaN)).toBe('expired');
+    expect(rewardTicketDeadline(signup)).toBeNull();
+    expect(rewardTicketCondition(signup)).toBe('割引前の税込500円以上のお買い上げで使えます');
+    expect(rewardTicketCondition({ ...signup, redemptionMinimumPurchaseYen: 700 })).toBe('割引前の税込700円以上のお買い上げで使えます');
+  });
+  it('does not turn malformed stamp or birthday expiration into an unlimited ticket', () => {
+    for (const source of [undefined, 'stamp', 'birthday'] as const) {
+      const invalid = ticket({ source, expiresAt: null });
+      expect(isNonExpiringSignupCoupon(invalid)).toBe(false);
+      expect(rewardTicketStatus(invalid, 0)).toBe('expired');
+      expect(rewardTicketDeadline(invalid)).toBeNull();
+    }
   });
 });

@@ -63,6 +63,15 @@ describe('celebrations use fresh authenticated award evidence', () => {
     expect(result.event?.couponId).toBeNull();
     expect(read(baseline.state, member({ coupons: [ticket('birthday-only', { source: 'birthday' })] })).event).toBeNull();
   });
+  it('excludes signup discounts even when their issue time matches a new visit or they arrive on their own', () => {
+    const baseline = read(null, member({ stamps: 4 }));
+    const signup = ticket('signup-bonus', { source: 'signup', expiresAt: null, benefit: { kind: 'yen', value: 100, label: '会員登録100円引きチケット' }, redemptionMinimumPurchaseYen: 500 });
+    const next = read(baseline.state, member({ stamps: 1, stampHistory: [stamp('visit-1')], coupons: [signup] }));
+    expect(next.event?.kind).toBe('stamp'); expect(next.event?.couponId).toBeNull();
+    expect(read(baseline.state, member({ coupons: [signup] })).event).toBeNull();
+    // A malformed finite signup payload is still not a stamp milestone.
+    expect(read(baseline.state, member({ stamps: 1, stampHistory: [stamp('visit-1')], coupons: [{ ...signup, expiresAt: new Date(now + 86_400_000).toISOString() }] })).event?.kind).toBe('stamp');
+  });
 
   it.each(['used', 'expired'] as const)('does not present a newly seen %s coupon as a usable reward', status => {
     const baseline = read(null, member({ stamps: 4 }));

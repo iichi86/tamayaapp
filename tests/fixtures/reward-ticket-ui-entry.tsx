@@ -11,6 +11,8 @@ const stamp: ServerCoupon = { id: 'stamp-ticket', issuedAt: '2026-12-12T00:00:00
 const birthday: ServerCoupon = { ...stamp, id: 'birthday-ticket', source: 'birthday', birthdayYear: 2026,
   expiresAt: '2026-12-31T15:00:00Z', benefit: { kind: 'yen', value: 300, label: 'お誕生日300円引き' }, redemptionMinimumPurchaseYen: 500 };
 const used: ServerCoupon = { ...stamp, id: 'used-ticket', status: 'used', usedAt: '2026-12-12T01:00:00Z' };
+const signup: ServerCoupon = { ...stamp, id: 'signup-ticket', source: 'signup', expiresAt: null,
+  benefit: { kind: 'yen', value: 100, label: '会員登録100円引きチケット' }, redemptionMinimumPurchaseYen: 500 };
 const expired: ServerCoupon = { ...birthday, id: 'expired-ticket', expiresAt: '2026-12-01T15:00:00Z' };
 
 function Fixture() {
@@ -19,6 +21,7 @@ function Fixture() {
     <Text accessibilityRole="header">特典チケットの表示確認</Text>
     <RewardTicket coupon={stamp} now={now} onPress={() => setSelected(stamp.id)} />
     <RewardTicket coupon={birthday} now={now} compact onPress={() => setSelected(birthday.id)} />
+    <RewardTicket coupon={signup} now={now} onPress={() => setSelected(signup.id)} />
     <RewardTicket coupon={used} now={now} onPress={() => setSelected(used.id)} />
     <RewardTicket coupon={expired} now={now} compact onPress={() => setSelected(expired.id)} />
     <Text testID="selected-ticket">{selected}</Text>

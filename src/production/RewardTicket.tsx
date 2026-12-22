@@ -2,7 +2,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { ServerCoupon } from '../../shared/contracts';
 import { theme } from '../ui';
-import { COUPON_STATUS_LABELS, rewardTicketCondition, rewardTicketDeadline, rewardTicketStatus } from './rewardTicketPresentation';
+import { COUPON_STATUS_LABELS, isNonExpiringSignupCoupon, rewardTicketCondition, rewardTicketDeadline, rewardTicketStatus } from './rewardTicketPresentation';
 
 export interface RewardTicketProps {
   coupon: ServerCoupon;
@@ -17,7 +17,8 @@ export function RewardTicket({ coupon, now, onPress, compact = false }: RewardTi
   const usable = status === 'available';
   const deadline = rewardTicketDeadline(coupon);
   const birthday = coupon.source === 'birthday';
-  const category = birthday ? 'お誕生日特典' : 'スタンプ特典';
+  const signup = coupon.source === 'signup';
+  const category = signup ? '会員登録特典' : birthday ? 'お誕生日特典' : 'スタンプ特典';
   return <Pressable accessibilityRole="button"
     accessibilityLabel={`${coupon.benefit.label}、${COUPON_STATUS_LABELS[status]}。詳細を開く`}
     accessibilityHint={usable ? 'チケットの有効期限と店頭でのご利用方法を確認できます' : 'このチケットは利用できません。詳細を確認できます'}
@@ -38,6 +39,7 @@ export function RewardTicket({ coupon, now, onPress, compact = false }: RewardTi
       <Text style={[s.title, compact && s.compactTitle, !usable && s.inactiveText]}>{coupon.benefit.label}</Text>
       <Text style={s.condition}>{rewardTicketCondition(coupon)}</Text>
       {birthday && <Text style={s.detail}>誕生月に年1枚・1回限り</Text>}
+      {signup && <Text style={s.detail}>1会員1枚・1回限り</Text>}
     </View>
     <View accessible={false} style={s.perforation}>
       <View style={[s.notch, s.leftNotch, !usable && s.inactiveNotch]} />
@@ -46,8 +48,10 @@ export function RewardTicket({ coupon, now, onPress, compact = false }: RewardTi
     </View>
     <View style={[s.footer, compact && s.compactFooter]}>
       <View style={s.deadline}>
-        <Text style={s.deadlineLabel}>有効期限</Text>
-        <Text style={s.deadlineText}>{deadline ?? '期限を確認できません'}</Text>
+        {isNonExpiringSignupCoupon(coupon) ? <Text style={s.deadlineText}>有効期限なし</Text> : <>
+          <Text style={s.deadlineLabel}>有効期限</Text>
+          <Text style={s.deadlineText}>{deadline ?? '期限を確認できません'}</Text>
+        </>}
       </View>
       <Text style={[s.open, !usable && s.inactiveText]}>{usable ? '詳細を開く →' : '詳細を確認 →'}</Text>
     </View>

@@ -1,6 +1,6 @@
 # Google Play データセーフティの確認用下書き
 
-対象は1.7.0の「むさしの玉屋」、Android packageは `jp.oneeight.tamaya.members`。この文書はリポジトリの実装と、公開プライバシーポリシー版 `2026-12-10-2` に基づく記入準備であり、Play Consoleでの申告完了やGoogleによる承認を示さない。
+対象は1.8.0の「むさしの玉屋」、Android packageは `jp.oneeight.tamaya.members`。この文書はリポジトリの実装と、公開プライバシーポリシー版 `2026-12-10-2` に基づく記入準備であり、Play Consoleでの申告完了やGoogleによる承認を示さない。
 
 Googleの現在の分類・定義・例外は、実際のデータセーフティ画面と[公式説明](https://support.google.com/googleplay/android-developer/answer/10787469)で照合する。この作業環境からの公式ページ取得は接続先の制限で確認できなかったため、画面の最新の設問や、以下の分類名の現在値は未確認。
 
@@ -63,3 +63,5 @@ Firebase Authentication、Supabase PostgreSQL、Render、Expo Push Service、Goo
 4. 入力結果の公開プレビューが、実装と矛盾しないことを所有者が確認する。
 
 公開プライバシーポリシーの版や本文を変更する必要がある場合は、既存の同意管理と公開手順も合わせて扱う。このGoogle Play準備だけで承認済み本文を変更しない。
+
+会員登録特典は、既存の特典発行・使用履歴と同じ目的で、会員に結び付けた1枚の配布・使用状態を保存する。新たな氏名・電話番号・生年月日等の入力は追加しない。退会時は会員への参照を外し、既存の業務記録の削除方針に従う。

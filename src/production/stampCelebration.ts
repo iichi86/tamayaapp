@@ -46,8 +46,8 @@ export function observeStampCelebration(previous: StampCelebrationState | null, 
   const newStamps = member.stampHistory.filter(stamp => !stampIds.has(stamp.id)
     && time(stamp.createdAt) > 0 && (!sameIdentity || time(stamp.createdAt) >= previous.newestStampAt));
   const freshStamps = newStamps.filter(stamp => time(stamp.createdAt) <= now + MAX_FUTURE_SKEW_MS && now - time(stamp.createdAt) <= MAX_EVENT_AGE_MS);
-  const reward = member.coupons.filter(coupon => !couponIds.has(coupon.id) && coupon.source !== 'birthday'
-    && coupon.status === 'available' && time(coupon.expiresAt) > now
+  const reward = member.coupons.filter(coupon => !couponIds.has(coupon.id) && (coupon.source === undefined || coupon.source === 'stamp')
+    && coupon.status === 'available' && typeof coupon.expiresAt === 'string' && time(coupon.expiresAt) > now
     // The server inserts a stamp and its coupon with the same transaction time.
     // An unrelated coupon appearing by itself never claims a stamp milestone.
     && freshStamps.some(stamp => time(stamp.createdAt) === time(coupon.issuedAt)))

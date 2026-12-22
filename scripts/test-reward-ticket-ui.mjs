@@ -40,7 +40,7 @@ try {
     await page.getByTestId('reward-ticket-stamp-ticket').waitFor();
     await check(`${width}px standard and compact tickets fit without hiding text`, async () => {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
-      for (const id of ['stamp-ticket', 'birthday-ticket', 'used-ticket', 'expired-ticket']) {
+      for (const id of ['stamp-ticket', 'birthday-ticket', 'signup-ticket', 'used-ticket', 'expired-ticket']) {
         const box = await page.getByTestId(`reward-ticket-${id}`).boundingBox(); assert(box);
         assert(box.x >= 0 && box.width > 0 && box.x + box.width <= width);
         assert(box.height >= 48);
@@ -48,10 +48,18 @@ try {
       await page.getByText('ランダムの生菓子おひとつ（当日の商品からスタッフが選びます）', { exact: true }).first().waitFor();
       await page.getByText('割引前の税込500円以上のお買い上げで使えます', { exact: true }).first().waitFor();
       await page.getByText('2026/12/31 23:59', { exact: true }).waitFor();
+      const signup = page.getByTestId('reward-ticket-signup-ticket');
+      await signup.getByText('会員登録特典', { exact: true }).waitFor();
+      await signup.getByText('有効期限なし', { exact: true }).waitFor();
+      assert.match(await signup.textContent(), /割引前の税込500円以上/);
+      assert.equal((await signup.textContent()).includes('お誕生日'), false);
+      assert.equal((await signup.textContent()).includes('スタンプ特典'), false);
     });
     await check(`${width}px available and inactive tickets open the selected ticket only`, async () => {
       await page.getByTestId('reward-ticket-birthday-ticket').click();
       assert.equal(await page.getByTestId('selected-ticket').textContent(), 'birthday-ticket');
+      await page.getByTestId('reward-ticket-signup-ticket').click();
+      assert.equal(await page.getByTestId('selected-ticket').textContent(), 'signup-ticket');
       await page.getByRole('button', { name: /生菓子.*使用済み/ }).click();
       assert.equal(await page.getByTestId('selected-ticket').textContent(), 'used-ticket');
       assert.match(await page.getByTestId('reward-ticket-used-ticket').textContent(), /詳細を確認/);

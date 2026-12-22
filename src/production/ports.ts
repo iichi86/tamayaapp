@@ -28,6 +28,9 @@ export interface ProductionApi {
     register(input: BirthdayMonthInput): Promise<AccountSnapshot>;
     redeem(couponId: string, eligiblePurchaseConfirmed: boolean): Promise<CouponResult>;
   };
+  signupReward?: {
+    redeem(couponId: string, eligiblePurchaseConfirmed: boolean): Promise<CouponResult>;
+  };
   store(): Promise<StoreInfo>;
   notices(): Promise<ServerNotice[]>;
   me(): Promise<AccountSnapshot>;

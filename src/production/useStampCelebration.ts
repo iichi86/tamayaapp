@@ -10,7 +10,8 @@ export function useStampCelebration({ accountKey, member, required, active }: {
   const awaitFreshSnapshot = useRef(false);
   const [event, setEvent] = useState<StampCelebrationEvent | null>(null);
   const rewardAvailable = (value: StampCelebrationEvent) => value.kind !== 'reward' || Boolean(member?.coupons.some(coupon =>
-    coupon.id === value.couponId && coupon.status === 'available' && Date.parse(coupon.expiresAt) > Date.now()));
+    coupon.id === value.couponId && (coupon.source === undefined || coupon.source === 'stamp')
+    && coupon.status === 'available' && typeof coupon.expiresAt === 'string' && Date.parse(coupon.expiresAt) > Date.now()));
   useEffect(() => {
     if (!active || !accountKey || !member) {
       tracker.current = null;
