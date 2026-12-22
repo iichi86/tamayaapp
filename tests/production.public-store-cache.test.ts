@@ -90,4 +90,34 @@ describe('public store startup cache', () => {
       expect(publicStoreSnapshot({ ...value, businessHours: hours }, 'tamaya')).toBeNull();
     }
   });
+
+  it('round-trips the optional signup policy without retaining extra private fields or enabling a stopped program', async () => {
+    const { cache, values } = setup();
+    const { signupReward: _policy, ...legacy } = store();
+    await cache.write(legacy);
+    expect(await cache.read()).toEqual(legacy);
+    expect(await cache.read()).not.toHaveProperty('signupReward');
+    for (const enabled of [true, false]) {
+      const signupReward = { enabled, version: 'signup-v1' };
+      const withPrivateField = { ...legacy, signupReward: { ...signupReward, memberId: 'private-signup-marker' } };
+      await cache.write(withPrivateField);
+      expect((await cache.read())?.signupReward).toEqual(signupReward);
+      expect([...values.values()][0]).not.toContain('private-signup-marker');
+    }
+  });
+
+  it('rejects malformed signup policy cache records rather than treating them as enabled or dropping their configuration', async () => {
+    const { cache, values } = setup();
+    const key = publicStoreCacheKey(baseUrl, 'tamaya');
+    await cache.write(store());
+    const valid = JSON.parse(values.get(key)!);
+    for (const signupReward of [null, [], {}, { enabled: true }, { version: 'signup-v1' },
+      { enabled: 'true', version: 'signup-v1' }, { enabled: 1, version: 'signup-v1' },
+      { enabled: true, version: null }, { enabled: true, version: 1 }, { enabled: true, version: '' },
+      { enabled: true, version: '   ' }, { enabled: false, version: 'v'.repeat(129) }]) {
+      values.set(key, JSON.stringify({ ...valid, store: { ...valid.store, signupReward } }));
+      expect(await cache.read()).toBeNull();
+      expect(values.has(key)).toBe(false);
+    }
+  });
 });

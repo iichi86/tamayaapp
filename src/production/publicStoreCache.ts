@@ -57,6 +57,12 @@ export function publicStoreSnapshot(value: unknown, expectedStoreId: string): St
       benefit = { kind: reward.benefit.kind, value: reward.benefit.value, label: reward.benefit.label };
     } else return null;
   }
+  let signupReward: StoreInfo['signupReward'];
+  if (value.signupReward !== undefined) {
+    const policy = value.signupReward;
+    if (!isObject(policy) || typeof policy.enabled !== 'boolean' || !text(policy.version, 128) || !policy.version.trim()) return null;
+    signupReward = { enabled: policy.enabled, version: policy.version };
+  }
   return {
     id: value.id, name: value.name, area: value.area, address: value.address, phone: value.phone,
     hours: value.hours, informationSource: value.informationSource,
@@ -64,6 +70,7 @@ export function publicStoreSnapshot(value: unknown, expectedStoreId: string): St
       closesAt: value.businessHours.closesAt, closedWeekdays: [...value.businessHours.closedWeekdays] } } : {}),
     products: value.products.map(product => ({ id: (product as { id: string }).id, name: (product as { name: string }).name })),
     operator: { name: value.operator.name, phone: value.operator.phone, email: value.operator.email },
+    ...(signupReward ? { signupReward } : {}),
     reward: {
       version: reward.version, stampsRequired: reward.stampsRequired, validityDays: reward.validityDays,
       dailyLimit: 1, timeZone: 'Asia/Tokyo', benefit, minimumPurchaseYen: reward.minimumPurchaseYen,

@@ -7,7 +7,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import QRCode from 'react-native-qrcode-svg';
 import type {
-  AccountSnapshot, MemberPresentation, ServerCoupon, ServerMember, ServerNotice, StoreInfo,
+  AccountSnapshot, MemberPresentation, ServerMember, ServerNotice, StoreInfo,
 } from '../../shared/contracts';
 import { Button, Card, Heading, Muted, Tag, styles, theme } from '../ui';
 import type { AuthPort, ProductionApi } from './ports';
@@ -24,6 +24,7 @@ import { reservationNotificationIntent, type NotificationTarget } from './pushNo
 import { PasswordField } from './PasswordField';
 import { BirthdayRewardCard } from './BirthdayRewardCard';
 import { RewardTicket } from './RewardTicket';
+import { isNonExpiringSignupCoupon, rewardTicketCondition, rewardTicketDeadline, rewardTicketStatus } from './rewardTicketPresentation';
 import { StampCelebration } from './StampCelebration';
 import { useStampCelebration } from './useStampCelebration';
 import { BackButton } from '../components/BackButton';
@@ -41,7 +42,6 @@ const labels = { available: '未使用', used: '使用済み', expired: '期限�
 const date = (value: string) => new Date(value).toLocaleString('ja-JP', {
   timeZone: 'Asia/Tokyo', year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
 });
-const couponDeadline = (coupon: ServerCoupon) => date(coupon.source === 'birthday' ? new Date(Date.parse(coupon.expiresAt) - 1).toISOString() : coupon.expiresAt);
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : '情報を取得できませんでした。少し待ってから、もう一度お試しください。';
 }
@@ -577,7 +577,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
     try { await Linking.openURL(url); } catch { setMessage('リンクを開けませんでした。表示された情報をご確認ください。'); }
   }
   const requireLogin = () => { celebration.dismiss(); navigateTab('会員証'); setStaffMode(false); };
-  const available = member?.coupons.filter((item) => item.status === 'available' && Date.parse(item.expiresAt) > now) ?? [];
+  const available = member?.coupons.filter((item) => rewardTicketStatus(item, now) === 'available') ?? [];
   function registration() {
     if (session.loading) return <Card><ActivityIndicator color={theme.green} /><Muted>ログイン状態を確認しています</Muted></Card>;
     if (!user) return <Authentication auth={auth} busy={busy} run={run} onLegal={setLegal} legalReady={storeFresh} resetToRootKey={tabRootKeys[tab] ?? 0} />;
@@ -675,7 +675,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       </Card></>;
   }
   const legalTitle = legal === 'terms' ? '利用規約' : legal === 'privacy' ? 'プライバシーポリシー' : 'お問い合わせ・会員の復旧';
-  const couponStatus = coupon && coupon.status === 'available' && Date.parse(coupon.expiresAt) <= now ? 'expired' : coupon?.status;
+  const couponStatus = coupon ? rewardTicketStatus(coupon, now) : undefined;
   // Keep one native modal mounted so iOS does not have to present a second modal over the first.
   const openedNotice = noticeView?.id ? notices.find(item => item.id === noticeView.id) ?? null : null;
   const activeSheet = message !== null ? 'message' : legal !== null ? 'legal' : deleting ? 'deletion' : coupon !== null ? 'coupon' : menu ? 'menu' : noticeView !== null ? 'notice' : null;
@@ -807,8 +807,9 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       {activeSheet === 'coupon' && <>
       {coupon && couponStatus && <><Tag tone={couponStatus === 'available' ? 'green' : 'muted'}>{labels[couponStatus]}</Tag><Text style={s.couponTitle}>{coupon.benefit.label}</Text><Text selectable style={styles.body}>特典番号 {coupon.id}</Text>
         {coupon.source === 'birthday' && <Muted>誕生日特典・年1枚、1回限り。誕生月の月末まで使えます。</Muted>}
-        <Text style={styles.body}>有効期限 {couponDeadline(coupon)}</Text><Muted>対象商品：{coupon.eligibleProducts.join('・')}</Muted><Muted>併用条件：{coupon.combinationRule}</Muted>
-        {coupon.source === 'birthday' ? <Muted>割引前の税込500円以上のお買い上げ時に300円引き</Muted> : coupon.redemptionMinimumPurchaseYen > 0 ? <Muted>利用時のお会計条件：{coupon.redemptionMinimumPurchaseYen.toLocaleString('ja-JP')}円以上</Muted>
+        {coupon.source === 'signup' && <Muted>会員登録特典・1会員1枚、1回限り使えます。</Muted>}
+        <Text style={styles.body}>{isNonExpiringSignupCoupon(coupon) ? '有効期限なし' : `有効期限 ${rewardTicketDeadline(coupon) ?? '期限を確認できません'}`}</Text><Muted>対象商品：{coupon.eligibleProducts.join('・')}</Muted><Muted>併用条件：{coupon.combinationRule}</Muted>
+        {coupon.source === 'signup' ? <Muted>{rewardTicketCondition(coupon)}</Muted> : coupon.source === 'birthday' ? <Muted>割引前の税込500円以上のお買い上げ時に300円引き</Muted> : coupon.redemptionMinimumPurchaseYen > 0 ? <Muted>利用時のお会計条件：{coupon.redemptionMinimumPurchaseYen.toLocaleString('ja-JP')}円以上</Muted>
           : <Muted>特典の交換時に追加の購入は必要ありません。</Muted>}
         {couponStatus === 'available' ? <Muted>この画面をスタッフにお見せください。スタッフが会員と特典番号を照合し、使用済みにします。</Muted> : <Muted>この特典は利用できません。</Muted>}
         {coupon.usedAt && <Muted>使用日時 {date(coupon.usedAt)}</Muted>}

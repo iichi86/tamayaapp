@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 
-export const UPDATE_VERSION = '1.7.0';
+export const UPDATE_VERSION = '1.8.0';
 export const UPDATE_METADATA_PATH = `deployment/store.update-${UPDATE_VERSION}.json`;
 export const COMMERCE_API_VERSION = 3;
 export const BIRTHDAY_REWARDS_VERSION = 1;
@@ -13,6 +13,7 @@ export const PICKUP_LIFECYCLE_VERSION = 1;
 export const NOTICE_PUSH_VERSION = 1;
 export const STORE_CALENDAR_VERSION = 1;
 export const MENU_LAYOUT_VERSION = 1;
+export const SIGNUP_REWARDS_VERSION = 1;
 export const PICKUP_POLICY_VERSION = '2026-12-10-1';
 export const PROJECT_ID = 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d';
 export const BUNDLE_ID = 'jp.oneeight.tamaya.members';
@@ -117,17 +118,25 @@ export async function verifyBackend(expectedStore, request = requestJson) {
         || health.data.features?.noticePushReady !== true
         || health.data.features?.calendarVersion !== STORE_CALENDAR_VERSION
         || health.data.features?.calendarReady !== true)) {
-      throw fail('1.6.0で追加したお知らせ通知・営業日カレンダーの準備を確認できません。既存のSupabase更新9（009_store_updates.sql）の適用状況と、既存Renderサービスのデプロイ・通知接続を確認してください。今回必要な更新10とは別に、適用済みのSQLは再実行せず、準備が整うまでビルドは開始しません。');
+      throw fail('1.6.0で追加したお知らせ通知・営業日カレンダーの準備を確認できません。既存のSupabase更新9（009_store_updates.sql）の適用状況と、既存Renderサービスのデプロイ・通知接続を確認してください。今回必要な更新11とは別に、適用済みのSQLは再実行せず、準備が整うまでビルドは開始しません。');
     }
     if (health.status === 200 && health.data?.status === 'ok'
       && (health.data.features?.menuLayoutVersion !== MENU_LAYOUT_VERSION
         || health.data.features?.menuLayoutReady !== true)) {
-      throw fail('メニューリストの分類・表示設定を保存する準備を確認できません。新しいDBバックアップを保存してからSupabaseの更新10（010_menu_layout.sql）を適用し、既存Renderサービスの最新版を確認してください。適用済みの更新1〜9は再実行せず、準備が整うまでビルドは開始しません。');
+      throw fail('メニューリストの分類・表示設定を保存する準備を確認できません。新しいDBバックアップを保存してからSupabaseで所有者用の deployment/tamaya-1.8.0-database.sql を実行してください。未適用の更新10と更新11をまとめて準備します。適用済みの更新1〜9は再実行せず、既存Renderサービスの最新版を確認してください。');
+    }
+    if (health.status === 200 && health.data?.status === 'ok'
+      && (health.data.features?.signupRewardsVersion !== SIGNUP_REWARDS_VERSION
+        || health.data.features?.signupRewardsReady !== true)) {
+      throw fail('会員登録100円引きチケットの更新11を確認できません。新しいDBバックアップを保存してからSupabaseで所有者用の deployment/tamaya-1.8.0-database.sql を実行し、Renderの最新版を確認してください。店舗設定・利用規約と、未適用の更新10・11をまとめて準備します。適用済みのSQLは再実行しません。');
     }
     const store = await request(`${API_URL}/v1/stores/tamaya`);
+    if (store.status === 200 && (store.data?.signupReward?.enabled !== true || store.data?.signupReward?.version !== 'signup-v1')) {
+      throw fail('会員登録100円引きチケットの配布設定を確認できません。バックアップ取得後に所有者用の deployment/tamaya-1.8.0-database.sql で更新11と店舗設定を準備し、Renderの最新版を確認してください。');
+    }
     const commerce = await request(`${API_URL}/v1/stores/tamaya/commerce/capabilities`);
     if (commerce.status === 200 && commerce.data?.menuLayoutReady !== true) {
-      throw fail('メニューリストの分類・表示設定APIを確認できません。Supabaseの更新10（010_menu_layout.sql）の適用状況と、既存Renderサービスの最新版を確認してください。更新1〜9の再実行は不要です。');
+      throw fail('メニューリストの分類・表示設定APIを確認できません。更新10を含む所有者用の deployment/tamaya-1.8.0-database.sql の適用状況と、既存Renderサービスの最新版を確認してください。更新1〜9の再実行は不要です。');
     }
     if (commerce.status === 200 && (commerce.data?.pushEnabled !== true || commerce.data?.noticePushEnabled !== true)) {
       throw fail('1.6.0のお知らせプッシュ通知の接続設定を確認できません。更新9（009_store_updates.sql）と既存Renderサービスの通知接続を確認してください。通知の準備が整うまでビルドは開始しません。');
@@ -145,7 +154,7 @@ export async function verifyBackend(expectedStore, request = requestJson) {
         typeof expectedStore.legal?.[key] !== 'string' || store.data.legal?.[key] !== expectedStore.legal[key])
       || invalid.status !== 400 || invalid.data?.error?.code !== 'INVALID_REQUEST'
       || stable.status !== 401 || stable.data?.error?.code !== 'UNAUTHENTICATED') throw new Error();
-    return { responseMs: health.elapsedMs, commerce: commerce.data };
+    return { responseMs: health.elapsedMs, commerce: commerce.data, signupRewardsReady: true };
   } catch (error) {
     if (error instanceof UpdatePreparationError) throw error;
     throw fail('先にRenderで既存の tamayaapp.onrender.com のサービスを開き、Manual Deploy → Deploy latest commit を実行してください。完了後にこのコマンドを再実行します。新しいサービスや署名キーの作成は不要です。');
@@ -169,7 +178,7 @@ export async function verifyStagedRelease(root) {
   const pkg = await jsonFile(join(root, 'package.json'));
   if (!projectMatches(app) || app.expo.version !== UPDATE_VERSION
     || pkg.name !== 'tamaya-members-demo' || pkg.version !== UPDATE_VERSION) {
-    throw fail('取得した更新ソースが今回の玉屋アプリ1.7.0と一致しません。');
+    throw fail('取得した更新ソースが今回の玉屋アプリ1.8.0と一致しません。');
   }
   const eas = await jsonFile(join(root, 'eas.json'));
   const production = eas.submit?.production?.ios;
@@ -179,13 +188,13 @@ export async function verifyStagedRelease(root) {
     || update?.extends !== 'production' || update.ios?.metadataPath !== UPDATE_METADATA_PATH
     || (update.ios.ascAppId && update.ios.ascAppId !== APP_ID)
     || (update.ios.bundleIdentifier && update.ios.bundleIdentifier !== BUNDLE_ID)) {
-    throw fail('1.7.0の提出先と掲載情報の設定が一致しません。ビルドは開始していません。');
+    throw fail('1.8.0の提出先と掲載情報の設定が一致しません。ビルドは開始していません。');
   }
   const metadata = await jsonFile(join(root, UPDATE_METADATA_PATH));
   if (metadata.configVersion !== 0 || metadata.apple?.version !== UPDATE_VERSION
     || metadata.apple.info?.ja?.title !== 'むさしの玉屋'
     || typeof metadata.apple.info.ja.releaseNotes !== 'string' || !metadata.apple.info.ja.releaseNotes.trim()) {
-    throw fail('1.7.0の掲載情報と更新内容を確認できません。旧版の提出を避けるため停止しました。');
+    throw fail('1.8.0の掲載情報と更新内容を確認できません。旧版の提出を避けるため停止しました。');
   }
 }
 

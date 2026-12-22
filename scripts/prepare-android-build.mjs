@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
 
 export const TARGET = Object.freeze({
-  version: '1.7.0', owner: 'oneight', slug: 'tamaya-members-demo',
+  version: '1.8.0', owner: 'oneight', slug: 'tamaya-members-demo',
   projectId: 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d', packageName: 'jp.oneeight.tamaya.members',
   firebaseProject: 'tamayaapp', api: 'https://tamayaapp.onrender.com',
 });
@@ -125,7 +125,7 @@ function childEnvironment(inherited, publicValues, root, profile) {
 async function verifyStagedRelease(root) {
   const app = await jsonFile(join(root, 'app.json')), pkg = await jsonFile(join(root, 'package.json'));
   if (!sourceIdentity(app) || app.expo.version !== TARGET.version || app.expo.android?.package !== TARGET.packageName
-    || pkg.name !== TARGET.slug || pkg.version !== TARGET.version) throw fail('取得したAndroid更新ソースが玉屋アプリ1.7.0と一致しません。');
+    || pkg.name !== TARGET.slug || pkg.version !== TARGET.version) throw fail('取得したAndroid更新ソースが玉屋アプリ1.8.0と一致しません。');
   const eas = await jsonFile(join(root, 'eas.json'));
   const production = eas.build?.production, preview = eas.build?.preview;
   if (eas.cli?.appVersionSource !== 'remote' || production?.distribution !== 'store' || production?.environment !== 'production'
@@ -195,7 +195,7 @@ async function defaultBackend(root, expectedStore) {
   try {
     const module = await import(pathToFileURL(join(root, 'scripts/publish-ios-update.mjs')).href);
     return await module.verifyBackend(expectedStore);
-  } catch { throw fail('既存サーバーと更新10までのDBの準備を確認できません。Renderの最新版と適用状況を確認してください。'); }
+  } catch { throw fail('既存サーバーと更新11までのDBの準備を確認できません。Renderの最新版と適用状況を確認してください。'); }
 }
 async function journal(root, profile) {
   const path = join(root, journalName(profile));
@@ -246,10 +246,10 @@ export async function prepareAndroidBuild({ root = process.cwd(), ref, googleSer
     log('2/4 玉屋の既存API・DBの互換性を読み取りで確認します。');
     let readiness;
     try { readiness = await (ports.verifyBackend ?? (expected => defaultBackend(stage.root, expected)))(expectedStore); }
-    catch { throw fail('既存サーバーと更新10までのDBの準備を確認できません。Renderの最新版と適用状況を確認してください。'); }
-    if (!object(readiness?.commerce) || readiness.commerce.schemaReady !== true || typeof readiness.commerce.reservationsEnabled !== 'boolean'
+    catch { throw fail('既存サーバーと更新11までのDBの準備を確認できません。Renderの最新版と適用状況を確認してください。'); }
+    if (readiness?.signupRewardsReady !== true || !object(readiness?.commerce) || readiness.commerce.schemaReady !== true || typeof readiness.commerce.reservationsEnabled !== 'boolean'
       || readiness.commerce.pushEnabled !== true || readiness.commerce.chatEnabled !== true || readiness.commerce.menuLayoutReady !== true) {
-      throw fail('Android版に必要な既存API・通知接続・メニュー表示設定の準備を確認できません。');
+      throw fail('Android版に必要な登録特典の更新11・既存API・通知接続・メニュー表示設定の準備を確認できません。');
     }
     const context = { cwd: stage.root, env: childEnvironment(inherited, publicValues, stage.root, profile), profile };
     const run = ports.execute ?? execute;

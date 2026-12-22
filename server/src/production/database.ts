@@ -10,6 +10,8 @@ import type {
 import type { SaveStoreCalendarDay, StoreCalendarDay, StoreCalendarMonth } from '../../../shared/storeCalendar.js';
 import { calendarSchemaReady, readStoreCalendarMonth, saveStoreCalendarDayInTransaction } from './storeCalendarDatabase.js';
 import { noticeRevisionSchemaReady } from './storeUpdatesSchema.js';
+import { ensureSignupReward, isSignupRewardId, readSignupReward, requireSignupRewardOperations,
+  signupRewardPolicyEnabled, signupRewardSchemaReady, signupRewardView, type SignupRewardRow } from './signupRewardDatabase.js';
 import { DomainError } from '../types.js';
 import type {
   DeletionJob, ProductionDatabasePort, ProductionIdentity, ProductionMutation, RegistrationInput,
@@ -40,7 +42,7 @@ export class PostgresDatabase implements ProductionDatabasePort {
   }
 
   async migrate(): Promise<void> {
-    for (const filename of ['001_initial.sql', '003_staff_confirmed_visits.sql', '004_commerce.sql', '005_pickup_contacts.sql', '006_pickup_messages.sql', '007_birthday_rewards.sql', '008_pickup_lifecycle.sql', '009_store_updates.sql', '010_menu_layout.sql']) {
+    for (const filename of ['001_initial.sql', '003_staff_confirmed_visits.sql', '004_commerce.sql', '005_pickup_contacts.sql', '006_pickup_messages.sql', '007_birthday_rewards.sql', '008_pickup_lifecycle.sql', '009_store_updates.sql', '010_menu_layout.sql', '011_signup_rewards.sql']) {
       let sql: string;
       try { sql = await readFile(new URL(`../../supabase/${filename}`, import.meta.url), 'utf8'); }
       catch (error) {
@@ -124,14 +126,21 @@ export class PostgresDatabase implements ProductionDatabasePort {
     couponId ? [storeId, memberId, couponId] : [storeId, memberId])).rows;
   }
 
-  private async memberView(client: Connection, member: MemberRow, now: Date, birthdayReady?: boolean): Promise<ServerMember> {
+  private async memberView(client: Connection, member: MemberRow, now: Date, birthdayReady?: boolean, store?: StoreRow): Promise<ServerMember> {
     const history = await client.query<{ id: string; created_at: Date; japan_date: string; purchase_amount_yen: number | null }>(
       'SELECT id,created_at,japan_date::text,purchase_amount_yen FROM tamaya.stamp_events WHERE store_id=$1 AND member_id=$2 ORDER BY created_at DESC,id DESC LIMIT 100', [member.store_id, member.id]);
     const coupons = await this.couponRows(client, member.store_id, member.id, birthdayReady ?? await this.birthdaySchemaReady(client));
+    let signup: ServerCoupon | null = null;
+    if (await signupRewardSchemaReady(client)) {
+      const currentStore = store ?? await this.store(client, member.store_id, 'share');
+      await ensureSignupReward(client, currentStore.info, member.id, now);
+      const row = await readSignupReward(client, member.store_id, member.id);
+      if (row) signup = signupRewardView(row);
+    }
     return {
       id: member.id, number: member.number, nickname: member.nickname, stamps: member.stamps, createdAt: iso(member.created_at),
       stampHistory: history.rows.map((row) => ({ id: row.id, createdAt: iso(row.created_at), japanDate: row.japan_date, purchaseAmountYen: row.purchase_amount_yen })),
-      coupons: coupons.map((row) => this.couponView(row, now)),
+      coupons: [...(signup ? [signup] : []), ...coupons.map((row) => this.couponView(row, now))],
     };
   }
 
@@ -236,6 +245,11 @@ export class PostgresDatabase implements ProductionDatabasePort {
 
   async birthdayRewardsReady(): Promise<boolean> { return this.birthdaySchemaReady(this.pool); }
 
+  async signupRewardsReady(storeId: string): Promise<boolean> {
+    const store = await this.store(this.pool, storeId);
+    return signupRewardPolicyEnabled(store.info) && await signupRewardSchemaReady(this.pool);
+  }
+
   private async birthdaySchemaReady(client: Connection): Promise<boolean> {
     const result = await client.query<{ ready: boolean }>(
       "SELECT to_regclass('tamaya.member_birthdays') IS NOT NULL AND to_regclass('tamaya.birthday_coupon_issues') IS NOT NULL AS ready");
@@ -272,7 +286,7 @@ export class PostgresDatabase implements ProductionDatabasePort {
       }
     }
     const staff = (await client.query<StaffAccount>('SELECT uid,role,active FROM tamaya.staff WHERE store_id=$1 AND uid=$2 AND active=true', [store.id, actor.uid])).rows[0] ?? null;
-    return { member: member ? await this.memberView(client, member, now, ready) : null, staff,
+    return { member: member ? await this.memberView(client, member, now, ready, store) : null, staff,
       birthday: { ready, month, year: calendar.year } };
   }
 
@@ -335,7 +349,7 @@ export class PostgresDatabase implements ProductionDatabasePort {
       const now = await this.now(client);
       if (existing) {
         if (existing.state !== 'active') throw failure('ACCOUNT_DELETING', 410, '退会処理中です。');
-        return this.memberView(client, existing, now);
+        return this.memberView(client, existing, now, undefined, store);
       }
       let number: string;
       do { number = String(randomInt(1_000_000_000, 10_000_000_000)); }
@@ -344,7 +358,7 @@ export class PostgresDatabase implements ProductionDatabasePort {
         'INSERT INTO tamaya.members(id,store_id,uid,number,nickname,terms_version,privacy_version,accepted_at,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8) RETURNING *',
         [randomUUID(), storeId, actor.uid, number, nickname, input.acceptedTermsVersion, input.acceptedPrivacyVersion, now])).rows[0];
       await this.log(client, storeId, actor.uid, 'member.register', row.id, now, row.id);
-      return this.memberView(client, row, now);
+      return this.memberView(client, row, now, undefined, store);
     });
   }
 
@@ -358,20 +372,21 @@ export class PostgresDatabase implements ProductionDatabasePort {
   async updateNickname(storeId: string, actor: ProductionIdentity, nickname: string): Promise<ServerMember> {
     const next = this.nickname(nickname);
     return this.tx(async (client) => {
-      const store = await this.store(client, storeId);
+      const store = await this.store(client, storeId, 'share');
       await this.identity(client, store, actor);
       const member = (await client.query<MemberRow>('UPDATE tamaya.members SET nickname=$3 WHERE store_id=$1 AND uid=$2 AND state=\'active\' RETURNING *', [storeId, actor.uid, next])).rows[0];
       if (!member) throw failure('MEMBER_NOT_FOUND', 404, '先に会員登録をしてください。');
       const now = await this.now(client);
       await this.log(client, storeId, actor.uid, 'member.nickname', member.id, now, member.id);
-      return this.memberView(client, member, now);
+      return this.memberView(client, member, now, undefined, store);
     });
   }
 
   async getMember(storeId: string, memberId: string, actor: ProductionIdentity): Promise<ServerMember> {
     return this.tx(async (client) => {
-      await this.staff(client, await this.store(client, storeId), actor);
-      return this.memberView(client, await this.member(client, storeId, memberId), await this.now(client));
+      const store = await this.store(client, storeId, 'share');
+      await this.staff(client, store, actor);
+      return this.memberView(client, await this.member(client, storeId, memberId, true), await this.now(client), undefined, store);
     });
   }
 
@@ -411,8 +426,12 @@ export class PostgresDatabase implements ProductionDatabasePort {
           if (receipt.format === 'member-effect-v1') {
             const now = await this.now(client);
             const ready = await this.birthdaySchemaReady(client);
-            const coupon = receipt.couponId ? (await this.couponRows(client, storeId, member.id, ready, receipt.couponId))[0] : null;
-            return { member: await this.memberView(client, member, now, ready), coupon: coupon ? this.couponView(coupon, now) : null } as T;
+            const signup = receipt.couponId && isSignupRewardId(receipt.couponId) && await signupRewardSchemaReady(client)
+              ? await readSignupReward(client, storeId, member.id, receipt.couponId) : null;
+            const coupon = receipt.couponId && !isSignupRewardId(receipt.couponId)
+              ? (await this.couponRows(client, storeId, member.id, ready, receipt.couponId))[0] : null;
+            return { member: await this.memberView(client, member, now, ready, store),
+              coupon: signup ? signupRewardView(signup) : coupon ? this.couponView(coupon, now) : null } as T;
           }
         }
         return previous.response;
@@ -465,7 +484,7 @@ export class PostgresDatabase implements ProductionDatabasePort {
       }
       await client.query('UPDATE tamaya.members SET stamps=$3 WHERE store_id=$1 AND id=$2', [storeId, memberId, member.stamps]);
       await this.log(client, storeId, mutation.actor.uid, 'stamp.grant', memberId, now, memberId, purchaseAmountYen);
-      return { result: { member: await this.memberView(client, member, now), coupon }, memberId };
+      return { result: { member: await this.memberView(client, member, now, undefined, store), coupon }, memberId };
     });
   }
 
@@ -488,7 +507,7 @@ export class PostgresDatabase implements ProductionDatabasePort {
       await client.query('UPDATE tamaya.coupons SET used_at=$3,used_purchase_amount_yen=$4 WHERE store_id=$1 AND id=$2 AND used_at IS NULL AND expires_at>$3', [storeId, couponId, now, purchaseAmountYen]);
       coupon.used_at = now;
       await this.log(client, storeId, mutation.actor.uid, 'coupon.redeem', couponId, now, member.id, purchaseAmountYen);
-      return { result: { member: await this.memberView(client, member, now), coupon: this.couponView(coupon, now) }, memberId: member.id };
+      return { result: { member: await this.memberView(client, member, now, undefined, store), coupon: this.couponView(coupon, now) }, memberId: member.id };
     });
   }
 
@@ -516,10 +535,32 @@ export class PostgresDatabase implements ProductionDatabasePort {
       coupon.used_at = now;
       coupon.used_purchase_amount_yen = null;
       coupon.birthday_year = issue.issue_year;
-      return { result: { member: await this.memberView(client, member, now, true), coupon: this.couponView(coupon, now) }, memberId: member.id };
+      return { result: { member: await this.memberView(client, member, now, true, store), coupon: this.couponView(coupon, now) }, memberId: member.id };
     }, false, async (client, store) => {
       if (!await this.birthdaySchemaReady(client)) throw failure('UPDATE_REQUIRED', 503, 'お誕生月特典の更新設定が未完了です。');
       this.birthdayOperations(store);
+    });
+  }
+
+  /** A dedicated confirmation never fabricates a purchase amount for the till. */
+  async redeemSignupCoupon(storeId: string, couponId: string, eligiblePurchaseConfirmed: boolean, mutation: ProductionMutation): Promise<CouponResult> {
+    if (eligiblePurchaseConfirmed !== true) throw failure('PURCHASE_CONFIRMATION_REQUIRED', 400, '割引前の税込500円以上のお買い上げであることを確認してください。');
+    return this.mutate(storeId, mutation, async (client, store) => {
+      if (!isSignupRewardId(couponId)) throw failure('NOT_SIGNUP_COUPON', 409, 'この特典は会員登録チケットではありません。');
+      const found = (await client.query<SignupRewardRow>('SELECT * FROM tamaya.signup_reward_tickets WHERE store_id=$1 AND id=$2', [storeId, couponId])).rows[0];
+      if (!found?.member_id) throw failure('COUPON_NOT_FOUND', 404, '特典が見つかりません。');
+      const member = await this.member(client, storeId, found.member_id, true);
+      const coupon = await readSignupReward(client, storeId, member.id, couponId, true);
+      if (!coupon) throw failure('COUPON_NOT_FOUND', 404, '特典が見つかりません。');
+      if (coupon.used_at) throw failure('COUPON_USED', 409, 'この特典は使用済みです。');
+      const now = await this.now(client);
+      if (coupon.issued_at.getTime() > now.getTime()) throw failure('COUPON_NOT_YET_VALID', 409, 'チケットの配布時刻を確認できません。時間をおいて再度ご確認ください。');
+      await client.query('UPDATE tamaya.signup_reward_tickets SET used_at=$3,used_purchase_amount_yen=NULL WHERE store_id=$1 AND id=$2 AND used_at IS NULL', [storeId, couponId, now]);
+      coupon.used_at = now; coupon.used_purchase_amount_yen = null;
+      return { result: { member: await this.memberView(client, member, now, undefined, store), coupon: signupRewardView(coupon) }, memberId: member.id };
+    }, false, async (client, store) => {
+      if (!await signupRewardSchemaReady(client)) throw failure('UPDATE_REQUIRED', 503, '会員登録特典の更新設定が未完了です。');
+      requireSignupRewardOperations(store.info);
     });
   }
 
@@ -567,10 +608,12 @@ export class PostgresDatabase implements ProductionDatabasePort {
     return this.tx(async (client) => {
       await this.staff(client, await this.store(client, storeId), actor);
       const day = jstDate(await this.now(client));
+      const signupReady = await signupRewardSchemaReady(client);
       const { rows } = await client.query<{ members: number; stamps: number; redemptions: number }>(
         `SELECT (SELECT count(*)::int FROM tamaya.members WHERE store_id=$1 AND state='active') AS members,
           (SELECT count(*)::int FROM tamaya.stamp_events WHERE store_id=$1 AND japan_date=$2) AS stamps,
-          (SELECT count(*)::int FROM tamaya.coupons WHERE store_id=$1 AND (used_at AT TIME ZONE 'Asia/Tokyo')::date=$2) AS redemptions`, [storeId, day]);
+          ((SELECT count(*)::int FROM tamaya.coupons WHERE store_id=$1 AND (used_at AT TIME ZONE 'Asia/Tokyo')::date=$2)
+           ${signupReady ? "+ (SELECT count(*)::int FROM tamaya.signup_reward_tickets WHERE store_id=$1 AND (used_at AT TIME ZONE 'Asia/Tokyo')::date=$2)" : ''})::int AS redemptions`, [storeId, day]);
       return { members: rows[0].members, stampsToday: rows[0].stamps, redemptionsToday: rows[0].redemptions };
     });
   }
@@ -667,6 +710,12 @@ export class PostgresDatabase implements ProductionDatabasePort {
           WHERE store_id=$1 AND member_id IS NULL AND issued_at<=$2
           ORDER BY issued_at,id LIMIT 1000 FOR UPDATE SKIP LOCKED
         ) DELETE FROM tamaya.coupons target USING expired WHERE target.id=expired.id`, [storeId, cutoff]);
+      const signupCoupons = await signupRewardSchemaReady(client) ? await client.query(`
+        WITH expired AS (
+          SELECT id FROM tamaya.signup_reward_tickets
+          WHERE store_id=$1 AND member_id IS NULL AND issued_at<=$2
+          ORDER BY issued_at,id LIMIT 1000 FOR UPDATE SKIP LOCKED
+        ) DELETE FROM tamaya.signup_reward_tickets target USING expired WHERE target.id=expired.id`, [storeId, cutoff]) : null;
       const auditRecords = await client.query(`
         WITH expired AS (
           SELECT id FROM tamaya.audit_log
@@ -687,7 +736,7 @@ export class PostgresDatabase implements ProductionDatabasePort {
           ORDER BY completed_at,id LIMIT 1000 FOR UPDATE SKIP LOCKED
         ) DELETE FROM tamaya.deletion_jobs target USING expired WHERE target.id=expired.id`, [projectId, cutoff]);
       return {
-        stampEvents: stampEvents.rowCount ?? 0, coupons: coupons.rowCount ?? 0,
+        stampEvents: stampEvents.rowCount ?? 0, coupons: (coupons.rowCount ?? 0) + (signupCoupons?.rowCount ?? 0),
         auditRecords: auditRecords.rowCount ?? 0, deletionJobs: deletionJobs.rowCount ?? 0,
       };
     });

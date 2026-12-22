@@ -7,6 +7,8 @@ import { createMemberQr, createStableMemberQr, readMemberQr } from '../qr.js';
 import { registerCommerceRoutes, type CommerceRuntimeOptions } from './commerceRoutes.js';
 import type { BirthdayMonthInput, StaffRole } from '../../../shared/contracts.js';
 import type { SaveStoreCalendarDay } from '../../../shared/storeCalendar.js';
+import { COUPON_PRESENTATION_HEADER, SIGNUP_REWARD_VERSION } from '../../../shared/signupReward.js';
+import { registerCouponPresentationCompatibility } from './couponPresentationCompatibility.js';
 import type {
   ProductionDatabasePort, ProductionIdentity, ProductionMutation, ProductionVerifier,
 } from './types.js';
@@ -71,6 +73,7 @@ export async function createProductionApp(options: ProductionAppOptions) {
     logController: new LogController({ disableRequestLogging: true }),
     logger: options.logger ? { redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers["set-cookie"]'] } : false,
   });
+  registerCouponPresentationCompatibility(app);
   if (options.localOnly) app.addHook('onRequest', async (request, reply) => {
     try {
       const raw = request.headers.host;
@@ -86,7 +89,7 @@ export async function createProductionApp(options: ProductionAppOptions) {
   await app.register(cors, {
     origin: options.allowedOrigins ?? [], credentials: false,
     methods: ['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Authorization', 'Content-Type', 'Idempotency-Key'], maxAge: 600,
+    allowedHeaders: ['Authorization', 'Content-Type', 'Idempotency-Key', COUPON_PRESENTATION_HEADER], maxAge: 600,
   });
   await app.register(rateLimit, {
     // Store Wi-Fi/NAT can legitimately put several authenticated devices behind one IP.
@@ -167,6 +170,8 @@ export async function createProductionApp(options: ProductionAppOptions) {
         calendarReady: Boolean(await db.calendarReady?.()),
         menuLayoutVersion: 1,
         menuLayoutReady: Boolean(await options.commerce?.db.menuLayoutSchemaReady?.()),
+        signupRewardsVersion: SIGNUP_REWARD_VERSION,
+        signupRewardsReady: Boolean(await db.signupRewardsReady?.(options.storeId)),
       } };
     }
     catch { return reply.code(503).send({ status: 'unavailable' }); }
@@ -290,6 +295,13 @@ export async function createProductionApp(options: ProductionAppOptions) {
     const operation = mutation(request, actor);
     if (!db.redeemBirthdayCoupon) throw new DomainError('UPDATE_REQUIRED', 503, 'お誕生月特典の更新設定が未完了です。');
     return db.redeemBirthdayCoupon(params(request).storeId, params(request).couponId!, (request.body as { eligiblePurchaseConfirmed: boolean }).eligiblePurchaseConfirmed, operation);
+  });
+  app.post(`${base}/staff/coupons/:couponId/redeem-signup`, {
+    schema: { params: paramsSchema({ couponId: text(128) }), body: object({ eligiblePurchaseConfirmed: { type: 'boolean', const: true } }) },
+  }, async request => {
+    const actor = await staff(request), operation = mutation(request, actor);
+    if (!db.redeemSignupCoupon) throw new DomainError('UPDATE_REQUIRED', 503, '会員登録特典の更新設定が未完了です。');
+    return db.redeemSignupCoupon(params(request).storeId, params(request).couponId!, (request.body as { eligiblePurchaseConfirmed: boolean }).eligiblePurchaseConfirmed, operation);
   });
   app.get(`${base}/staff/stats`, { schema: { params: paramsSchema() } }, async (request) => db.stats(params(request).storeId, await staff(request)));
   app.post(`${base}/staff/notices`, { schema: { params: paramsSchema(), body: noticeBody } }, async (request) => {

@@ -18,6 +18,7 @@ import { BackButton } from '../components/BackButton';
 import { ScreenScrollProvider, useRestorableScrollView, useScreenBack } from './ScreenNavigation';
 import { StaffBusinessCalendar } from './StaffBusinessCalendar';
 import { usePullToRefresh } from './usePullToRefresh';
+import { isNonExpiringSignupCoupon, rewardTicketDeadline, rewardTicketStatus } from './rewardTicketPresentation';
 
 interface Props {
   api: ProductionApi;
@@ -43,7 +44,8 @@ interface Props {
 
 type Confirmation =
   | { kind: 'coupon'; couponId: string; nickname: string; label: string }
-  | { kind: 'birthdayCoupon'; couponId: string; nickname: string; label: string; expiresAt: string }
+  | { kind: 'birthdayCoupon'; couponId: string; nickname: string; label: string; expiresAt: string | null }
+  | { kind: 'signupCoupon'; couponId: string; nickname: string; label: string; discountYen: number; minimumPurchaseYen: number }
   | { kind: 'staff'; uid: string; role: StaffRole; active: boolean }
   | { kind: 'notice'; noticeId: string; title: string };
 
@@ -65,8 +67,9 @@ function dateTime(value: string): string {
   return new Date(value).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
 }
 
-function birthdayExpiry(value: string): string {
+function birthdayExpiry(value: string | null): string {
   // Birthday expiry is the first instant of the following month (exclusive).
+  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) return '期限を確認できません';
   return dateTime(new Date(Date.parse(value) - 1).toISOString());
 }
 
@@ -88,6 +91,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   const [noticeCapabilitiesError, setNoticeCapabilitiesError] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [birthdayPurchaseConfirmed, setBirthdayPurchaseConfirmed] = useState(false);
+  const [signupPurchaseConfirmed, setSignupPurchaseConfirmed] = useState(false);
   const [newUid, setNewUid] = useState('');
   const [newRole, setNewRole] = useState<StaffRole>('staff');
   const [operationBusy, setBusy] = useState(false);
@@ -141,7 +145,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
     contentScroll.current?.scrollTo({ y: 0, animated: false });
   }, [api.commerce, requestedReservationId, requestedChatReservationId, commerceRefreshKey, busy]);
 
-  useEffect(() => { setBirthdayPurchaseConfirmed(false); }, [confirmation]);
+  useEffect(() => { setBirthdayPurchaseConfirmed(false); setSignupPurchaseConfirmed(false); }, [confirmation]);
 
   useLayoutEffect(() => {
     if (handledRootReset.current === resetToRootKey || lock.current || commerceLock.current || calendarLock.current || busy) return;
@@ -330,6 +334,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
     const action = confirmation;
     if (!action) return;
     if (action.kind === 'birthdayCoupon' && (!birthdayPurchaseConfirmed || !api.birthday)) return;
+    if (action.kind === 'signupCoupon' && (!signupPurchaseConfirmed || !api.signupReward)) return;
     await run(async () => {
       // The API client preserves the request ID on uncertain network outcomes.
       if (action.kind === 'birthdayCoupon') {
@@ -337,6 +342,11 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
         if (!alive.current) return;
         setMember(result.member);
         setMessage('お誕生日300円クーポンを使用済みにしました。');
+      } else if (action.kind === 'signupCoupon') {
+        const result = await api.signupReward!.redeem(action.couponId, true);
+        if (!alive.current) return;
+        setMember(result.member);
+        setMessage('会員登録100円引きチケットを使用済みにしました。');
       } else if (action.kind === 'coupon') {
         const result = await api.redeemCoupon(action.couponId);
         if (!alive.current) return;
@@ -585,33 +595,44 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
               />
               <Text style={s.subheading}>この会員の特典</Text>
               {member.coupons.length === 0 && <Muted>特典はまだありません。</Muted>}
-              {member.coupons.map((coupon) => (
-                <View key={coupon.id} style={s.section}>
+              {member.coupons.map((coupon) => {
+                const status = rewardTicketStatus(coupon, Date.now());
+                const signupTerms = coupon.source === 'signup' && isNonExpiringSignupCoupon(coupon)
+                  && coupon.benefit.kind === 'yen' && Number.isSafeInteger(coupon.benefit.value) && coupon.benefit.value > 0
+                  && Number.isSafeInteger(coupon.redemptionMinimumPurchaseYen) && coupon.redemptionMinimumPurchaseYen >= coupon.benefit.value
+                  ? { discountYen: coupon.benefit.value, minimumPurchaseYen: coupon.redemptionMinimumPurchaseYen } : null;
+                return <View key={coupon.id} style={s.section}>
                   {coupon.source === 'birthday' && <Tag>お誕生日特典</Tag>}
+                  {coupon.source === 'signup' && <Tag>会員登録特典</Tag>}
                   <Text style={s.subheading}>{coupon.benefit.label}</Text>
-                  <Tag tone={coupon.status === 'available' ? 'green' : 'muted'}>
-                    {coupon.status === 'available' ? '未使用' : coupon.status === 'used' ? '使用済み' : '期限切れ'}
+                  <Tag tone={status === 'available' ? 'green' : 'muted'}>
+                    {status === 'available' ? '未使用' : status === 'used' ? '使用済み' : '期限切れ'}
                   </Tag>
                   <Text selectable style={styles.muted}>特典番号 {coupon.id}</Text>
-                  <Muted>有効期限 {coupon.source === 'birthday' ? birthdayExpiry(coupon.expiresAt) : dateTime(coupon.expiresAt)}{coupon.source === 'birthday' ? 'まで（誕生日月限定）' : ''}</Muted>
+                  <Muted>{isNonExpiringSignupCoupon(coupon) ? '有効期限なし' : `有効期限 ${rewardTicketDeadline(coupon) ?? '期限を確認できません'}${coupon.source === 'birthday' ? 'まで（誕生日月限定）' : ''}`}</Muted>
                   <Muted>対象：{coupon.eligibleProducts.join('・')}</Muted>
                   <Muted>併用条件：{coupon.combinationRule}</Muted>
-                  {coupon.source === 'birthday'
+                  {coupon.source === 'signup'
+                    ? <><Muted>1会員1枚・1回限り使えます。</Muted>{signupTerms && <Muted>割引前の税込{signupTerms.minimumPurchaseYen.toLocaleString('ja-JP')}円以上のお買い上げで、{signupTerms.discountYen.toLocaleString('ja-JP')}円引きになります。</Muted>}</>
+                    : coupon.source === 'birthday'
                     ? <Muted>割引前の税込500円以上のお買い上げで、300円引きになります。</Muted>
                     : coupon.redemptionMinimumPurchaseYen > 0 && <Muted>この特典には{coupon.redemptionMinimumPurchaseYen.toLocaleString('ja-JP')}円以上のお会計条件があります。店舗の管理者へ確認してください。</Muted>}
                   <Button
-                    label={coupon.status === 'available' ? coupon.source === 'birthday' ? '誕生日クーポンの使用確認へ' : '特典利用の確認へ' : 'この特典は利用できません'}
+                    label={status === 'available' ? coupon.source === 'signup' ? '会員登録チケットの使用確認へ' : coupon.source === 'birthday' ? '誕生日クーポンの使用確認へ' : '特典利用の確認へ' : 'この特典は利用できません'}
                     variant="secondary"
-                    disabled={disabled || coupon.status !== 'available' || !store.reward.operationsEnabled || (coupon.source === 'birthday' ? !api.birthday : coupon.redemptionMinimumPurchaseYen > 0)}
+                    disabled={disabled || status !== 'available' || !store.reward.operationsEnabled || (coupon.source === 'signup' ? !api.signupReward || !signupTerms : coupon.source === 'birthday' ? !api.birthday : coupon.redemptionMinimumPurchaseYen > 0)}
                     onPress={() => {
-                      setBirthdayPurchaseConfirmed(false);
-                      setConfirmation(coupon.source === 'birthday'
+                      if (lock.current || commerceLock.current || calendarLock.current || (coupon.source === 'signup' && !signupTerms)) return;
+                      setBirthdayPurchaseConfirmed(false); setSignupPurchaseConfirmed(false);
+                      setConfirmation(coupon.source === 'signup' && signupTerms
+                        ? { kind: 'signupCoupon', couponId: coupon.id, nickname: member.nickname, label: coupon.benefit.label, ...signupTerms }
+                        : coupon.source === 'birthday'
                         ? { kind: 'birthdayCoupon', couponId: coupon.id, nickname: member.nickname, label: coupon.benefit.label, expiresAt: coupon.expiresAt }
                         : { kind: 'coupon', couponId: coupon.id, nickname: member.nickname, label: coupon.benefit.label });
                     }}
                   />
-                </View>
-              ))}
+                </View>;
+              })}
             </Card>
           )}
           </>}
@@ -679,7 +700,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
         <View style={s.overlay}>
           <SafeAreaView style={s.modal}>
             <View style={s.modalHeader}><BackButton onPress={returnToContents} disabled={busy} hint="店舗管理の最初の画面に戻ります" />
-              <View style={s.modalTitle}><Heading>{confirmation?.kind === 'birthdayCoupon' ? '誕生日クーポンを使用しますか？' : confirmation?.kind === 'coupon' ? '特典を使用しますか？' : confirmation?.kind === 'notice' ? 'お知らせを削除しますか？' : '権限を変更しますか？'}</Heading></View>
+              <View style={s.modalTitle}><Heading>{confirmation?.kind === 'signupCoupon' ? '会員登録チケットを使用しますか？' : confirmation?.kind === 'birthdayCoupon' ? '誕生日クーポンを使用しますか？' : confirmation?.kind === 'coupon' ? '特典を使用しますか？' : confirmation?.kind === 'notice' ? 'お知らせを削除しますか？' : '権限を変更しますか？'}</Heading></View>
             </View>
             <ScrollView style={s.modalScroll} keyboardShouldPersistTaps="handled" contentContainerStyle={s.modalContent}>
               {confirmation?.kind === 'coupon' && <>
@@ -708,6 +729,21 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
                 </Pressable>
                 <Muted>金額の入力は不要です。使用済みにすると再利用できません。</Muted>
               </>}
+              {confirmation?.kind === 'signupCoupon' && <>
+                <Tag>会員登録特典・{confirmation.discountYen.toLocaleString('ja-JP')}円引き</Tag>
+                <Text style={styles.body}>{confirmation.nickname}さんの「{confirmation.label}」を使用済みにします。お客さんの画面の特典番号と、お会計をご確認ください。</Text>
+                <Text selectable style={s.uid}>特典番号 {confirmation.couponId}</Text>
+                <Muted>有効期限なし。1会員1枚・1回限り使えます。</Muted>
+                <Pressable accessibilityRole="checkbox"
+                  accessibilityLabel={`割引前の税込${confirmation.minimumPurchaseYen.toLocaleString('ja-JP')}円以上のお買い上げを確認しました`}
+                  accessibilityState={{ checked: signupPurchaseConfirmed, disabled }} aria-checked={signupPurchaseConfirmed} disabled={disabled}
+                  onPress={() => { if (!lock.current && !commerceLock.current && !calendarLock.current) setSignupPurchaseConfirmed(current => !current); }}
+                  style={[s.purchaseConfirmation, signupPurchaseConfirmed && s.purchaseConfirmed]}>
+                  <View style={[s.checkBox, signupPurchaseConfirmed && s.checkedBox]}><Text style={s.checkMark}>{signupPurchaseConfirmed ? '✓' : ''}</Text></View>
+                  <Text style={s.purchaseConfirmationText}>割引前の税込{confirmation.minimumPurchaseYen.toLocaleString('ja-JP')}円以上のお買い上げを確認しました</Text>
+                </Pressable>
+                <Muted>金額の入力は不要です。使用済みにすると再利用できません。</Muted>
+              </>}
               {confirmation?.kind === 'staff' && <>
                 <Text selectable style={s.uid}>対象UID {confirmation.uid}</Text>
                 <Text style={styles.body}>{confirmation.role === 'owner' ? 'オーナー' : 'スタッフ'}権限を{confirmation.active ? '有効にします' : '停止します'}。本人のUIDであることを確認してください。</Text>
@@ -716,7 +752,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
                 <Text style={styles.body}>「{confirmation.title}」を削除します。</Text>
                 <Muted>お客様向けのお知らせ一覧からも削除されます。</Muted>
               </>}
-              <Button label={confirmation?.kind === 'coupon' || confirmation?.kind === 'birthdayCoupon' ? '確認して使用済みにする' : confirmation?.kind === 'notice' ? '確認してお知らせを削除' : '確認して権限を変更'} loading={busy} disabled={disabled || (confirmation?.kind === 'birthdayCoupon' && (!birthdayPurchaseConfirmed || !api.birthday))} onPress={() => { void confirm(); }} />
+              <Button label={confirmation?.kind === 'coupon' || confirmation?.kind === 'birthdayCoupon' || confirmation?.kind === 'signupCoupon' ? '確認して使用済みにする' : confirmation?.kind === 'notice' ? '確認してお知らせを削除' : '確認して権限を変更'} loading={busy} disabled={disabled || (confirmation?.kind === 'birthdayCoupon' && (!birthdayPurchaseConfirmed || !api.birthday)) || (confirmation?.kind === 'signupCoupon' && (!signupPurchaseConfirmed || !api.signupReward))} onPress={() => { void confirm(); }} />
               <Button label="キャンセル" variant="secondary" disabled={busy} onPress={closeConfirmation} />
               {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
             </ScrollView>

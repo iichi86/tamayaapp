@@ -33,6 +33,8 @@ export interface ProductionDatabasePort {
   birthdayRewardsReady?(): Promise<boolean>;
   registerBirthdayMonth?(storeId: string, input: BirthdayMonthInput, mutation: ProductionMutation): Promise<AccountSnapshot>;
   redeemBirthdayCoupon?(storeId: string, couponId: string, eligiblePurchaseConfirmed: boolean, mutation: ProductionMutation): Promise<CouponResult>;
+  signupRewardsReady?(storeId: string): Promise<boolean>;
+  redeemSignupCoupon?(storeId: string, couponId: string, eligiblePurchaseConfirmed: boolean, mutation: ProductionMutation): Promise<CouponResult>;
   getMe(storeId: string, identity: ProductionIdentity): Promise<AccountSnapshot>;
   getStaff(storeId: string, identity: ProductionIdentity): Promise<StaffAccount | null>;
   register(storeId: string, identity: ProductionIdentity, input: RegistrationInput): Promise<ServerMember>;

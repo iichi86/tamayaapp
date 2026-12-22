@@ -42,7 +42,7 @@ async function fixture(t, profile = 'preview') {
   };
   const args = { root, ref, googleServices, profile, inherited: {}, log: line => logs.push(line), ports: {
     stage: async () => { staged++; return { root: stage, cleanup: async () => { cleaned++; } }; },
-    verifyBackend: async expected => { assert.equal(expected.id, 'tamaya'); return { responseMs: 100, commerce: { schemaReady: true, reservationsEnabled: true, pushEnabled: true, chatEnabled: true, menuLayoutReady: true } }; },
+    verifyBackend: async expected => { assert.equal(expected.id, 'tamaya'); return { responseMs: 100, signupRewardsReady: true, commerce: { schemaReady: true, reservationsEnabled: true, pushEnabled: true, chatEnabled: true, menuLayoutReady: true } }; },
     execute,
   } };
   return { root, stage, googleServices, googleText, args, calls, logs, record, execute,
@@ -90,6 +90,17 @@ test('check mode stages only public settings and does not modify cloud credentia
     assert.equal(call.context.env.EXPO_PUBLIC_API_URL, TARGET.api);
   }
   await assert.rejects(readFile(f.journal()), { code: 'ENOENT' });
+});
+
+test('Android 1.8.0 cannot build without the signup ticket readiness confirmed by the shared backend verifier', async t => {
+  for (const signupRewardsReady of [undefined, false, 'true']) {
+    const f = await fixture(t);
+    f.args.ports.verifyBackend = async () => ({ responseMs: 100, signupRewardsReady,
+      commerce: { schemaReady: true, reservationsEnabled: true, pushEnabled: true, chatEnabled: true, menuLayoutReady: true } });
+    await assert.rejects(prepareAndroidBuild(f.args), /更新11/);
+    assert.equal(f.calls.length, 0);
+    await assert.rejects(readFile(f.journal()), { code: 'ENOENT' });
+  }
 });
 
 test('explicit configuration precedes a single preview APK request and duplicate execution reuses its journal', async t => {

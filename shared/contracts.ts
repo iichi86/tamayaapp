@@ -21,6 +21,7 @@ export interface StoreInfo {
   products: { id: string; name: string }[];
   operator: { name: string; phone: string; email: string | null };
   reward: RewardPolicy;
+  signupReward?: { enabled: boolean; version: string };
   legal: { termsVersion: string; privacyVersion: string; termsText: string; privacyText: string;
     supportText: string; privacyUrl: string | null; supportUrl: string | null };
 }
@@ -31,12 +32,12 @@ export interface ServerNotice {
 }
 export interface ServerStamp { id: string; createdAt: string; japanDate: string; purchaseAmountYen: number | null }
 export interface ServerCoupon {
-  id: string; issuedAt: string; expiresAt: string; usedAt: string | null;
+  id: string; issuedAt: string; expiresAt: string | null; usedAt: string | null;
   status: 'available' | 'used' | 'expired';
   benefit: RewardBenefit; eligibleProducts: string[]; combinationRule: string;
   policyVersion: string;
   redemptionMinimumPurchaseYen: number;
-  source?: 'stamp' | 'birthday';
+  source?: 'stamp' | 'birthday' | 'signup';
   birthdayYear?: number;
 }
 export interface ServerMember {

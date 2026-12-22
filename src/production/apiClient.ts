@@ -1,6 +1,7 @@
 import type { ProductionApi, AuthPort } from './ports';
 import type { ApiErrorBody } from '../../shared/contracts';
 import { createCommerceClient } from './commerceClient';
+import { COUPON_PRESENTATION_HEADER, COUPON_PRESENTATION_VERSION } from '../../shared/signupReward';
 
 export class ApiError extends Error {
   constructor(public readonly code: string, public readonly status: number, message: string) { super(message); }
@@ -93,7 +94,9 @@ export function createProductionApi(options: ApiClientOptions): ProductionApi {
         const response = await fetcher(`${base}${path}`, {
           method, signal, credentials: 'omit', cache: 'no-store',
           headers: {
-            Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            Accept: 'application/json',
+            ...(!publicRead ? { [COUPON_PRESENTATION_HEADER]: COUPON_PRESENTATION_VERSION } : {}),
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
             ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
             ...(key ? { 'Idempotency-Key': key } : {}),
           },
@@ -164,6 +167,9 @@ export function createProductionApi(options: ApiClientOptions): ProductionApi {
     birthday: {
       register: (input) => request('/me/birthday', 'POST', input),
       redeem: (id, eligiblePurchaseConfirmed) => request(`/staff/coupons/${encodeURIComponent(id)}/redeem-birthday`, 'POST', { eligiblePurchaseConfirmed }),
+    },
+    signupReward: {
+      redeem: (id, eligiblePurchaseConfirmed) => request(`/staff/coupons/${encodeURIComponent(id)}/redeem-signup`, 'POST', { eligiblePurchaseConfirmed }),
     },
     store: () => request('', 'GET', undefined, true),
     notices: () => request('/notices', 'GET', undefined, true),

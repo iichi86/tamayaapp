@@ -74,6 +74,7 @@ jobs:
       - run: node scripts/test-password-ui.mjs
       - run: node scripts/test-commerce-ui.mjs
       - run: node scripts/test-birthday-ui.mjs
+      - run: node scripts/test-signup-reward-ui.mjs
       - run: node scripts/test-pickup-policy-ui.mjs
       - run: node scripts/test-reward-ticket-ui.mjs
       - run: node scripts/test-stamp-motion-ui.mjs
@@ -94,6 +95,7 @@ jobs:
             test-results/production
             test-results/commerce-ui
             test-results/birthday-ui
+            test-results/signup-reward-ui
             test-results/password-ui
             test-results/pickup-policy-ui
             test-results/reward-ticket-ui
