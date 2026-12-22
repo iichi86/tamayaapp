@@ -11,7 +11,7 @@ import type { SaveStoreCalendarDay, StoreCalendarDay, StoreCalendarMonth } from 
 import { calendarSchemaReady, readStoreCalendarMonth, saveStoreCalendarDayInTransaction } from './storeCalendarDatabase.js';
 import { noticeRevisionSchemaReady } from './storeUpdatesSchema.js';
 import { ensureSignupReward, isSignupRewardId, readSignupReward, requireSignupRewardOperations,
-  signupRewardPolicyEnabled, signupRewardSchemaReady, signupRewardView, type SignupRewardRow } from './signupRewardDatabase.js';
+  signupRewardOperationsEnabled, signupRewardSchemaReady, signupRewardView, type SignupRewardRow } from './signupRewardDatabase.js';
 import { DomainError } from '../types.js';
 import type {
   DeletionJob, ProductionDatabasePort, ProductionIdentity, ProductionMutation, RegistrationInput,
@@ -247,7 +247,7 @@ export class PostgresDatabase implements ProductionDatabasePort {
 
   async signupRewardsReady(storeId: string): Promise<boolean> {
     const store = await this.store(this.pool, storeId);
-    return signupRewardPolicyEnabled(store.info) && await signupRewardSchemaReady(this.pool);
+    return signupRewardOperationsEnabled(store.info) && await signupRewardSchemaReady(this.pool);
   }
 
   private async birthdaySchemaReady(client: Connection): Promise<boolean> {

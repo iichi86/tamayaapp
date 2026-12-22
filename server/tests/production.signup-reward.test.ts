@@ -121,12 +121,20 @@ suite('PostgreSQL registration tickets: one immutable no-expiry 100/500 grant pe
 
   it('retains the owned ticket while operations pause and prevents issuing or redeeming during the pause', async () => {
     const f = await fixture(), member = await db.register(f.id, f.customer, f.registration), ticket = signup(member.coupons);
-    await pool.query("UPDATE tamaya.stores SET info=jsonb_set(info,'{signupReward,enabled}','false'::jsonb) WHERE id=$1", [f.id]);
-    expect(await db.signupRewardsReady(f.id)).toBe(false);
-    expect(signup((await db.getMe(f.id, f.customer)).member!.coupons)).toEqual(ticket);
-    await expect(db.redeemSignupCoupon(f.id, ticket.id, true, operation(f.staff, 'paused'))).rejects.toMatchObject({ code: 'RULES_NOT_READY' });
-    const newMember = await db.register(f.id, actor('new-paused-' + f.id, f.projectId), f.registration);
-    expect(newMember.coupons).toEqual([]);
+    expect(await db.signupRewardsReady(f.id)).toBe(true);
+    const pausedPolicies = [
+      { ...f.store, signupReward: { enabled: false, version: 'signup-v1' } },
+      { ...f.store, reward: { ...f.store.reward, operationsEnabled: false } },
+      { ...f.store, reward: { ...f.store.reward, combinationRule: '   ' } },
+    ];
+    for (const [index, policy] of pausedPolicies.entries()) {
+      await pool.query('UPDATE tamaya.stores SET info=$2::jsonb WHERE id=$1', [f.id, JSON.stringify(policy)]);
+      expect(await db.signupRewardsReady(f.id)).toBe(false);
+      expect(signup((await db.getMe(f.id, f.customer)).member!.coupons)).toEqual(ticket);
+      await expect(db.redeemSignupCoupon(f.id, ticket.id, true, operation(f.staff, 'paused-' + index))).rejects.toMatchObject({ code: 'RULES_NOT_READY' });
+      const newMember = await db.register(f.id, actor(`new-paused-${index}-${f.id}`, f.projectId), f.registration);
+      expect(newMember.coupons).toEqual([]);
+    }
   });
 
   it('deletes no active grant during retention maintenance and anonymizes then purges withdrawn tickets', async () => {
