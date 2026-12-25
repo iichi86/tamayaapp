@@ -41,7 +41,7 @@ describe('standard Web Push validation and provider handoff', () => {
     const send = vi.fn(async () => ({ statusCode: 201, body: '', headers: {} }));
     await createWebPushProvider(config, send).send(subscription, message);
     expect(send).toHaveBeenCalledExactlyOnceWith(subscription, JSON.stringify(message), expect.objectContaining({
-      TTL: 300, timeout: 8000, vapidDetails: { publicKey, privateKey, subject: config.subject },
+      timeout: 8000, vapidDetails: { publicKey, privateKey, subject: config.subject },
     }));
     expect(JSON.stringify(message)).not.toContain(privateKey);
   });

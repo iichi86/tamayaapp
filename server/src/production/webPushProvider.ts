@@ -46,7 +46,8 @@ export function createWebPushProvider(config: WebPushConfiguration, send = sendW
       const payload = JSON.stringify(message);
       if (Buffer.byteLength(payload, 'utf8') > 3800) throw new WebPushProviderError('MESSAGE_TOO_BIG', false);
       try {
-        await send(subscription, payload, { TTL: 300, urgency: 'high', timeout: 8000,
+        // Like the existing native transport, use the provider/library expiry default.
+        await send(subscription, payload, { urgency: 'high', timeout: 8000,
           vapidDetails: { subject: config.subject, publicKey: config.publicKey, privateKey: config.privateKey } });
       } catch (error) {
         const status = error && typeof error === 'object' && 'statusCode' in error ? Number(error.statusCode) : NaN;
