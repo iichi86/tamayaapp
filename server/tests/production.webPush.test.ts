@@ -40,9 +40,10 @@ describe('standard Web Push validation and provider handoff', () => {
   it('hands only the fixed sanitized envelope to the established library using server-only VAPID configuration', async () => {
     const send = vi.fn(async () => ({ statusCode: 201, body: '', headers: {} }));
     await createWebPushProvider(config, send).send(subscription, message);
-    expect(send).toHaveBeenCalledExactlyOnceWith(subscription, JSON.stringify(message), expect.objectContaining({
-      timeout: 8000, vapidDetails: { publicKey, privateKey, subject: config.subject },
-    }));
+    // Expiry stays at the provider default, as in the existing native transport.
+    expect(send).toHaveBeenCalledExactlyOnceWith(subscription, JSON.stringify(message), {
+      urgency: 'high', timeout: 8000, vapidDetails: { publicKey, privateKey, subject: config.subject },
+    });
     expect(JSON.stringify(message)).not.toContain(privateKey);
   });
   it('makes no external call for disabled or invalid destinations', async () => {
