@@ -1,7 +1,8 @@
 import React, { useEffect } from 'react';
-import { Linking, Pressable, Text, View } from 'react-native';
+import { Linking, Platform, Pressable, Text, View } from 'react-native';
 import { Button, Card, Heading, Muted, styles, theme } from '../ui';
 import { pushTestFailureMessage, type PushNotificationController, type PushNotificationSnapshot } from './pushNotificationCore';
+import { webPushSupportMessage } from './webApp';
 
 export function PushNotificationSettings({ controller, snapshot }: {
   controller: PushNotificationController; snapshot: PushNotificationSnapshot;
@@ -9,6 +10,7 @@ export function PushNotificationSettings({ controller, snapshot }: {
   useEffect(() => { controller.setTestMonitoring(true); return () => controller.setTestMonitoring(false); }, [controller]);
   const toggle = (key: 'bookingUpdates' | 'marketing' | 'notices', label: string) => <Pressable
     accessibilityRole="switch" accessibilityLabel={label}
+    aria-checked={snapshot.preferences[key] === true}
     accessibilityState={{ checked: snapshot.preferences[key], disabled: snapshot.busy || snapshot.loading }}
     disabled={snapshot.busy || snapshot.loading}
     onPress={() => { void controller.updatePreferences({ ...snapshot.preferences, [key]: !snapshot.preferences[key] }); }}
@@ -19,7 +21,7 @@ export function PushNotificationSettings({ controller, snapshot }: {
     </View><Text style={[styles.body, { flex: 1 }]}>{label}</Text>
   </Pressable>;
   return <Card><Heading>通知設定</Heading>
-    {!snapshot.supported ? <Muted>プッシュ通知はiPhone・Androidアプリで利用できます。</Muted> : <>
+    {!snapshot.supported ? <Muted>{Platform.OS === 'web' ? webPushSupportMessage() : 'プッシュ通知はiPhone・Androidアプリで利用できます。'}</Muted> : <>
       <Muted>受け取る通知を選べます。お店のお知らせとタイムセールは、それぞれ希望する種類をオンにしてください。</Muted>
       {toggle('bookingUpdates', 'お取り置きの連絡を受け取る')}
       <Muted>取り置きへの返答や、新しいチャットメッセージをお知らせします。</Muted>
@@ -46,7 +48,9 @@ export function PushNotificationSettings({ controller, snapshot }: {
         {snapshot.testError && <Text accessibilityRole="alert" style={styles.error}>{snapshot.testError}</Text>}
       </>}
       {snapshot.error && <Text accessibilityRole="alert" style={styles.error}>{snapshot.error}</Text>}
-      {snapshot.permission === 'denied' && <Button label="端末の通知設定を開く" variant="secondary" onPress={() => { void Linking.openSettings(); }} />}
+      {snapshot.permission === 'denied' && (Platform.OS === 'web'
+        ? <Muted>ブラウザのサイト設定から、このWebアプリの通知を許可してください。</Muted>
+        : <Button label="端末の通知設定を開く" variant="secondary" onPress={() => { void Linking.openSettings(); }} />)}
       {(snapshot.preferences.bookingUpdates || snapshot.preferences.marketing || snapshot.preferences.notices) && !snapshot.registered
         && <Button label="通知を有効にして再試行" variant="secondary" disabled={snapshot.busy || snapshot.loading} onPress={() => { void controller.updatePreferences(snapshot.preferences); }} />}
     </>}

@@ -24,7 +24,8 @@
     "local:setup": "npm --prefix tools ci",
     "local": "node scripts/local-services.mjs",
     "test:production:browser": "playwright test --config production.playwright.config.ts",
-    "test:server:postgres": "node scripts/test-postgres.mjs"
+    "test:server:postgres": "node scripts/test-postgres.mjs",
+    "build:web:production": "node scripts/build-production-web.mjs"
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "2.2.0",
@@ -42,14 +43,14 @@
     "react-native-qrcode-svg": "^6.3.26",
     "react-native-safe-area-context": "~5.10.1",
     "react-native-svg": "15.16.0",
-    "react-native-web": "~0.21.4"
+    "react-native-web": "~0.21.4",
+    "jsqr": "^1.4.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
     "@types/pngjs": "^6.0.5",
     "@types/react": "~19.3.0",
     "@types/react-dom": "~19.3.0",
-    "jsqr": "^1.4.0",
     "pngjs": "^7.0.0",
     "typescript": "~6.0.3",
     "vitest": "^5.0.5"

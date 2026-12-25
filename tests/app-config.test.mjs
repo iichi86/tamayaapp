@@ -83,6 +83,22 @@ test('production config works without a local env file and keeps the missing-Bun
   });
 });
 
+test('web-only subpath configuration never loads local dotenv and leaves native identity unchanged', async t => {
+  const root = await fixture(t);
+  await writeFile(join(root, '.env'), 'EXPO_PUBLIC_PRIVATE_SENTINEL=must-not-load\nEAS_BUILD_PLATFORM=android\nGOOGLE_SERVICES_JSON=/private/admin.json\n');
+  run(root, `
+    import assert from 'node:assert/strict';
+    import config from '@expo/config';
+    const { exp } = config.getConfig(process.cwd());
+    assert.equal(exp.experiments.baseUrl, '/app');
+    assert.equal(exp.web.output, 'single');
+    assert.equal(exp.ios.bundleIdentifier, 'jp.oneeight.tamaya.members');
+    assert.equal(exp.android.package, 'jp.oneeight.tamaya.members');
+    assert.equal(process.env.EXPO_PUBLIC_PRIVATE_SENTINEL, undefined);
+    assert.equal(process.env.GOOGLE_SERVICES_JSON, undefined);
+  `, { TAMAYA_WEB_BUILD: '1' });
+});
+
 test('same-process EAS project and owner writes are visible without dropping unrelated extra fields', async (t) => {
   const root = await fixture(t, { customMarker: 'preserved', eas: { customEasMarker: 'also-preserved' } });
   run(root, `

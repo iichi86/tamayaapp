@@ -12,7 +12,7 @@ const quote = value => `'${value.replaceAll("'", "''")}'`;
 
 export function signupStoreSnapshot(store) {
   if (store?.id !== 'tamaya' || store.signupReward?.enabled !== true || store.signupReward?.version !== 'signup-v1'
-    || store.legal?.termsVersion !== '2026-12-22-1' || store.legal?.privacyVersion !== '2026-12-10-2'
+    || store.legal?.termsVersion !== '2026-12-22-1' || !['2026-12-10-2', '2026-12-25-1'].includes(store.legal?.privacyVersion)
     || typeof store.legal.termsText !== 'string' || !['100円', '500円', '有効期限'].every(text => store.legal.termsText.includes(text))) {
     throw new Error('玉屋の登録特典・正式な利用規約を確認してください。');
   }

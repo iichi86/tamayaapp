@@ -42,7 +42,7 @@ export class PostgresDatabase implements ProductionDatabasePort {
   }
 
   async migrate(): Promise<void> {
-    for (const filename of ['001_initial.sql', '003_staff_confirmed_visits.sql', '004_commerce.sql', '005_pickup_contacts.sql', '006_pickup_messages.sql', '007_birthday_rewards.sql', '008_pickup_lifecycle.sql', '009_store_updates.sql', '010_menu_layout.sql', '011_signup_rewards.sql']) {
+    for (const filename of ['001_initial.sql', '003_staff_confirmed_visits.sql', '004_commerce.sql', '005_pickup_contacts.sql', '006_pickup_messages.sql', '007_birthday_rewards.sql', '008_pickup_lifecycle.sql', '009_store_updates.sql', '010_menu_layout.sql', '011_signup_rewards.sql', '012_web_push.sql']) {
       let sql: string;
       try { sql = await readFile(new URL(`../../supabase/${filename}`, import.meta.url), 'utf8'); }
       catch (error) {

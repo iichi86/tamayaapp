@@ -1,4 +1,4 @@
-import type { CommerceApi, PushTestCategory, PushTestStatus } from '../../shared/commerce';
+import type { CommerceApi, PushTestCategory, PushTestStatus, WebPushSubscription } from '../../shared/commerce';
 import type { AuthPort } from './ports';
 
 export type NotificationPermission = 'unsupported' | 'undetermined' | 'denied' | 'granted';
@@ -8,12 +8,15 @@ export interface NotificationTarget {
   noticeId?: string; noticeVersion?: number; category?: PushTestCategory;
 }
 export interface PushNotificationPort {
+  readonly kind?: 'native' | 'web';
   readonly supported: boolean;
   getPermission(): Promise<NotificationPermission>;
   requestPermission(): Promise<NotificationPermission>;
-  getToken(): Promise<{ token: string; platform: 'ios' | 'android' }>;
+  getToken(options?: { webPushPublicKey?: string; storeId?: string; accountKey?: string; scope?: string }): Promise<
+    { token: string; platform: 'ios' | 'android' }
+    | { platform: 'web'; subscription: WebPushSubscription; bindingId: string }>;
   unregister(): Promise<void>;
-  listen(options: { storeId: string; preferences: PushPreferences }, listener: (target: NotificationTarget, source: 'received' | 'response') => void): () => void;
+  listen(options: { storeId: string; preferences: PushPreferences; accountKey?: string; scope?: string }, listener: (target: NotificationTarget, source: 'received' | 'response') => void): () => void;
   takeLastResponse(storeId: string): Promise<NotificationTarget | null>;
 }
 export interface PushPreferenceStorage {
@@ -156,7 +159,7 @@ export class PushNotificationController {
       }
       this.options.onEvent?.(target, source);
     };
-    this.unsubscribeEvents = this.options.port.listen({ storeId: this.options.storeId, preferences }, receive);
+    this.unsubscribeEvents = this.options.port.listen({ storeId: this.options.storeId, preferences, accountKey: uid, scope: this.options.scope }, receive);
     void this.options.port.takeLastResponse(this.options.storeId).then(target => {
       if (target) receive(target, 'response');
     }).catch(() => { /* An unreadable notification does not affect login. */ });
@@ -213,7 +216,8 @@ export class PushNotificationController {
     }
     this.assert(epoch, uid);
   }
-  private async syncRegistration(preferences: PushPreferences, uid: string, epoch: number, ask: boolean) {
+  private async syncRegistration(preferences: PushPreferences, uid: string, epoch: number, ask: boolean,
+    webPermission?: Promise<NotificationPermission>) {
     this.assert(epoch, uid);
     const commerce = this.options.commerce!;
     if (!hasConsent(preferences)) {
@@ -223,24 +227,30 @@ export class PushNotificationController {
     const capabilities = await commerce.getCapabilities();
     this.assert(epoch, uid);
     const noticePushEnabled = capabilities.noticePushEnabled === true;
-    this.publish({ testEnabled: capabilities.pushEnabled && capabilities.pushTestEnabled === true, noticePushEnabled });
-    if (!capabilities.pushEnabled) throw new Error('PUSH_NOT_READY');
+    const transportReady = this.options.port.kind === 'web' ? capabilities.webPushReady === true : capabilities.pushEnabled;
+    this.publish({ testEnabled: transportReady && capabilities.pushTestEnabled === true, noticePushEnabled });
+    if (this.options.port.kind !== 'web' && !capabilities.pushEnabled) throw new Error('PUSH_NOT_READY');
+    if (this.options.port.kind === 'web' && (capabilities.webPushReady !== true || !capabilities.webPushPublicKey)) {
+      await this.unregisterCurrent(uid, epoch);
+      throw new Error('WEB_PUSH_NOT_READY');
+    }
     if (preferences.notices && !noticePushEnabled && !preferences.bookingUpdates && !preferences.marketing) {
       // All currently supported categories were withdrawn. Preserve the future
       // notice opt-in locally, but do not leave old booking/sale consent active.
       await this.unregisterCurrent(uid, epoch);
       throw new Error('NOTICE_PUSH_NOT_READY');
     }
-    let permission = await this.options.port.getPermission();
+    let permission = await (webPermission ?? this.options.port.getPermission());
     this.assert(epoch, uid);
-    if (ask && permission !== 'granted') permission = await this.options.port.requestPermission();
+    if (ask && this.options.port.kind !== 'web' && permission !== 'granted') permission = await this.options.port.requestPermission();
     this.assert(epoch, uid); this.publish({ permission });
     if (permission !== 'granted') {
       this.publish({ registered: false, error: permission === 'denied' ? '端末の設定で通知を許可してから、再試行してください。' : null }); return;
     }
     const installationId = await this.installationId();
     this.assert(epoch, uid);
-    const device = await this.options.port.getToken();
+    const device = await this.options.port.getToken({ webPushPublicKey: capabilities.webPushPublicKey,
+      storeId: this.options.storeId, accountKey: uid, scope: this.options.scope });
     this.assert(epoch, uid);
     // Older APIs reject additional properties. Never break reservation or sale
     // registration while the new announcement capability is not deployed yet.
@@ -263,12 +273,17 @@ export class PushNotificationController {
     this.publish({ preferences, busy: true, registered: false, error: null });
     this.listen(uid, epoch, preferences);
     try {
+      // Safari requires the request to begin during the actual switch/button gesture.
+      // Starting it after storage or capability reads loses that user activation.
+      const webPermission = this.options.port.kind === 'web' && hasConsent(preferences)
+        ? this.options.port.requestPermission().catch(() => 'undetermined' as const) : undefined;
       await this.options.storage.set(this.key('preferences', uid), JSON.stringify(preferences));
       this.assert(epoch, uid);
-      await this.syncRegistration(preferences, uid, epoch, true);
+      await this.syncRegistration(preferences, uid, epoch, true, webPermission);
     } catch (error) {
       if (!(error instanceof SessionChanged)) this.publish({ registered: false, error: error instanceof Error && error.message === 'PUSH_NOT_READY'
         ? '通知の配信準備中です。設定が完了すると利用できます。'
+        : error instanceof Error && error.message === 'WEB_PUSH_NOT_READY' ? 'Web版の通知は配信準備中です。準備が整ってから再試行してください。'
         : error instanceof Error && error.message === 'NOTICE_PUSH_NOT_READY' ? 'お店のお知らせ通知は配信準備中です。準備が整ってから再試行してください。'
         : '通知を設定できませんでした。通信と端末の設定を確認し、再試行してください。' });
     } finally { if (epoch === this.epoch) this.publish({ busy: false }); }

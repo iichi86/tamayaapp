@@ -5,8 +5,10 @@ import { createFirebaseAuth } from './firebaseAuth';
 import { createProductionApi } from './apiClient';
 import { createPublicStoreCache, publicStoreSnapshot } from './publicStoreCache';
 import bundledStore from '../../server/config/tamaya.json';
+import { startWebApp } from './webApp';
 
 export function createProductionRuntime() {
+  startWebApp();
   const config = clientConfiguration();
   const auth = createFirebaseAuth(config);
   const api = createProductionApi({

@@ -6,6 +6,8 @@
 .expo-home
 dist
 dist-ios
+dist-web
+.expo-user-web
 server/dist
 server/data
 **/.env*
@@ -20,3 +22,4 @@ local-data
 .firebase
 tools
 playwright-report-production
+playwright-report-web

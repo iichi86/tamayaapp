@@ -9,6 +9,7 @@ import type { BirthdayMonthInput, StaffRole } from '../../../shared/contracts.js
 import type { SaveStoreCalendarDay } from '../../../shared/storeCalendar.js';
 import { COUPON_PRESENTATION_HEADER, SIGNUP_REWARD_VERSION } from '../../../shared/signupReward.js';
 import { registerCouponPresentationCompatibility } from './couponPresentationCompatibility.js';
+import { registerWebApp } from './webApp.js';
 import type {
   ProductionDatabasePort, ProductionIdentity, ProductionMutation, ProductionVerifier,
 } from './types.js';
@@ -18,6 +19,7 @@ export interface ProductionAppOptions {
   storeId: string; qrSecret: string; allowedOrigins?: string[]; localOnly?: boolean;
   authMode?: 'firebase' | 'emulator'; now?: () => Date; logger?: boolean; trustProxyHops?: number;
   commerce?: CommerceRuntimeOptions;
+  webAppDirectory?: string;
 }
 const base = '/v1/stores/:storeId';
 type Params = { storeId: string; memberId?: string; couponId?: string; id?: string; uid?: string; date?: string };
@@ -96,14 +98,17 @@ export async function createProductionApp(options: ProductionAppOptions) {
     max: 600, timeWindow: '1 minute',
     errorResponseBuilder: () => ({ statusCode: 429, error: { code: 'RATE_LIMITED', message: '操作が続いています。少し待ってからお試しください。' } }),
   });
-  app.addHook('onSend', async (_request, reply, payload) => {
-    reply.header('cache-control', 'no-store');
+  app.addHook('onSend', async (request, reply, payload) => {
+    const web = request.routeOptions.config as { tamayaWebApp?: boolean; tamayaWebCsp?: string };
+    if (!web.tamayaWebApp || !reply.hasHeader('cache-control')) reply.header('cache-control', 'no-store');
     reply.header('x-content-type-options', 'nosniff');
     reply.header('x-frame-options', 'DENY');
     reply.header('referrer-policy', 'no-referrer');
-    reply.header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    reply.header('content-security-policy', web.tamayaWebApp && web.tamayaWebCsp
+      ? web.tamayaWebCsp : "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
     return payload;
   });
+  await registerWebApp(app, options.webAppDirectory);
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof DomainError) return reply.code(error.statusCode).send({ error: { code: error.code, message: error.message } });
     const failure = error as { validation?: unknown; statusCode?: number; name?: string };
@@ -308,7 +313,8 @@ export async function createProductionApp(options: ProductionAppOptions) {
     const actor = await staff(request);
     const input = request.body as { title: string; body: string; notify?: boolean; expectedVersion?: number };
     if (input.notify === true) {
-      if (!options.commerce?.pushEnabled || !options.commerce.db.saveNoticeAndNotify || !await options.commerce.db.noticePushSchemaReady?.()) throw new DomainError('NOTICE_PUSH_NOT_READY', 503, 'お店のお知らせ通知は準備中です。');
+      const pushReady = options.commerce?.pushEnabled || (options.commerce?.webPush?.enabled && await options.commerce.db.webPushSchemaReady?.());
+      if (!pushReady || !options.commerce?.db.saveNoticeAndNotify || !await options.commerce.db.noticePushSchemaReady?.()) throw new DomainError('NOTICE_PUSH_NOT_READY', 503, 'お店のお知らせ通知は準備中です。');
       const result = await options.commerce.db.saveNoticeAndNotify(params(request).storeId, input, mutation(request, actor));
       try { void Promise.resolve(options.commerce.onQueued?.()).catch(() => app.log.warn({ event: 'push_wakeup_failed' }, '通知は送信待ちとして保持されています。')); }
       catch { app.log.warn({ event: 'push_wakeup_failed' }, '通知は送信待ちとして保持されています。'); }

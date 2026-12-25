@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import type {
   DecidePickupReservation, PickupOffer, PickupReservation, PickupChatMessage, PickupChatPage,
   RegisterPushDevice, RequestPickupReservation, SavePickupOffer, TimeSaleInput, TimeSaleResult, PushTestCategory, PushTestStatus,
-  PickupStaffDashboard, StaffReservationPage, StaffReservationPageInput, StaffReservationFilter, SetReservationAutoCancelPaused,
+  PickupStaffDashboard, StaffReservationPage, StaffReservationPageInput, StaffReservationFilter, SetReservationAutoCancelPaused, WebPushSubscription,
 } from '../../../shared/commerce.js';
 import { PICKUP_POLICY_VERSION } from '../../../shared/commerce.js';
 import { DomainError } from '../types.js';
@@ -15,6 +15,7 @@ import type { ServerNotice } from '../../../shared/contracts.js';
 import { noticePushSchemaReady as storeNoticePushSchemaReady } from './storeUpdatesSchema.js';
 import { menuLayoutSchemaReady as storeMenuLayoutSchemaReady, readMenuLayout, saveMenuLayoutInTransaction } from './menuLayoutDatabase.js';
 import type { MenuLayout, SaveMenuLayout } from '../../../shared/menuLayout.js';
+import { validWebPushSubscription, webPushSchemaReady } from './webPush.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const fail = (code: string, status: number, message: string): never => { throw new DomainError(code, status, message); };
@@ -77,6 +78,7 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
     return await this.schemaReady() && await storeNoticePushSchemaReady(this.pool);
   }
   async menuLayoutSchemaReady(): Promise<boolean> { return storeMenuLayoutSchemaReady(this.pool); }
+  async webPushSchemaReady(): Promise<boolean> { return webPushSchemaReady(this.pool); }
   async getMenuLayout(storeId: string, actor?: ProductionIdentity, staffView = false): Promise<MenuLayout> {
     if (!staffView) return readMenuLayout(this.pool, storeId);
     return this.tx(async client => {
@@ -440,24 +442,35 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
   }
 
   async registerPushDevice(storeId: string, input: RegisterPushDevice, mutation: ProductionMutation): Promise<{ registered: true }> {
-    if (!input || !uuid.test(input.installationId) || !isExpoPushToken(input.token) || !['ios', 'android'].includes(input.platform)
+    if (!input || !uuid.test(input.installationId) || !['ios', 'android', 'web'].includes(input.platform)
       || typeof input.bookingUpdates !== 'boolean' || typeof input.marketing !== 'boolean'
       || (input.notices !== undefined && typeof input.notices !== 'boolean')) fail('INVALID_REQUEST', 400, '通知設定を確認してください。');
+    if (input.platform === 'web' ? !validWebPushSubscription(input.subscription) || !uuid.test(input.bindingId)
+      || Object.hasOwn(input, 'token') : !isExpoPushToken(input.token) || Object.hasOwn(input, 'subscription') || Object.hasOwn(input, 'bindingId')) {
+      fail('INVALID_REQUEST', 400, '通知設定を確認してください。');
+    }
+    if (input.platform === 'web' && !await this.webPushSchemaReady()) fail('WEB_PUSH_NOT_READY', 503, 'Web版の通知配信は準備中です。');
+    const token = input.platform === 'web' ? 'webpush:' + hash(input.subscription.endpoint) : input.token;
     const noticeReady = await this.noticePushSchemaReady();
     if (input.notices === true && !noticeReady) fail('NOTICE_PUSH_NOT_READY', 503, 'お店のお知らせ通知は準備中です。');
     return this.tx(async (client, now) => {
       const staff = (await client.query('SELECT 1 FROM tamaya.staff WHERE store_id=$1 AND uid=$2 AND active', [storeId, mutation.actor.uid])).rowCount;
       await this.authorize(client, storeId, mutation.actor, Boolean(staff));
-      for (const key of ['push-install:' + storeId + ':' + input.installationId, 'push-token:' + hash(input.token)].sort()) {
+      for (const key of ['push-install:' + storeId + ':' + input.installationId, 'push-token:' + hash(token)].sort()) {
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [key]);
       }
-      await client.query('DELETE FROM tamaya.push_devices WHERE store_id=$1 AND installation_id=$2 AND token<>$3', [storeId, input.installationId, input.token]);
-      await client.query(`INSERT INTO tamaya.push_devices(id,store_id,installation_id,uid,token,platform,booking_updates,marketing,active,created_at,updated_at${noticeReady ? ',notices' : ''}) `
+      await client.query('DELETE FROM tamaya.push_devices WHERE store_id=$1 AND installation_id=$2 AND token<>$3', [storeId, input.installationId, token]);
+      const device = await client.query<{ id: string }>(`INSERT INTO tamaya.push_devices(id,store_id,installation_id,uid,token,platform,booking_updates,marketing,active,created_at,updated_at${noticeReady ? ',notices' : ''}) `
         + `VALUES($1,$2,$3,$4,$5,$6,$7,$8,true,$9,$9${noticeReady ? ',$10' : ''}) ON CONFLICT(token) DO UPDATE SET `
         + 'store_id=EXCLUDED.store_id,installation_id=EXCLUDED.installation_id,uid=EXCLUDED.uid,platform=EXCLUDED.platform,'
-        + `booking_updates=EXCLUDED.booking_updates,marketing=EXCLUDED.marketing,active=true,updated_at=EXCLUDED.updated_at${noticeReady ? ',notices=EXCLUDED.notices' : ''}`,
-        [randomUUID(), storeId, input.installationId, mutation.actor.uid, input.token, input.platform, input.bookingUpdates, input.marketing, now,
+        + `booking_updates=EXCLUDED.booking_updates,marketing=EXCLUDED.marketing,active=true,updated_at=EXCLUDED.updated_at${noticeReady ? ',notices=EXCLUDED.notices' : ''} RETURNING id`,
+        [randomUUID(), storeId, input.installationId, mutation.actor.uid, token, input.platform, input.bookingUpdates, input.marketing, now,
           ...(noticeReady ? [input.notices === true] : [])]);
+      if (input.platform === 'web') {
+        await client.query(`INSERT INTO tamaya.web_push_subscriptions(device_id,subscription,binding_id,created_at) VALUES($1,$2::jsonb,$3,$4)
+          ON CONFLICT(device_id) DO UPDATE SET subscription=EXCLUDED.subscription,binding_id=EXCLUDED.binding_id`,
+          [device.rows[0].id, JSON.stringify(input.subscription), input.bindingId, now]);
+      }
       return { registered: true };
     });
   }
@@ -473,12 +486,13 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
   private pushTestStatus(row: PushTestRow): PushTestStatus {
     // A provider receipt is not proof that a handset displayed or received a banner.
     const code = row.error_code;
-    const safeCode = code && (/^EXPO_HTTP_[1-5]\d\d$/.test(code) || [
+    const safeCode = code && (/^(?:EXPO|WEB_PUSH)_HTTP_[1-5]\d\d$/.test(code) || [
       'recipient_inactive', 'DEVICE_NOT_REGISTERED', 'EXPO_INVALIDCREDENTIALS', 'EXPO_DEVELOPERERROR',
       'EXPO_PROVIDERERROR', 'EXPO_EXPOERROR', 'EXPO_MESSAGERATEEXCEEDED', 'EXPO_MESSAGETOOBIG',
       'EXPO_PROVIDER_ERROR', 'EXPO_NETWORK_ERROR', 'EXPO_TIMEOUT', 'EXPO_RECEIPT_PENDING',
       'EXPO_INVALID_RESPONSE', 'EXPO_REQUEST_FAILED', 'EXPO_INVALID_TICKET', 'INVALID_PUSH_JOB',
       'INVALID_PUSH_MESSAGE', 'INVALID_PUSH_DATA', 'MESSAGE_TOO_BIG',
+      'WEB_PUSH_NOT_CONFIGURED', 'WEB_PUSH_NETWORK_ERROR', 'INVALID_WEB_PUSH_SUBSCRIPTION', 'EXPO_NOT_CONFIGURED',
     ].includes(code)) ? code : code ? 'PUSH_DELIVERY_ERROR' : null;
     return { id: row.id, category: row.category, state: row.state, errorCode: safeCode, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at) };
   }
@@ -725,24 +739,29 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
     });
   }
 
-  async claimPushJobs(limit: number, leaseSeconds: number): Promise<PushDeliveryJob[]> {
+  async claimPushJobs(limit: number, leaseSeconds: number, transports: Array<'expo' | 'web'> = ['expo']): Promise<PushDeliveryJob[]> {
     if (!await this.schemaReady()) return [];
     const noticeReady = await this.noticePushSchemaReady();
+    const webReady = await this.webPushSchemaReady();
     const count = Number.isFinite(limit) ? Math.max(1, Math.min(100, Math.floor(limit))) : 100;
     const leaseMs = (Number.isFinite(leaseSeconds) ? Math.max(5, Math.min(300, Math.floor(leaseSeconds))) : 30) * 1000;
     return this.tx(async (client, now) => {
       const rows = (await client.query<{
         id: string; store_id: string; event_key: string; token: string; title: string; body: string; data: Record<string, string>; attempts: number; ticket_id: string | null; eligible: boolean;
-      }>('SELECT q.id,q.store_id,q.event_key,d.token,q.title,q.body,q.data,q.attempts,q.ticket_id,'
+        platform: string; subscription?: WebPushSubscription; binding_id?: string;
+      }>('SELECT q.id,q.store_id,q.event_key,d.token,d.platform,q.title,q.body,q.data,q.attempts,q.ticket_id,'
+        + (webReady ? 'w.subscription,w.binding_id,' : '')
         + `(d.active AND d.uid=q.recipient_uid AND d.store_id=q.store_id AND CASE WHEN q.category='notices' THEN ${noticeReady ? 'd.notices' : 'false'} WHEN q.category='marketing' THEN d.marketing ELSE d.booking_updates END `
         + "AND NOT EXISTS(SELECT 1 FROM tamaya.deletion_jobs j WHERE j.firebase_project_id=s.firebase_project_id AND j.uid=q.recipient_uid AND j.state='pending') "
         + "AND CASE WHEN q.audience='staff' THEN EXISTS(SELECT 1 FROM tamaya.staff st WHERE st.store_id=q.store_id AND st.uid=q.recipient_uid AND st.active) "
         + "ELSE EXISTS(SELECT 1 FROM tamaya.members m WHERE m.store_id=q.store_id AND m.uid=q.recipient_uid AND m.state='active') END) AS eligible "
         + 'FROM tamaya.push_deliveries q JOIN tamaya.push_devices d ON d.id=q.device_id JOIN tamaya.stores s ON s.id=q.store_id '
+        + (webReady ? 'LEFT JOIN tamaya.web_push_subscriptions w ON w.device_id=d.id ' : '')
         + "WHERE q.state IN ('pending','leased','accepted') AND q.next_attempt_at<=$1 AND (q.lease_until IS NULL OR q.lease_until<=$1) "
         + (noticeReady ? '' : "AND q.category<>'notices' ")
+        + "AND ((d.platform IN ('ios','android') AND 'expo'=ANY($4::text[])) OR (d.platform='web' AND 'web'=ANY($4::text[]))) "
         + 'AND ($3::text IS NULL OR q.store_id=$3) ORDER BY q.next_attempt_at,q.id LIMIT $2 FOR UPDATE OF q SKIP LOCKED',
-        [now, count, this.options.storeId ?? null])).rows;
+        [now, count, this.options.storeId ?? null, transports.filter(value => value === 'expo' || (value === 'web' && webReady))])).rows;
       // Read lifecycle state in one indexed batch, rather than one cross-region
       // database round trip per notification. Never refresh already accepted tickets.
       const lifecycleIds = [...new Set(rows.filter(row => !row.ticket_id).map(row =>
@@ -775,7 +794,8 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
         }
         const leaseId = randomUUID();
         await client.query("UPDATE tamaya.push_deliveries SET state='leased',lease_id=$2,lease_until=$3,attempts=attempts+1,updated_at=$4 WHERE id=$1", [row.id, leaseId, new Date(now.getTime() + leaseMs), now]);
-        jobs.push({ id: row.id, leaseId, token: row.token, title: row.title, body: row.body, data: row.data, attempts: row.attempts + 1, ticketId: row.ticket_id });
+        jobs.push({ id: row.id, leaseId, token: row.token, title: row.title, body: row.body, data: row.data, attempts: row.attempts + 1, ticketId: row.ticket_id,
+          ...(row.platform === 'web' ? { transport: 'web' as const, subscription: row.subscription, bindingId: row.binding_id } : {}) });
       }
       if (jobs.length) {
         // Locks remain held until COMMIT. Start the external-send lease only
@@ -792,6 +812,11 @@ export class PostgresCommerceDatabase implements PushDeliveryStore {
   }
   async completePushJob(id: string, leaseId: string): Promise<void> {
     await this.pool.query("UPDATE tamaya.push_deliveries SET state='delivered',lease_id=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE id=$1 AND lease_id=$2 AND state='leased' AND ticket_id IS NOT NULL", [id, leaseId]);
+  }
+  async completeWebPushJob(id: string, leaseId: string): Promise<void> {
+    await this.pool.query(`UPDATE tamaya.push_deliveries q SET state='delivered',lease_id=NULL,lease_until=NULL,updated_at=clock_timestamp()
+      WHERE q.id=$1 AND q.lease_id=$2 AND q.state='leased' AND EXISTS(SELECT 1 FROM tamaya.push_devices d
+        JOIN tamaya.web_push_subscriptions w ON w.device_id=d.id WHERE d.id=q.device_id AND d.platform='web')`, [id, leaseId]);
   }
   async retryPushJob(id: string, leaseId: string, input: { code: string; notBefore: Date; resetTicket?: boolean }): Promise<void> {
     await this.pool.query("UPDATE tamaya.push_deliveries SET state=CASE WHEN $5 OR ticket_id IS NULL THEN 'pending' ELSE 'accepted' END,ticket_id=CASE WHEN $5 THEN NULL ELSE ticket_id END,next_attempt_at=$3,error_code=$4,lease_id=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE id=$1 AND lease_id=$2 AND state='leased'", [id, leaseId, input.notBefore, input.code.slice(0,100), input.resetTicket === true]);

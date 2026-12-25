@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type {
@@ -289,6 +289,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
     const value = query.trim();
     if (!value) return;
     await run(async () => {
+      setScanner(false);
       setMember(null);
       setResults([]);
       setSearched(false);
@@ -544,12 +545,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
             <Button label="会員QRコードを読み取る" onPress={() => {
               setMember(null); setResults([]); setSearched(false); setConfirmation(null); setScanner(true);
             }} disabled={disabled || !store.reward.operationsEnabled} />
-            {scanner && (Platform.OS === 'web' ? (
-              <View style={s.section}>
-                <Muted>このブラウザ画面ではカメラを起動しません。iPhoneアプリで読み取るか、下の会員番号・ニックネーム検索をお使いください。</Muted>
-                <Button label="読み取りの説明を閉じる" variant="secondary" onPress={() => setScanner(false)} />
-              </View>
-            ) : <Scanner onScan={(raw) => { void resolve(raw); }} onClose={() => setScanner(false)} />)}
+            {scanner && <Scanner onScan={(raw) => { void resolve(raw); }} onClose={() => setScanner(false)} />}
             <Text style={styles.label}>会員番号 または ニックネーム</Text>
             <TextInput
               accessibilityLabel="会員番号またはニックネーム"

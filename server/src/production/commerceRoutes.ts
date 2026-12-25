@@ -8,17 +8,19 @@ import { emptyMenuLayout, MENU_LAYOUT_MAX_OFFERS, MENU_LAYOUT_MAX_SECTIONS, MENU
 import { DomainError } from '../types.js';
 import type { PostgresCommerceDatabase } from './commerceDatabase.js';
 import type { ProductionIdentity, ProductionMutation } from './types.js';
+import { validWebPushSubscription } from './webPush.js';
 
 type Repository = Pick<PostgresCommerceDatabase,
   'schemaReady' | 'listOffers' | 'saveOffer' | 'requestReservation' | 'listReservations'
   | 'decideReservation' | 'collectReservation' | 'registerPushDevice' | 'unregisterPushDevice' | 'announceTimeSale'
   | 'chatSchemaReady' | 'listReservationMessages' | 'sendReservationMessage' | 'queuePushTest' | 'getPushTest'>
   & Partial<Pick<PostgresCommerceDatabase, 'lifecycleSchemaReady' | 'getStaffDashboard' | 'listStaffReservationsPage' | 'getStaffReservation' | 'setReservationAutoCancelPaused' | 'noticePushSchemaReady' | 'saveNoticeAndNotify'
-    | 'menuLayoutSchemaReady' | 'getMenuLayout' | 'saveMenuLayout'>>;
+    | 'menuLayoutSchemaReady' | 'getMenuLayout' | 'saveMenuLayout' | 'webPushSchemaReady'>>;
 export interface CommerceRuntimeOptions {
   db: Repository;
   reservationsEnabled?: boolean;
   pushEnabled?: boolean;
+  webPush?: { enabled: boolean; publicKey?: string };
   onQueued?: () => void | Promise<void>;
 }
 interface RouteOptions {
@@ -46,11 +48,15 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
     options.configuredStore(request);
     const schemaReady = Boolean(runtime && await runtime.db.schemaReady());
     const reservationsEnabled = schemaReady && runtime?.reservationsEnabled === true;
+    const webPushReady = schemaReady && runtime?.webPush?.enabled === true && Boolean(runtime.webPush.publicKey)
+      && Boolean(await runtime.db.webPushSchemaReady?.());
     return {
       schemaReady, reservationsEnabled, paymentMode: 'in_store',
       pushEnabled: schemaReady && runtime?.pushEnabled === true,
-      pushTestEnabled: schemaReady && runtime?.pushEnabled === true,
-      noticePushEnabled: schemaReady && runtime?.pushEnabled === true && Boolean(await runtime.db.noticePushSchemaReady?.()),
+      pushTestEnabled: schemaReady && (runtime?.pushEnabled === true || webPushReady),
+      noticePushEnabled: schemaReady && (runtime?.pushEnabled === true || webPushReady) && Boolean(await runtime!.db.noticePushSchemaReady?.()),
+      ...(runtime?.webPush ? { webPushVersion: 1, webPushReady,
+        ...(webPushReady ? { webPushPublicKey: runtime.webPush.publicKey } : {}) } : {}),
       menuLayoutReady: schemaReady && Boolean(await runtime?.db.menuLayoutSchemaReady?.()),
       chatEnabled: schemaReady && Boolean(await runtime?.db.chatSchemaReady()),
       pickupLifecycleReady: schemaReady && Boolean(await runtime?.db.lifecycleSchemaReady?.()),
@@ -206,14 +212,22 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
     });
   }
   app.put(base + commerceRoutes.pushDevices, {
-    schema: { params: params(), body: object({
-      installationId: identifier, token: str(300, 8), platform: { type: 'string', enum: ['ios', 'android'] },
+    schema: { params: params(), body: { ...object({
+      installationId: identifier, token: str(300, 8), platform: { type: 'string', enum: ['ios', 'android', 'web'] },
+      subscription: object({ endpoint: str(4096, 20), expirationTime: { anyOf: [{ type: 'null' }, { type: 'integer', minimum: 1 }] },
+        keys: object({ p256dh: str(128, 20), auth: str(128, 10) }) }, ['endpoint', 'keys']), bindingId: identifier,
       bookingUpdates: { type: 'boolean' }, marketing: { type: 'boolean' },
       notices: { type: 'boolean' },
-    }, ['installationId','token','platform','bookingUpdates','marketing']) },
+    }, ['installationId','platform','bookingUpdates','marketing']), oneOf: [
+      { properties: { platform: { const: 'web' } }, required: ['subscription', 'bindingId'], not: { required: ['token'] } },
+      { properties: { platform: { enum: ['ios', 'android'] } }, required: ['token'], not: { anyOf: [{ required: ['subscription'] }, { required: ['bindingId'] }] } },
+    ] } },
   }, async request => {
     const db = await database(request), actor = await options.identity(request);
-    return db.registerPushDevice(options.storeId, request.body as RegisterPushDevice, options.mutation(request, actor));
+    const input = request.body as RegisterPushDevice;
+    if (input.platform === 'web' && !validWebPushSubscription(input.subscription)) throw new DomainError('INVALID_REQUEST', 400, '通知設定を確認してください。');
+    if (input.platform === 'web' && !(await capabilities(request)).webPushReady) throw new DomainError('WEB_PUSH_NOT_READY', 503, 'Web版の通知配信は準備中です。');
+    return db.registerPushDevice(options.storeId, input, options.mutation(request, actor));
   });
   app.delete(base + commerceRoutes.pushDevices + '/:installationId', { schema: { params: params({ installationId: identifier }) } }, async request => {
     // Off/incident mode must still allow an authenticated device to opt out.
@@ -223,7 +237,8 @@ export async function registerCommerceRoutes(app: FastifyInstance, options: Rout
   app.post(base + commerceRoutes.timeSales, {
     schema: { params: params(), body: object({ title: str(80, 1), body: str(1000, 1) }) },
   }, async request => {
-    if (!(await capabilities(request)).pushEnabled) throw new DomainError('PUSH_NOT_CONFIGURED', 503, '通知配信は現在準備中です。');
+    const ready = await capabilities(request);
+    if (!ready.pushEnabled && !ready.webPushReady) throw new DomainError('PUSH_NOT_CONFIGURED', 503, '通知配信は現在準備中です。');
     const actor = await options.staff(request);
     const result = await runtime!.db.announceTimeSale(options.storeId, request.body as TimeSaleInput, options.mutation(request, actor));
     wakePush(); return result;

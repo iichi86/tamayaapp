@@ -19,6 +19,7 @@ import { StampCollection } from './StampCollection';
 import { PASSWORD_REQUIREMENT_TEXT, meetsPasswordMinimum } from './passwordPolicy';
 import { CommerceCustomerScreen } from './CommerceCustomerScreen';
 import { PushNotificationSettings } from './PushNotificationSettings';
+import { WebAppInstallCard } from './WebAppInstallCard';
 import { usePushNotifications } from './usePushNotifications';
 import { reservationNotificationIntent, type NotificationTarget } from './pushNotificationCore';
 import { PasswordField } from './PasswordField';
@@ -785,6 +786,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       refreshing={refreshing} onRefresh={pullRefresh}
       pageKey={activeSheet === 'legal' ? `legal:${legal}` : activeSheet === 'coupon' ? `coupon:${coupon?.id}` : activeSheet === 'notice' ? `notice:${noticeView?.id ?? 'all'}` : activeSheet ?? 'closed'} scopeKey={user?.uid ?? 'public'}>
       {activeSheet === 'menu' && <>
+      <WebAppInstallCard />
       {user ? <>
         <Text style={styles.body}>{user.email}</Text><Muted>{user.emailVerified ? 'メール確認済み' : 'メール未確認'}</Muted><Text selectable style={styles.muted}>ログインID（スタッフ権限の登録用）{`\n`}{user.uid}</Text>
         {member && <><Field label="ニックネームの変更" value={nickname} onChange={setNickname} editable={!busy} maxLength={20} /><Button label="ニックネームを保存" disabled={busy || !nickname.trim()} loading={busy} onPress={() => { void run(async () => { await api.updateNickname(nickname.trim()); await refresh(); }, 'ニックネームを変更しました。'); }} /></>}
