@@ -49,7 +49,7 @@ suite('Tamaya 1.8.0 owner SQL: exact signup backfill and atomic update 11', () =
     await connection.query('ROLLBACK'); await connection.query('DROP SCHEMA IF EXISTS tamaya CASCADE');
     for (const source of menuReady ? legacySources : legacySources.slice(0, -1)) await connection.query(source);
     const info = { ...approvedStore, signupReward: undefined, privateFixtureKey: { retained: true },
-      legal: { ...approvedStore.legal, termsVersion: '2026-12-10-2', termsText: '保持前の正式な利用規約' } };
+      legal: { ...approvedStore.legal, termsVersion: '2026-12-10-2', privacyVersion: '2026-12-10-2', termsText: '保持前の正式な利用規約' } };
     await connection.query('INSERT INTO tamaya.stores(id,firebase_project_id,info) VALUES($1,$2,$3)', ['tamaya', projectId, JSON.stringify(info)]);
     await connection.query('INSERT INTO tamaya.stores(id,firebase_project_id,info) VALUES($1,$2,$3)',
       ['other-store', 'tamayaapp', JSON.stringify({ ...info, id: 'other-store', name: '別店舗' })]);

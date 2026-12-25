@@ -6,7 +6,8 @@ import { resolve } from 'node:path';
 export default ({ config }: ConfigContext): ExpoConfig => {
   // EAS reads the config with Expo's dotenv loader disabled. Native loading
   // also preserves values already supplied by the EAS build environment.
-  if (process.loadEnvFile) {
+  const webBuild = process.env.TAMAYA_WEB_BUILD === '1';
+  if (process.loadEnvFile && !webBuild) {
     try { process.loadEnvFile('.env'); } catch { /* The file is optional in EAS builds. */ }
   }
   // Expo supplies the latest app.json values after EAS saves a project link.
@@ -50,6 +51,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   }
   return withAndroidManifest({
     ...base,
+    ...(webBuild ? { experiments: { ...base.experiments, baseUrl: '/app' }, web: { ...base.web, output: 'single' as const } } : {}),
     icon: './assets/app-icon.png',
     ios: { ...base.ios, bundleIdentifier: process.env.EXPO_IOS_BUNDLE_IDENTIFIER ?? base.ios?.bundleIdentifier,
       config: { usesNonExemptEncryption: false } },

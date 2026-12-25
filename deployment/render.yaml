@@ -33,6 +33,10 @@ services:
 # Add firebase-admin.json and the official supabase-ca.crt using Render Secret Files.
 # Keep the Firebase private key out of GitHub.
 # PUBLIC_BASE_URL uses Render's built-in RENDER_EXTERNAL_URL by default.
-# Add CORS_ORIGINS only when hosting a browser app; native iPhone requests do not need it.
+# The Web app is served at /app/ on the existing API origin; no extra CORS origin is required.
+# Only separately hosted browser apps need CORS_ORIGINS.
+# To enable browser notifications, apply deployment/tamaya-web-database.sql and add
+# the four private-profile settings created by scripts/prepare-web-push-settings.mjs.
+# Reuse the existing tamayaapp service; this template is not needed to add /app/.
 # Free is for initial validation; the owner chooses any paid plan separately.
 # This file creates no service or contract itself.

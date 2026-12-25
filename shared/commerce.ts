@@ -37,6 +37,10 @@ export interface CommerceCapabilities {
   pushTestEnabled?: boolean;
   /** Optional for older servers; store announcements have their own consent. */
   noticePushEnabled?: boolean;
+  /** Browser notifications require their own standard Web Push configuration. */
+  webPushReady?: boolean;
+  webPushPublicKey?: string;
+  webPushVersion?: number;
   /** Custom categories and columns are optional for older servers. */
   menuLayoutReady?: boolean;
   pickupLifecycleReady?: boolean;
@@ -105,15 +109,22 @@ export interface PickupChatPage {
   canSend: boolean;
 }
 export interface CheckoutSession { id: string; url: string; expiresAt: string }
-export interface RegisterPushDevice {
+export interface WebPushSubscription {
+  endpoint: string;
+  expirationTime?: number | null;
+  keys: { p256dh: string; auth: string };
+}
+interface PushDevicePreferences {
   installationId: string;
-  token: string;
-  platform: 'ios' | 'android';
   bookingUpdates: boolean;
   marketing: boolean;
   /** Missing in older apps and treated as no announcement consent. */
   notices?: boolean;
 }
+export type RegisterPushDevice = PushDevicePreferences & (
+  | { token: string; platform: 'ios' | 'android' }
+  | { platform: 'web'; subscription: WebPushSubscription; bindingId: string }
+);
 export interface TimeSaleInput { title: string; body: string }
 export interface TimeSaleResult { id: string; queued: boolean; recipients: number }
 export type PushTestCategory = 'booking' | 'marketing' | 'notices';

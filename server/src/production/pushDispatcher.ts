@@ -1,3 +1,6 @@
+import type { WebPushSubscription } from '../../../shared/commerce.js';
+import { WebPushProviderError, type WebPushProvider } from './webPushProvider.js';
+
 /** Tickets acknowledge Expo acceptance. An OK receipt confirms handoff to APNs/FCM,
  * not presentation on a handset or that the customer has read the notification. */
 export interface PushDeliveryJob {
@@ -9,13 +12,17 @@ export interface PushDeliveryJob {
   data: Record<string, string>;
   attempts: number;
   ticketId?: string | null;
+  transport?: 'web';
+  subscription?: WebPushSubscription;
+  bindingId?: string;
 }
 
 /** Claims must recheck the recipient, active role, deletion state, and current opt-in. */
 export interface PushDeliveryStore {
-  claimPushJobs(limit: number, leaseSeconds: number): Promise<PushDeliveryJob[]>;
+  claimPushJobs(limit: number, leaseSeconds: number, transports?: Array<'expo' | 'web'>): Promise<PushDeliveryJob[]>;
   markPushAccepted(id: string, leaseId: string, input: { ticketId: string; checkAfter: Date }): Promise<void>;
   completePushJob(id: string, leaseId: string): Promise<void>;
+  completeWebPushJob?(id: string, leaseId: string): Promise<void>;
   retryPushJob(id: string, leaseId: string, input: { code: string; notBefore: Date; resetTicket?: boolean }): Promise<void>;
   failPushJob(id: string, leaseId: string, code: string): Promise<void>;
   disablePushDevice(token: string): Promise<void>;
@@ -33,6 +40,8 @@ export interface ExpoPushDispatcherOptions {
   now?: () => Date;
   timeoutMs?: number;
   maxAttempts?: number;
+  nativeEnabled?: boolean;
+  webPush?: WebPushProvider;
 }
 export interface PushDispatcher {
   readonly enabled: boolean;
@@ -60,8 +69,8 @@ function providerResult(value: unknown): ProviderResult | null {
   const details = row.details && typeof row.details === 'object' ? row.details as Record<string, unknown> : null;
   return { status: 'error', ...(typeof details?.error === 'string' ? { details: { error: details.error } } : {}) };
 }
-function message(job: PushDeliveryJob) {
-  if (!isExpoPushToken(job.token) || !job.id || job.id.length > 64 || !job.leaseId) throw new PushProviderError('INVALID_PUSH_JOB', false);
+function validateMessage(job: PushDeliveryJob) {
+  if (!job.id || job.id.length > 64 || !job.leaseId) throw new PushProviderError('INVALID_PUSH_JOB', false);
   if (!job.title.trim() || job.title.length > 80 || !job.body.trim() || job.body.length > 1000) throw new PushProviderError('INVALID_PUSH_MESSAGE', false);
   if (!job.data || Object.entries(job.data).some(([key, value]) =>
     !DATA_KEYS.has(key) || typeof value !== 'string' || !value || value.length > 128)
@@ -73,6 +82,10 @@ function message(job: PushDeliveryJob) {
       || job.data.eventId !== `notice:${job.data.noticeId}:${job.data.noticeVersion}` : Boolean(job.data.noticeId || job.data.noticeVersion))) {
     throw new PushProviderError('INVALID_PUSH_DATA', false);
   }
+}
+function message(job: PushDeliveryJob) {
+  validateMessage(job);
+  if (!isExpoPushToken(job.token)) throw new PushProviderError('INVALID_PUSH_JOB', false);
   const result = {
     to: job.token, title: job.title, body: job.body, data: job.data,
     sound: 'default', channelId: job.data.type === 'notice' || (job.data.type === 'test' && job.data.category === 'notices') ? 'store-notices'
@@ -190,13 +203,44 @@ export function createExpoPushDispatcher(options: ExpoPushDispatcherOptions): Pu
       else await defer(job, 'EXPO_RECEIPT_PENDING', true, summary);
     }
   }
+  async function sendWeb(jobs: PushDeliveryJob[], summary: PushDispatchSummary) {
+    // The queue retains recipient/store/consent checks for both transports.
+    const deliver = async (job: PushDeliveryJob) => {
+      try {
+        validateMessage(job);
+        if (!options.webPush?.enabled || !options.store.completeWebPushJob) throw new WebPushProviderError('WEB_PUSH_NOT_CONFIGURED', true);
+        if (!job.subscription || !job.bindingId || !UUID.test(job.bindingId)) throw new WebPushProviderError('INVALID_WEB_PUSH_SUBSCRIPTION', false);
+        await options.webPush.send(job.subscription, { title: job.title, body: job.body, data: job.data, bindingId: job.bindingId });
+        // Standard Web Push has provider acceptance, without Expo-style receipt polling.
+        await options.store.completeWebPushJob(job.id, job.leaseId); summary.delivered += 1;
+      } catch (error) {
+        if (error instanceof WebPushProviderError && error.deviceGone) {
+          await options.store.disablePushDevice(job.token);
+          await options.store.failPushJob(job.id, job.leaseId, 'DEVICE_NOT_REGISTERED'); summary.failed += 1;
+        } else {
+          const known = error instanceof WebPushProviderError || error instanceof PushProviderError;
+          await defer(job, known ? error.code : 'WEB_PUSH_NETWORK_ERROR', known ? error.retryable : true, summary);
+        }
+      }
+    };
+    // At most 100 jobs under a 60-second lease: bound parallel network time.
+    for (let offset = 0; offset < jobs.length; offset += 20) await Promise.all(jobs.slice(offset, offset + 20).map(deliver));
+  }
   async function run() {
     const summary = empty(enabled);
     if (!enabled) return summary;
-    const jobs = await options.store.claimPushJobs(100, 60);
+    const jobs = options.webPush?.enabled
+      ? await options.store.claimPushJobs(100, 60, options.nativeEnabled === false ? ['web'] : ['expo', 'web'])
+      : await options.store.claimPushJobs(100, 60);
     summary.claimed = jobs.length;
-    await send(jobs.filter(job => !job.ticketId), summary);
-    await receipts(jobs.filter(job => Boolean(job.ticketId)), summary);
+    const native = jobs.filter(job => job.transport !== 'web');
+    if (options.nativeEnabled === false) {
+      for (const job of native) await defer(job, 'EXPO_NOT_CONFIGURED', true, summary);
+    } else {
+      await send(native.filter(job => !job.ticketId), summary);
+      await receipts(native.filter(job => Boolean(job.ticketId)), summary);
+    }
+    await sendWeb(jobs.filter(job => job.transport === 'web'), summary);
     return summary;
   }
   return {

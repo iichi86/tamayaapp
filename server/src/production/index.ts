@@ -1,4 +1,5 @@
 import { Pool } from 'pg';
+import { resolve } from 'node:path';
 import { createProductionApp, processDeletionJobs } from './app.js';
 import { createFirebaseIdentityProvider } from './auth.js';
 import { loadProductionEnvironment, loadStoreConfiguration, productionConfig, ProductionConfigurationError } from './config.js';
@@ -7,6 +8,7 @@ import { startListeningWithMaintenance, type MaintenanceWorker } from './mainten
 import { PostgresCommerceDatabase } from './commerceDatabase.js';
 import { commerceConfiguration } from './commerceConfiguration.js';
 import { createExpoPushDispatcher, startPushWorker } from './pushDispatcher.js';
+import { createWebPushProvider } from './webPushProvider.js';
 
 async function main(): Promise<void> {
   loadProductionEnvironment();
@@ -30,9 +32,11 @@ async function main(): Promise<void> {
       db, verifier, projectId: config.projectId, storeId: store.id, qrSecret: config.qrSecret,
       allowedOrigins: config.allowedOrigins, localOnly: config.environment === 'local',
       authMode: config.authMode, logger: true, trustProxyHops: config.trustProxyHops,
+      webAppDirectory: process.env.WEB_APP_DIRECTORY || resolve(process.cwd(), 'web'),
       commerce: {
         db: commerceDb,
         reservationsEnabled: commerceConfig.reservationsEnabled, pushEnabled: commerceConfig.pushEnabled,
+        webPush: commerceConfig.webPush,
         onQueued: () => pushWorker?.wake(),
       },
     });
@@ -74,9 +78,10 @@ async function main(): Promise<void> {
       { onError: () => app!.log.warn({ event: 'maintenance_worker_failed' }, '定期処理を次回再試行します。') },
     );
     worker = listening.worker;
-    if (commerceConfig.pushEnabled) {
+    if (commerceConfig.pushEnabled || commerceConfig.webPush.enabled) {
       pushWorker = startPushWorker(createExpoPushDispatcher({
-        store: commerceDb, enabled: true, accessToken: commerceConfig.accessToken,
+        store: commerceDb, enabled: true, accessToken: commerceConfig.accessToken, nativeEnabled: commerceConfig.pushEnabled,
+        webPush: createWebPushProvider(commerceConfig.webPush),
       }), { onError: () => app!.log.warn({ event: 'push_worker_failed' }, '通知は送信待ちとして保持し、次回再試行します。') });
     }
     const address = listening.address;

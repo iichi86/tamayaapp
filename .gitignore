@@ -24,3 +24,6 @@ server/secrets/
 google-services*.json
 android/
 ios/
+dist-web/
+.expo-user-web/
+playwright-report-web/

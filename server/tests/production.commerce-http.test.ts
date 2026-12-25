@@ -38,7 +38,7 @@ const staffChatPath = base + '/staff/reservations/' + reservationId + '/messages
 const apps: FastifyInstance[] = [];
 afterEach(async () => { await Promise.all(apps.splice(0).map(app => app.close())); });
 
-async function setup(input: { runtime?: boolean; ready?: boolean; chatReady?: boolean; staff?: boolean; lifecycleReady?: boolean; commerce?: Partial<CommerceRuntimeOptions> } = {}) {
+async function setup(input: { runtime?: boolean; ready?: boolean; chatReady?: boolean; staff?: boolean; lifecycleReady?: boolean; webPushReady?: boolean; commerce?: Partial<CommerceRuntimeOptions> } = {}) {
   const db: ProductionDatabasePort = {
     getStore: vi.fn(async () => ({ id: 'tamaya', name: 'むさしの玉屋' } as StoreInfo)),
     amountlessStampReady: vi.fn(async () => true), getMe: vi.fn(async () => ({ member: null, staff: null })),
@@ -51,6 +51,7 @@ async function setup(input: { runtime?: boolean; ready?: boolean; chatReady?: bo
   };
   type Repository = CommerceRuntimeOptions['db'];
   const commerceDb = {
+    webPushSchemaReady: vi.fn(async () => input.webPushReady === true),
     schemaReady: vi.fn<Repository['schemaReady']>(async () => input.ready !== false),
     lifecycleSchemaReady: vi.fn(async () => input.lifecycleReady === true),
     getStaffDashboard: vi.fn(async () => ({ now: instant, japanDate: '2026-12-07', counts: { all: 1, requested: 1, approved: 0, today: 1, overdue: 0, held: 0, history: 0 } })),
@@ -634,5 +635,43 @@ describe('pickup lifecycle and complete staff management HTTP contract', () => {
     commerceDb.setReservationAutoCancelPaused.mockRejectedValue(new DomainError('RESERVATION_NOT_FOUND', 404, '取り置きが見つかりません。'));
     expect((await app.inject({ url: detailPath, headers })).statusCode).toBe(404);
     expect((await app.inject({ method: 'POST', url: pausePath, headers, payload: { expectedVersion: 1, paused: true } })).statusCode).toBe(404);
+  });
+});
+
+describe('standard browser push HTTP registration', () => {
+  const publicKey = Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 1)]).toString('base64url');
+  const payload = { installationId, platform: 'web', bindingId: '66666666-6666-4666-8666-666666666666', bookingUpdates: true, marketing: false, notices: false,
+    subscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/synthetic-subscription', expirationTime: null,
+      keys: { p256dh: publicKey, auth: Buffer.alloc(16, 2).toString('base64url') } } };
+  it.each([[false, true], [true, false]] as const)('keeps browser readiness closed for enabled=%s and schema=%s, without affecting native registration', async (enabled, ready) => {
+    const { app, commerceDb } = await setup({ webPushReady: ready, commerce: { webPush: { enabled, publicKey } } });
+    const capability = (await app.inject(base + '/capabilities')).json();
+    expect(capability.webPushReady).toBe(false); expect(capability.webPushVersion).toBe(1);
+    expect(capability).not.toHaveProperty('webPushPublicKey'); expect(capability.pushEnabled).toBe(true);
+    const denied = await app.inject({ method: 'PUT', url: base + '/me/push-devices', headers, payload });
+    expect(denied.statusCode).toBe(503); expect(commerceDb.registerPushDevice).not.toHaveBeenCalled();
+    const native = { installationId, platform: 'ios', token: 'ExpoPushToken[synthetic-native-device]', bookingUpdates: true, marketing: false };
+    expect((await app.inject({ method: 'PUT', url: base + '/me/push-devices', headers, payload: native })).statusCode).toBe(200);
+    expect(commerceDb.registerPushDevice).toHaveBeenCalledExactlyOnceWith('tamaya', native, expect.objectContaining({ actor }));
+  });
+  it('exposes only the public key and accepts one authenticated installation/subscription binding', async () => {
+    const { app, commerceDb } = await setup({ webPushReady: true, commerce: { pushEnabled: false, webPush: { enabled: true, publicKey } } });
+    const capability = (await app.inject(base + '/capabilities')).json();
+    expect(capability).toMatchObject({ webPushReady: true, webPushPublicKey: publicKey, pushEnabled: false, pushTestEnabled: true });
+    expect(Object.keys(capability).some(key => /private|secret|subject/i.test(key))).toBe(false);
+    const response = await app.inject({ method: 'PUT', url: base + '/me/push-devices', headers, payload });
+    expect(response.statusCode).toBe(200); expect(response.json()).toEqual({ registered: true });
+    expect(commerceDb.registerPushDevice).toHaveBeenCalledExactlyOnceWith('tamaya', payload, expect.objectContaining({ actor }));
+  });
+  it('rejects arbitrary destinations, ambiguous native/browser fields, oversized data and missing authentication', async () => {
+    const { app, commerceDb } = await setup({ webPushReady: true, commerce: { webPush: { enabled: true, publicKey } } });
+    for (const invalid of [{ ...payload, subscription: { ...payload.subscription, endpoint: 'https://127.0.0.1/internal' } },
+      { ...payload, token: 'ExpoPushToken[ambiguous-device]' }, { ...payload, bindingId: 'invalid' },
+      { ...payload, subscription: { ...payload.subscription, endpoint: 'https://fcm.googleapis.com/' + 'x'.repeat(5000) } },
+      { ...payload, subscription: { ...payload.subscription, keys: { ...payload.subscription.keys, extra: 'no' } } }]) {
+      expect((await app.inject({ method: 'PUT', url: base + '/me/push-devices', headers, payload: invalid })).statusCode).toBe(400);
+    }
+    expect((await app.inject({ method: 'PUT', url: base + '/me/push-devices', headers: { 'idempotency-key': headers['idempotency-key'] }, payload })).statusCode).toBe(401);
+    expect(commerceDb.registerPushDevice).not.toHaveBeenCalled();
   });
 });

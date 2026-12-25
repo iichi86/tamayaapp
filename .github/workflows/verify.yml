@@ -47,8 +47,24 @@ jobs:
               import { strict as assert } from 'node:assert';
               const { createProductionApp } = await import('./dist/server/src/production/app.js');
               const { commerceRoutes } = await import('./dist/shared/commerce.js');
+              const { createWebPushProvider } = await import('./dist/server/src/production/webPushProvider.js');
+              const { registerWebApp } = await import('./dist/server/src/production/webApp.js');
+              const Fastify = (await import('fastify')).default;
               assert.equal(typeof createProductionApp, 'function');
+              assert.equal(typeof createWebPushProvider, 'function');
               assert.equal(commerceRoutes.pushTests, '/commerce/me/push-tests');
+              const app = Fastify();
+              assert.equal(await registerWebApp(app, './web'), true);
+              const shell = await app.inject('/app/');
+              assert.equal(shell.statusCode, 200);
+              assert.ok(shell.body.includes('/app/manifest.webmanifest'));
+              const manifest = await app.inject('/app/manifest.webmanifest');
+              assert.equal(manifest.json().scope, '/app/');
+              const icon = await app.inject('/app/icons/icon-512.png');
+              assert.equal(icon.statusCode, 200);
+              assert.equal(icon.rawPayload.readUInt32BE(16), 512);
+              assert.equal((await app.inject('/app/.env')).statusCode, 404);
+              await app.close();
             "
   production-browser:
     runs-on: ubuntu-latest
@@ -75,6 +91,8 @@ jobs:
       - run: node scripts/test-commerce-ui.mjs
       - run: node scripts/test-birthday-ui.mjs
       - run: node scripts/test-signup-reward-ui.mjs
+      - run: node scripts/test-web-camera-ui.mjs
+      - run: node scripts/test-web-push-ui.mjs
       - run: node scripts/test-pickup-policy-ui.mjs
       - run: node scripts/test-reward-ticket-ui.mjs
       - run: node scripts/test-stamp-motion-ui.mjs
@@ -86,6 +104,8 @@ jobs:
       - run: node scripts/test-menu-grid-ui.mjs
       - run: node scripts/test-menu-layout-editor-ui.mjs
       - run: npm run test:production:browser
+      - run: npm run build:web:production
+      - run: npx playwright test --config web-app.playwright.config.ts
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -96,6 +116,10 @@ jobs:
             test-results/commerce-ui
             test-results/birthday-ui
             test-results/signup-reward-ui
+            test-results/web-camera-ui
+            test-results/web-push-ui
+            test-results/web-app
+            playwright-report-web
             test-results/password-ui
             test-results/pickup-policy-ui
             test-results/reward-ticket-ui

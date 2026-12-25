@@ -20,7 +20,7 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-function fixture(options: { supported?: boolean; permission?: NotificationPermission; noticePushEnabled?: boolean } = {}) {
+function fixture(options: { supported?: boolean; permission?: NotificationPermission; noticePushEnabled?: boolean; kind?: 'web'; webPushReady?: boolean } = {}) {
   let authState: AuthSnapshot = { loading: false, user: { uid: 'member-a', email: 'a@example.invalid', emailVerified: true } };
   const authListeners = new Set<() => void>();
   const auth = {
@@ -35,16 +35,18 @@ function fixture(options: { supported?: boolean; permission?: NotificationPermis
   let event: ((target: NotificationTarget, source: 'received' | 'response') => void) | undefined;
   const unsubscribe = vi.fn();
   const port = {
+    kind: options.kind,
     supported: options.supported ?? true,
     getPermission: vi.fn(async (): Promise<NotificationPermission> => options.permission ?? 'undetermined'),
     requestPermission: vi.fn(async (): Promise<NotificationPermission> => 'granted'),
-    getToken: vi.fn(async () => ({ token, platform: 'ios' as const })),
+    getToken: vi.fn(async (): ReturnType<PushNotificationPort['getToken']> => ({ token, platform: 'ios' as const })),
     unregister: vi.fn(async () => {}),
     listen: vi.fn((_options, callback) => { event = callback; return unsubscribe; }),
     takeLastResponse: vi.fn(async () => null),
   } satisfies PushNotificationPort;
   const commerce = {
     getCapabilities: vi.fn(async (): Promise<CommerceCapabilities> => ({ schemaReady: true, reservationsEnabled: true, paymentMode: 'in_store', pushEnabled: true, chatEnabled: true, pushTestEnabled: true,
+      ...(options.kind === 'web' ? { webPushReady: options.webPushReady ?? true, webPushPublicKey: 'public-test-key', webPushVersion: 1 } : {}),
       ...(options.noticePushEnabled !== undefined ? { noticePushEnabled: options.noticePushEnabled } : {}), unavailableReason: null })),
     registerPushDevice: vi.fn(async () => ({ registered: true as const })),
     unregisterPushDevice: vi.fn(async () => ({ removed: true as const })),
@@ -256,6 +258,41 @@ describe('own-device notification confirmation', () => {
   });
 });
 describe('notification preference lifecycle', () => {
+  it('begins web permission in the user gesture before any asynchronous storage or capability read', async () => {
+    const f = fixture({ kind: 'web' }); await f.controller.synchronize();
+    expect(f.port.requestPermission).not.toHaveBeenCalled();
+    expect(f.commerce.getCapabilities).not.toHaveBeenCalled();
+    const held = deferred<void>(); f.storage.set.mockImplementationOnce(() => held.promise);
+    const update = f.controller.updatePreferences({ bookingUpdates: true, marketing: false });
+    expect(f.port.requestPermission).toHaveBeenCalledOnce();
+    expect(f.commerce.getCapabilities).not.toHaveBeenCalled();
+    held.resolve(); await update;
+    expect(f.controller.getSnapshot().registered).toBe(true);
+    expect(f.port.requestPermission).toHaveBeenCalledOnce(); f.controller.dispose();
+  });
+  it('registers browser subscriptions and self-tests when web is ready even if native push is disabled', async () => {
+    const f = fixture({ kind: 'web' });
+    const capabilities = await f.commerce.getCapabilities();
+    f.commerce.getCapabilities.mockResolvedValue({ ...capabilities, pushEnabled: false });
+    f.port.getToken.mockResolvedValue({ platform: 'web', bindingId: installationId,
+      subscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/example', keys: { p256dh: 'public-key', auth: 'auth-value' } } });
+    await f.controller.synchronize(); await f.controller.updatePreferences({ bookingUpdates: true, marketing: false });
+    expect(f.controller.getSnapshot()).toMatchObject({ registered: true, testEnabled: true });
+    expect(f.commerce.registerPushDevice).toHaveBeenCalledWith(expect.objectContaining({ platform: 'web', bindingId: installationId, installationId }));
+    expect(f.port.getToken).toHaveBeenCalledWith(expect.objectContaining({ accountKey: 'member-a', scope, storeId: 'tamaya' }));
+    f.controller.dispose();
+  });
+  it('does not substitute native readiness for unavailable browser push and never registers after denial', async () => {
+    const unready = fixture({ kind: 'web', webPushReady: false });
+    await unready.controller.synchronize(); await unready.controller.updatePreferences({ bookingUpdates: true, marketing: false });
+    expect(unready.controller.getSnapshot()).toMatchObject({ registered: false, testEnabled: false });
+    expect(unready.port.getToken).not.toHaveBeenCalled(); expect(unready.commerce.registerPushDevice).not.toHaveBeenCalled();
+    unready.controller.dispose();
+    const denied = fixture({ kind: 'web' }); denied.port.requestPermission.mockResolvedValue('denied');
+    await denied.controller.synchronize(); await denied.controller.updatePreferences({ bookingUpdates: true, marketing: false });
+    expect(denied.controller.getSnapshot()).toMatchObject({ registered: false, permission: 'denied' });
+    expect(denied.port.getToken).not.toHaveBeenCalled(); denied.controller.dispose();
+  });
   it('does not prompt or call the server when no consent was given', async () => {
     const f = fixture(); await f.controller.synchronize();
     expect(f.controller.getSnapshot().preferences).toEqual({ bookingUpdates: false, marketing: false, notices: false });
