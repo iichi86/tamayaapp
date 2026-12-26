@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  AppState, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  AppState, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type {
@@ -112,7 +112,9 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   // Keep the receiver paused through the modal's closing animation.
   const [confirmationPresented, setConfirmationPresented] = useState(false);
-  useLayoutEffect(() => { if (confirmation !== null) setConfirmationPresented(true); }, [confirmation]);
+  useLayoutEffect(() => {
+    if (confirmation !== null && Platform.OS !== 'android') setConfirmationPresented(true);
+  }, [confirmation]);
   const [birthdayPurchaseConfirmed, setBirthdayPurchaseConfirmed] = useState(false);
   const [signupPurchaseConfirmed, setSignupPurchaseConfirmed] = useState(false);
   const [newUid, setNewUid] = useState('');

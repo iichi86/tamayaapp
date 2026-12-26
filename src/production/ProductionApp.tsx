@@ -691,7 +691,10 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   // Keep one native modal mounted so iOS does not have to present a second modal over the first.
   const openedNotice = noticeView?.id ? notices.find(item => item.id === noticeView.id) ?? null : null;
   const activeSheet = message !== null ? 'message' : legal !== null ? 'legal' : deleting ? 'deletion' : coupon !== null ? 'coupon' : menu ? 'menu' : noticeView !== null ? 'notice' : null;
-  useLayoutEffect(() => { if (activeSheet !== null) setSheetPresented(true); }, [activeSheet]);
+  useLayoutEffect(() => {
+    // Android unmounts its modal immediately and does not emit onDismiss.
+    if (activeSheet !== null && Platform.OS !== 'android') setSheetPresented(true);
+  }, [activeSheet]);
   const sheetTitle = activeSheet === 'message' ? 'ご案内' : activeSheet === 'legal' ? legalTitle : activeSheet === 'deletion' ? '退会・アカウント削除' : activeSheet === 'coupon' ? '店頭でご提示ください' : activeSheet === 'notice' ? (noticeView?.id ? 'お店からのお知らせ' : 'お知らせ一覧') : 'アカウントと設定';
   function closeSheet() {
     if (routeLocked()) return;
