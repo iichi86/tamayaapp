@@ -119,8 +119,8 @@ function useScopedMutation(scope: string | null) {
   const isPending = useCallback(() => !!(epoch.current.scope && current.current?.token === epoch.current.token && current.current.busy), []);
   return { pending: !!(scope && record?.token === token && record.busy), isPending, onBusyChange };
 }
-function Sheet({ visible, onBack, onClose, title, pageKey, scopeKey, disabled = false, refreshing = false, onRefresh, children }: {
-  visible: boolean; onBack: () => void; onClose: () => void; title: string; pageKey: string; scopeKey: string; disabled?: boolean;
+function Sheet({ visible, onBack, onClose, onDismiss, title, pageKey, scopeKey, disabled = false, refreshing = false, onRefresh, children }: {
+  visible: boolean; onBack: () => void; onClose: () => void; onDismiss: () => void; title: string; pageKey: string; scopeKey: string; disabled?: boolean;
   refreshing?: boolean; onRefresh?(): void; children: React.ReactNode;
 }) {
   const scroll = useRestorableScrollView(scopeKey);
@@ -131,7 +131,7 @@ function Sheet({ visible, onBack, onClose, title, pageKey, scopeKey, disabled = 
   useLayoutEffect(() => {
     if (visible) scroll.controller.restore(positions.current.get(pageKey) ?? 0);
   }, [visible, pageKey, scopeKey, scroll.controller]);
-  return <Modal visible={visible} transparent animationType="fade" onRequestClose={onBack}>
+  return <Modal visible={visible} transparent animationType="fade" onRequestClose={onBack} onDismiss={onDismiss}>
     <View style={s.overlay}><SafeAreaView style={s.sheet}>
       <View testID="sheet-header" style={s.sheetHeader}>
         <BackButton testID="sheet-back-button" disabled={disabled} hint="今いる欄の最初の画面を開きます" onPress={() => { Keyboard.dismiss(); onBack(); }} />
@@ -232,6 +232,8 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const [tabRootKeys, setTabRootKeys] = useState<Partial<Record<Tab, number>>>({});
   const [staffRootKey, setStaffRootKey] = useState(0);
   const tabPositions = useRef(new Map<Tab, number>());
+  const selectedTab = useRef<React.ComponentRef<typeof Pressable>>(null);
+  const pendingSheetRoot = useRef<Tab | null>(null);
   const [menuVisited, setMenuVisited] = useState(false);
   const [staffMode, setStaffMode] = useState<false | 'contents' | 'scanner'>(false);
   const [commerceRefreshKey, setCommerceRefreshKey] = useState(0);
@@ -725,8 +727,18 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
     if (routeLocked()) return;
     Keyboard.dismiss(); setNoticeView({ id });
   }
+  // Web restores focus to the button that opened the sheet after its fade.
+  // That can scroll a lower ticket back into view after the initial reset.
+  function finishSheetReturn() {
+    const target = pendingSheetRoot.current;
+    pendingSheetRoot.current = null;
+    if (target !== tab || activeSheet || staffVisible) return;
+    selectedTab.current?.focus();
+    mainScroll.controller.restore(0);
+  }
   function returnToSectionRoot() {
     if (routeLocked()) return;
+    if (Platform.OS === 'web' && activeSheet && !staffVisible) pendingSheetRoot.current = tab;
     Keyboard.dismiss(); celebration.dismiss();
     setMessage(null); setLegal(null); setDeleting(false); setCouponId(null); setMenu(false); setNoticeView(null);
     setDeletePassword(''); setDeleteConfirmation('');
@@ -802,12 +814,12 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
             </>}
             {!staffVisible && tab === '会員証' && membership()}{!staffVisible && tab === '特典' && couponList()}{!staffVisible && tab === 'お店' && shopPage()}
           </ScrollView>
-      {!staffVisible && <View style={s.tabs} accessibilityRole="tablist">{tabs.map((item, index) => <Pressable key={item} accessibilityRole="tab" aria-selected={item === tab} accessibilityState={{ selected: item === tab, disabled: navigationBusy }} disabled={navigationBusy} accessibilityLabel={item}
+      {!staffVisible && <View style={s.tabs} accessibilityRole="tablist">{tabs.map((item, index) => <Pressable key={item} ref={item === tab ? selectedTab : undefined} accessibilityRole="tab" aria-selected={item === tab} accessibilityState={{ selected: item === tab, disabled: navigationBusy }} disabled={navigationBusy} accessibilityLabel={item}
         onPress={() => { if (routeLocked()) return; celebration.dismiss(); navigateTab(item); setPendingPushOpenUid(null); onRequestedReservationHandled(); }} style={[s.tab, item === tab && { backgroundColor: theme.pale }, navigationBusy && { opacity: .4 }]}>
         <WagashiTabIcon kind={tabIllustrations[index]} selected={item === tab} size={32} /><Text style={[s.tabLabel, item === tab && { color: theme.green, fontWeight: '700' }]}>{item === 'メニューリスト' ? 'メニュー\nリスト' : item}</Text>
       </Pressable>)}</View>}
     </View>
-    <Sheet visible={activeSheet !== null} title={sheetTitle} onBack={returnToSectionRoot} onClose={closeSheet} disabled={navigationBusy}
+    <Sheet visible={activeSheet !== null} title={sheetTitle} onBack={returnToSectionRoot} onClose={closeSheet} onDismiss={finishSheetReturn} disabled={navigationBusy}
       refreshing={refreshing} onRefresh={pullRefresh}
       pageKey={activeSheet === 'legal' ? `legal:${legal}` : activeSheet === 'coupon' ? `coupon:${coupon?.id}` : activeSheet === 'notice' ? `notice:${noticeView?.id ?? 'all'}` : activeSheet ?? 'closed'} scopeKey={user?.uid ?? 'public'}>
       {activeSheet === 'menu' && <>

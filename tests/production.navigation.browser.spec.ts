@@ -310,6 +310,7 @@ test('all five tabs return to their own start from nested settings and legal she
     await sheetBack.click();
     await expect(customer.page.getByRole('dialog')).toHaveCount(0);
     await expect(customer.page.getByRole('tab', { name: '特典', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(customer.page.getByRole('tab', { name: '特典', exact: true })).toBeFocused();
     await expect.poll(() => offset(customerScroll(customer.page))).toBeLessThan(3);
     await expect(back(customer.page)).toHaveCount(0);
 
