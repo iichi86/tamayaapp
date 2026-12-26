@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Scanner } from '../../src/screens/Scanner';
+import { Scanner as NativeScanner } from '../../src/screens/Scanner.native';
 import { ProductionStaffScreen } from '../../src/production/ProductionStaffScreen';
 import { Button } from '../../src/ui';
 import { BackButton } from '../../src/components/BackButton';
@@ -22,6 +23,7 @@ const store: StoreInfo = {
 const member: ServerMember = { id: 'camera-member', number: '000001', nickname: 'カメラ確認会員', stamps: 0,
   createdAt: '2026-12-22T00:00:00Z', stampHistory: [], coupons: [] };
 const reads: string[] = [], scans: string[] = [], standalone: string[] = [];
+let disableRewards = () => {};
 let closeCount = 0, busy = false, held = false, release: (() => void) | null = null, remove = () => {};
 const api = {
   stats: async () => ({ members: 1, stampsToday: 0, redemptionsToday: 0 }), notices: async () => [],
@@ -38,14 +40,19 @@ function Fixture() {
   const [open, setOpen] = useState(true);
   remove = () => setOpen(false);
   const navigation = useScreenNavigation('web-camera');
-  const staff = new URLSearchParams(location.search).has('staff');
+  const params = new URLSearchParams(location.search);
+  const staff = params.has('staff');
+  const [operationsEnabled, setOperationsEnabled] = useState(!params.has('disabled'));
+  disableRewards = () => setOperationsEnabled(false);
+  const TestScanner = params.has('native') ? NativeScanner : Scanner;
   return <SafeAreaProvider><ScreenNavigationProvider controller={navigation}>
     {staff ? <View style={{ height: '100vh' as never, maxWidth: 480, width: '100%', alignSelf: 'center' }}>
       <View style={{ height: 60 }}>{navigation.back && <BackButton testID="fixture-camera-back" disabled={navigation.back.disabled} onPress={navigation.back.onBack} />}</View>
-      <ProductionStaffScreen api={api} store={store} staff={{ uid: 'camera-staff', role: 'staff', active: true }}
+      <ProductionStaffScreen startWithScanner api={api}
+        store={operationsEnabled ? store : { ...store, reward: { ...store.reward, operationsEnabled } }} staff={{ uid: 'camera-staff', role: 'staff', active: true }}
         onChanged={async () => {}} onBack={() => {}} onBusyChange={value => { busy = value; }} />
     </View> : <View style={{ padding: 16, gap: 16, maxWidth: 480, width: '100%', alignSelf: 'center' }}>
-      {open ? <Scanner onScan={raw => { standalone.push(raw); }} onClose={() => { closeCount++; setOpen(false); }} />
+      {open ? <TestScanner autoStart={params.has('auto')} onScan={raw => { standalone.push(raw); }} onClose={() => { closeCount++; setOpen(false); }} />
         : <Button label="カメラを開く" onPress={() => setOpen(true)} />}
     </View>}
   </ScreenNavigationProvider></SafeAreaProvider>;
@@ -53,8 +60,10 @@ function Fixture() {
 
 const controls = {
   state: () => ({ reads, scans, standalone, closeCount, busy, pending: Boolean(release) }),
-  unmount: () => remove(), hold: () => { held = true; }, release: () => release?.(),
+  disableRewards: () => disableRewards(), unmount: () => remove(), hold: () => { held = true; }, release: () => release?.(),
 };
 declare global { interface Window { cameraFixture: typeof controls } }
 window.cameraFixture = controls;
-createRoot(document.getElementById('root')!).render(<Fixture />);
+createRoot(document.getElementById('root')!).render(
+  new URLSearchParams(location.search).has('strict') ? <React.StrictMode><Fixture /></React.StrictMode> : <Fixture />,
+);

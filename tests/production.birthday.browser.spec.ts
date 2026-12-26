@@ -62,7 +62,7 @@ async function login(browser: Browser, email: string, verifyPasswordToggle = fal
 }
 async function staffMemberScreen(page: Page) {
   await page.getByRole('button', { name: 'アカウントと設定を開く', exact: true }).click();
-  await page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true }).click();
+  await page.getByRole('button', { name: '店舗管理の目次', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'お店の管理', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '会員証・スタンプ', exact: true }).click();
   await page.getByRole('textbox', { name: '会員番号またはニックネーム', exact: true }).fill(customerMember.number);

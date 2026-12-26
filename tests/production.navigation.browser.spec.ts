@@ -81,7 +81,7 @@ async function openSettings(page: Page) {
 }
 async function staffContents(page: Page) {
   await openSettings(page);
-  await page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true }).click();
+  await page.getByRole('button', { name: '店舗管理の目次', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'お店の管理', exact: true })).toBeVisible();
 }
@@ -310,6 +310,7 @@ test('all five tabs return to their own start from nested settings and legal she
     await sheetBack.click();
     await expect(customer.page.getByRole('dialog')).toHaveCount(0);
     await expect(customer.page.getByRole('tab', { name: '特典', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(customer.page.getByRole('tab', { name: '特典', exact: true })).toBeFocused();
     await expect.poll(() => offset(customerScroll(customer.page))).toBeLessThan(3);
     await expect(back(customer.page)).toHaveCount(0);
 

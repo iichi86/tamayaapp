@@ -78,6 +78,17 @@ try {
   });
   await check('foreground notices update the in-flow preview without moving the QR and quiet poll failures do not add a fixed banner', async () => {
     const page = await pageFor(true), scroll = page.getByTestId('customer-scroll');
+    // ResizeObserver runs on the browser clock, but the two scroll-restoration
+    // frames run on Playwright's clock. Finish the initial layout on both clocks
+    // before positioning the reader and testing receipt of a notification.
+    await scroll.evaluate(async element => {
+      await document.fonts.ready;
+      await new Promise(resolve => {
+        const observer = new ResizeObserver(() => { observer.disconnect(); resolve(); });
+        observer.observe(element.firstElementChild);
+      });
+    });
+    await page.clock.runFor(64);
     await scroll.evaluate(element => { element.scrollTop = 80; }); await page.waitForFunction(() => document.querySelector('[data-testid="customer-scroll"]').scrollTop === 80);
     const before = await qr(page).boundingBox(); assert(before);
     await page.evaluate(() => { window.rootNoticeFixture.publish('notice-new', '新しく公開したお知らせ', '受信しても画面を動かさない公開本文です。');
