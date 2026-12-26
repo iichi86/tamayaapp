@@ -216,6 +216,61 @@ test('staff open the scanner in one tap, see the signup ticket and safely scan t
   } finally { await customer.context.close(); await staff.context.close(); }
 });
 
+test('HID reads successive member cards without another tap, keeps tickets unused and remembers the device mode', async ({ browser }) => {
+  const staff = await login(browser, 'staff'), page = staff.page;
+  const [cardA, cardB, beforeA, beforeB] = await Promise.all([
+    request('/me/qr?format=stable-v2', tokens.scan).then(response => response.json()),
+    request('/me/qr?format=stable-v2', tokens.member).then(response => response.json()),
+    me('scan'), me('member'),
+  ]);
+  expect(cardA.qr).toMatch(/^tamaya-member:v2\./);
+  expect(cardB.qr).toMatch(/^tamaya-member:v2\./);
+  let scans = 0, redemptions = 0;
+  page.on('request', req => {
+    if (req.method() !== 'POST') return;
+    if (req.url() === api + '/staff/scan-stamp') scans++;
+    if (req.url().includes('/redeem')) redemptions++;
+  });
+  const receiver = page.getByTestId('hid-scanner-input');
+  const send = async (raw: string) => { await page.keyboard.type(raw); await page.keyboard.press('Enter'); };
+  const settings = page.getByRole('button', { name: 'アカウントと設定を開く', exact: true });
+  try {
+    await settings.click();
+    await page.getByRole('button', { name: '店舗管理の目次', exact: true }).click();
+    await page.getByRole('button', { name: '会員証・スタンプ', exact: true }).click();
+    await page.getByRole('button', { name: '外付けスキャナー', exact: true }).click();
+    await expect(receiver).toBeFocused();
+    await page.keyboard.type(cardA.qr);
+    expect(scans).toBe(0);
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('会員番号 ' + beforeA.number, { exact: true })).toBeVisible();
+    await expect(receiver).toBeFocused();
+    await send(cardA.qr);
+    expect(scans).toBe(1);
+    await send(cardB.qr);
+    await expect(page.getByText('会員番号 ' + beforeB.number, { exact: true })).toBeVisible();
+    await expect(page.getByText('会員番号 ' + beforeA.number, { exact: true })).toHaveCount(0);
+    await expect(receiver).toBeFocused();
+    expect(scans).toBe(2);
+    expect(redemptions).toBe(0);
+    const [afterA, afterB] = await Promise.all([me('scan'), me('member')]);
+    expect(signup(afterA)).toMatchObject({ id: signup(beforeA).id, status: signup(beforeA).status });
+    expect(signup(afterB)).toMatchObject({ id: signup(beforeB).id, status: signup(beforeB).status });
+    expect(afterA.stamps).toBe(beforeA.stamps);
+    expect(afterB.stamps).toBe(beforeB.stamps + 1);
+    await page.getByRole('button', { name: '目次へ戻る', exact: true }).click();
+    await page.getByRole('button', { name: 'お客さんの画面へ', exact: true }).click();
+    await page.getByTestId('app-header').getByRole('button', { name: '会員QRコードを読み取る', exact: true }).click();
+    await expect(receiver).toBeFocused();
+    await expect(page.locator('video')).toHaveCount(0);
+    await settings.click();
+    await expect(receiver).not.toBeFocused();
+    await page.getByRole('dialog').getByRole('button', { name: '閉じる', exact: true }).click();
+    await expect(receiver).toBeFocused();
+    expect(scans).toBe(2);
+  } finally { await staff.context.close(); }
+});
+
 test('only staff can confirm the 500-yen threshold and redeem once while customer status updates safely', async ({ browser }) => {
   const customer = await login(browser, 'member'), staff = await login(browser, 'staff');
   let release = () => {};

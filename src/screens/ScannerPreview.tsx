@@ -6,7 +6,7 @@ import { theme } from '../ui';
 export function ScannerPreview({ children, hidden = false }: { children: ReactNode; hidden?: boolean }) {
   const { width, height } = useWindowDimensions();
   // The web decoder crops to this same centered square.
-  const size = Math.min(312, width - 48, Math.max(180, height - 395));
+  const size = Math.min(312, width - 64, Math.max(180, height - 395));
   const side = Math.round(size * .8);
   return <View style={[s.preview, { width: size, height: size }, hidden && { display: 'none' }]}>
     {children}

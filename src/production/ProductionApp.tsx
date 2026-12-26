@@ -231,6 +231,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const currentTab = useRef(tab); currentTab.current = tab;
   const [tabRootKeys, setTabRootKeys] = useState<Partial<Record<Tab, number>>>({});
   const [staffRootKey, setStaffRootKey] = useState(0);
+  const [staffReaderResumeKey, setStaffReaderResumeKey] = useState(0);
   const tabPositions = useRef(new Map<Tab, number>());
   const selectedTab = useRef<React.ComponentRef<typeof Pressable>>(null);
   const pendingSheetRoot = useRef<Tab | null>(null);
@@ -730,6 +731,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   // Web restores focus to the button that opened the sheet after its fade.
   // That can scroll a lower ticket back into view after the initial reset.
   function finishSheetReturn() {
+    if (staffVisible && !activeSheet) setStaffReaderResumeKey(value => value + 1);
     const target = pendingSheetRoot.current;
     pendingSheetRoot.current = null;
     if (target !== tab || activeSheet || staffVisible) return;
@@ -771,7 +773,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
         {headerBack && <BackButton disabled={navigationBusy} hint="今いる欄の最初の画面を開きます" onPress={returnToSectionRoot} />}
         <View style={{ flex: 1, gap: 1 }}><Text style={[s.brand, showScannerShortcut && width < 390 && s.compactBrand]}>{store?.name ?? 'むさしの玉屋'}</Text><Text style={s.subtitle}>{staffVisible ? '店舗スタッフ' : '会員のひろば'}</Text></View>
         {showScannerShortcut && <Pressable accessibilityRole="button" accessibilityLabel="会員QRコードを読み取る"
-          accessibilityHint="店舗のカメラを開きます。会員証の読み取りでスタンプを付与します"
+          accessibilityHint="選択した読み取り方法で会員QRを読み取ります。読み取りでスタンプを付与します"
           disabled={navigationBusy} accessibilityState={{ disabled: navigationBusy }} onPress={() => enterStaff('scanner')}
           style={({ pressed }) => [s.scannerShortcut, (pressed || navigationBusy) && { opacity: .6 }]}>
           {(width >= 370 || !headerBack) && <Svg width={20} height={20} viewBox="0 0 24 24" pointerEvents="none"
@@ -785,7 +787,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       {failure && <View testID="refresh-error" style={s.failure} accessibilityRole="alert"><Text style={s.warning}>{failure}</Text><Muted>画面を下に引いて更新できます。</Muted></View>}
       {store && !storeFresh && <View style={s.cacheStatus}><Muted>{storeUpdating ? '店舗情報を更新しています' : cachedStoreShown ? '前回取得した店舗情報を表示しています' : '保存済みの店舗情報を表示しています'}</Muted></View>}
       {staffVisible && account?.staff && store && <ProductionStaffScreen key={`${account.staff.uid}:${account.staff.role}`} api={api} store={store} staff={account.staff} onChanged={refresh} onBusyChange={staffMutation.onBusyChange} onNoticeDeleted={(id) => { removedNotices.current.ids.add(id); setNotices(current => current.filter(notice => notice.id !== id)); }} onBack={exitStaff} onBackToCustomer={exitStaff}
-        startWithScanner={staffMode === 'scanner'} scannerCovered={activeSheet !== null}
+        startWithScanner={staffMode === 'scanner'} scannerCovered={activeSheet !== null} readerResumeKey={staffReaderResumeKey}
         resetToRootKey={staffRootKey} commerceRequested={staffCommerceRequested} commerceRefreshKey={commerceRefreshKey} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedReservationHandled} />}
       <ScrollView testID="customer-scroll" ref={contentScroll} style={{ flex: 1, display: staffVisible ? 'none' : 'flex' }} accessibilityElementsHidden={staffVisible} importantForAccessibility={staffVisible ? 'no-hide-descendants' : 'auto'}
             onScroll={(event) => { if (!staffVisible) { mainScroll.onScroll(event); tabPositions.current.set(tab, Math.max(0, event.nativeEvent.contentOffset.y)); } }}
@@ -827,7 +829,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
         ? <Button label="お客さんの画面へ" disabled={navigationBusy} variant="secondary" onPress={exitStaff} />
         : <View style={s.field}>
           <Button label="店舗スタッフの画面へ" disabled={navigationBusy || !storeFresh} onPress={() => enterStaff('scanner')} />
-          {storeFresh && store?.reward.operationsEnabled && <Muted>カメラが開きます。対象のお会計を確認してから会員QRを読み取ってください。</Muted>}
+          {storeFresh && store?.reward.operationsEnabled && <Muted>会員QRの読み取り画面が開きます。対象のお会計を確認してから読み取ってください。</Muted>}
           <Button label="店舗管理の目次" disabled={navigationBusy || !storeFresh} variant="secondary" onPress={() => enterStaff('contents')} />
           {!storeFresh && <Muted>店舗情報の確認後にスタッフ画面を開けます。</Muted>}
         </View>)}
