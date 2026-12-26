@@ -21,6 +21,7 @@ export function HidScannerInput({ enabled, busy, onScan, onFocusChange, onInvali
   const input = useRef<React.ComponentRef<typeof TextInput> | null>(null);
   const buffer = useRef(createHidScanBuffer());
   const nativeValue = useRef('');
+  const discardTailUntil = useRef(0);
   const alreadyTerminated = useRef(false);
   const composing = useRef(false);
   const focused = useRef(false);
@@ -32,7 +33,14 @@ export function HidScannerInput({ enabled, busy, onScan, onFocusChange, onInvali
   const state = useRef({ enabled, busy, active });
   state.current = { enabled, busy, active };
 
-  const clear = useCallback(() => {
+  const clear = useCallback((abandon = false) => {
+    const value = nativeValue.current;
+    if (abandon && Platform.OS === 'web' && state.current.active && value
+      && ('tamaya-member:'.startsWith(value) || value.startsWith('tamaya-member:'))) {
+      // A modal can take focus halfway through a scanner packet. Its remaining
+      // tail must not turn Enter into an action on that modal's focused button.
+      discardTailUntil.current = Date.now() + 30_000;
+    }
     buffer.current.reset(); nativeValue.current = ''; input.current?.clear();
   }, []);
   const cancelFocus = useCallback(() => {
@@ -84,37 +92,45 @@ export function HidScannerInput({ enabled, busy, onScan, onFocusChange, onInvali
     const prefix = 'tamaya-member:';
     let matched = 0, discarding = false, startedAt = 0, terminatorUntil = 0;
     const reset = () => { matched = 0; discarding = false; startedAt = 0; };
+    const resetAll = () => { reset(); terminatorUntil = 0; discardTailUntil.current = 0; };
     const blockFrame = (event: KeyboardEvent) => {
-      if (!state.current.active || (state.current.enabled && focused.current)) { reset(); return; }
+      if (!state.current.active || (state.current.enabled && focused.current)) { resetAll(); return; }
       const target = event.target;
-      if (target instanceof Element && target.closest('input, textarea, [contenteditable="true"], [role="textbox"]')) { reset(); return; }
-      if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) { reset(); return; }
+      if (target instanceof Element && target.closest('input, textarea, [contenteditable="true"], [role="textbox"]')) { resetAll(); return; }
+      if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) { resetAll(); return; }
       const now = Date.now();
       if (startedAt && now - startedAt > 30_000) reset();
       if (event.key === 'Enter') {
-        if (discarding || now < terminatorUntil) {
+        if (discarding || now < terminatorUntil || now < discardTailUntil.current) {
           event.preventDefault(); event.stopImmediatePropagation();
           terminatorUntil = now + 250;
+          discardTailUntil.current = 0;
         }
         if (event.type === 'keydown') reset();
         return;
       }
       if (event.type !== 'keydown' || event.key.length !== 1) return;
-      if (discarding) { event.preventDefault(); event.stopImmediatePropagation(); return; }
+      if (discarding || now < discardTailUntil.current) { event.preventDefault(); event.stopImmediatePropagation(); return; }
       if (!startedAt) startedAt = now;
       matched = event.key === prefix[matched] ? matched + 1 : event.key === prefix[0] ? 1 : 0;
       if (matched === prefix.length) { discarding = true; event.preventDefault(); event.stopImmediatePropagation(); }
     };
     document.addEventListener('keydown', blockFrame, true);
     document.addEventListener('keyup', blockFrame, true);
+    document.addEventListener('visibilitychange', resetAll);
+    window.addEventListener('blur', resetAll);
+    const appState = AppState.addEventListener('change', resetAll);
     return () => {
       document.removeEventListener('keydown', blockFrame, true);
       document.removeEventListener('keyup', blockFrame, true);
+      document.removeEventListener('visibilitychange', resetAll);
+      window.removeEventListener('blur', resetAll);
+      appState.remove();
     };
   }, []);
 
   useLayoutEffect(() => {
-    clear(); alreadyTerminated.current = false;
+    clear(true); alreadyTerminated.current = false;
     if (!enabled || !active) {
       cancelFocus(); input.current?.blur();
       if (focused.current) { focused.current = false; callbacks.current.onFocusChange?.(false); }
@@ -128,7 +144,7 @@ export function HidScannerInput({ enabled, busy, onScan, onFocusChange, onInvali
   useLayoutEffect(() => {
     // Keep the hardware receiver focused while an API call runs. Characters
     // received during that call are dropped, never queued for the next member.
-    clear(); alreadyTerminated.current = false;
+    clear(true); alreadyTerminated.current = false;
     if (!busy && enabled && active && wantsFocus.current) focus();
   }, [busy, enabled, active, clear, focus]);
 
@@ -174,10 +190,10 @@ export function HidScannerInput({ enabled, busy, onScan, onFocusChange, onInvali
     importantForAutofill="no"
     keyboardType="ascii-capable"
     maxLength={HID_SCAN_MAX_LENGTH + 1}
-    onFocus={() => { focused.current = true; wantsFocus.current = true; callbacks.current.onFocusChange?.(true); }}
+    onFocus={() => { discardTailUntil.current = 0; focused.current = true; wantsFocus.current = true; callbacks.current.onFocusChange?.(true); }}
     onBlur={() => {
       focused.current = false; wantsFocus.current = false;
-      cancelFocus(); clear(); alreadyTerminated.current = false;
+      cancelFocus(); clear(true); alreadyTerminated.current = false;
       callbacks.current.onFocusChange?.(false);
     }}
     onChangeText={text => receive(text, false)}

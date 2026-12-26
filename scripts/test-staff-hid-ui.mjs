@@ -145,6 +145,31 @@ try {
     await page.keyboard.press('Enter'); assert.equal((await state(page)).scans.length, 0);
     await send(page, 'b'); await page.getByText('会員番号 HID000002', { exact: true }).waitFor(); await page.close();
   });
+  await check('a packet begun in the receiver cannot activate a modal button when its remaining tail arrives after the modal opens', async () => {
+    const page = await pageFor();
+    const prefix = 'tamaya-member:v2.';
+    await page.keyboard.type(prefix);
+    await page.evaluate(() => window.staffHidFixture.cover(true));
+    const close = page.getByRole('button', { name: '確認用設定を閉じる', exact: true });
+    await close.waitFor(); await close.focus();
+    const tail = await page.evaluate(prefix => window.staffHidFixture.raw.a.slice(prefix.length), prefix);
+    await page.keyboard.type(tail); await page.keyboard.press('Enter');
+    assert.equal(await page.getByRole('dialog').count(), 1, 'A previously started packet must consume its Enter without activating Close');
+    assert.deepEqual((await state(page)).scans, []); assert.deepEqual((await state(page)).redeems, []);
+    await close.click(); await focused(page); await send(page, 'b');
+    await page.getByText('会員番号 HID000002', { exact: true }).waitFor(); await page.close();
+  });
+  await check('backgrounding clears an abandoned modal packet so a later human Enter can close the dialog normally', async () => {
+    const page = await pageFor(); await page.evaluate(() => window.staffHidFixture.cover(true));
+    const close = page.getByRole('button', { name: '確認用設定を閉じる', exact: true });
+    await close.waitFor(); await close.focus(); await page.keyboard.type('tamaya-member:v2.');
+    await page.evaluate(() => { window.hidEnvironment.hidden(true); window.hidEnvironment.hidden(false); });
+    await close.focus(); await page.keyboard.press('Enter');
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    assert.deepEqual((await state(page)).scans, []); assert.deepEqual((await state(page)).redeems, []);
+    await focused(page); await send(page, 'b');
+    await page.getByText('会員番号 HID000002', { exact: true }).waitFor(); await page.close();
+  });
   await check('coupon use needs human purchase confirmation and HID cannot switch members behind the dialog', async () => {
     const page = await pageFor(); await send(page); await page.getByText('会員番号 HID000001', { exact: true }).waitFor();
     await page.getByRole('button', { name: '会員登録チケットの使用確認へ', exact: true }).click();
