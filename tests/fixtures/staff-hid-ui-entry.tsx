@@ -10,7 +10,8 @@ import { Button } from '../../src/ui';
 import type { ProductionApi } from '../../src/production/ports';
 import type { ServerCoupon, ServerMember, StaffAccount, StoreInfo } from '../../shared/contracts';
 
-const native = new URLSearchParams(location.search).has('native');
+const query = new URLSearchParams(location.search);
+const native = query.has('native');
 if (native) Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
 const clone = <T,>(value: T): T => structuredClone(value);
 const store: StoreInfo = {
@@ -66,19 +67,21 @@ const api = {
 
 function Fixture() {
   const navigation = useScreenNavigation('hid-fixture');
-  const [covered, setCovered] = useState(false), [enabled, setEnabled] = useState(true), [open, setOpen] = useState(true);
+  const [covered, setCovered] = useState(query.has('covered')), [enabled, setEnabled] = useState(true), [open, setOpen] = useState(true);
+  const [coverPresented, setCoverPresented] = useState(query.has('covered'));
   const [staffActive, setStaffActive] = useState(true);
   const [resumeKey, setResumeKey] = useState(0);
-  coverage = setCovered; active = setStaffActive; operations = setEnabled; unmount = () => setOpen(false);
+  coverage = value => { if (value) setCoverPresented(true); setCovered(value); };
+  active = setStaffActive; operations = setEnabled; unmount = () => setOpen(false);
   const staff: StaffAccount = { uid: 'hid-staff', role: 'staff', active: staffActive };
   return <SafeAreaProvider><ScreenNavigationProvider controller={navigation}>
     <View style={{ height: '100vh' as never, width: '100%', maxWidth: 480, alignSelf: 'center' }}>
       <View style={{ height: 60, flexShrink: 0 }}>{navigation.back && <BackButton testID="fixture-hid-back" disabled={navigation.back.disabled} onPress={navigation.back.onBack} />}</View>
       {open && <ProductionStaffScreen api={api} store={{ ...store, reward: { ...store.reward, operationsEnabled: enabled } }} staff={staff}
-        startWithScanner={new URLSearchParams(location.search).has('direct')} scannerCovered={covered} readerResumeKey={resumeKey}
+        startWithScanner={query.has('direct')} scannerCovered={covered || coverPresented} readerResumeKey={resumeKey}
         onChanged={async () => {}} onBack={() => {}} onBusyChange={value => { busy = value; }} />}
     </View>
-    <Modal visible={covered} transparent animationType="none" onDismiss={() => setResumeKey(key => key + 1)}><View><Button label="確認用設定を閉じる" onPress={() => setCovered(false)} /></View></Modal>
+    <Modal visible={covered} transparent animationType="fade" onDismiss={() => { setCoverPresented(false); setResumeKey(key => key + 1); }}><View testID="fixture-hid-overlay"><Button label="確認用設定を閉じる" onPress={() => setCovered(false)} /></View></Modal>
   </ScreenNavigationProvider></SafeAreaProvider>;
 }
 const controls = {

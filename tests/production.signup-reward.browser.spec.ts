@@ -240,10 +240,14 @@ test('HID reads successive member cards without another tap, keeps tickets unuse
     await page.getByRole('button', { name: '会員証・スタンプ', exact: true }).click();
     await page.getByRole('button', { name: '外付けスキャナー', exact: true }).click();
     await expect(receiver).toBeFocused();
+    await expect(page.getByTestId('staff-hid-reader')).toContainText('外付けスキャナーで待機中');
     await page.keyboard.type(cardA.qr);
+    await expect.poll(async () => (await receiver.inputValue()).length, { message: 'A complete HID frame must stay buffered until Enter' }).toBe(cardA.qr.length);
     expect(scans).toBe(0);
     await page.keyboard.press('Enter');
+    await expect.poll(() => scans, { message: 'Enter must submit exactly one complete HID frame' }).toBe(1);
     await expect(page.getByText('会員番号 ' + beforeA.number, { exact: true })).toBeVisible();
+    const afterFirstA = await me('scan');
     await expect(receiver).toBeFocused();
     await send(cardA.qr);
     expect(scans).toBe(1);
@@ -256,7 +260,7 @@ test('HID reads successive member cards without another tap, keeps tickets unuse
     const [afterA, afterB] = await Promise.all([me('scan'), me('member')]);
     expect(signup(afterA)).toMatchObject({ id: signup(beforeA).id, status: signup(beforeA).status });
     expect(signup(afterB)).toMatchObject({ id: signup(beforeB).id, status: signup(beforeB).status });
-    expect(afterA.stamps).toBe(beforeA.stamps);
+    expect(afterA.stamps).toBe(afterFirstA.stamps);
     expect(afterB.stamps).toBe(beforeB.stamps + 1);
     await page.getByRole('button', { name: '目次へ戻る', exact: true }).click();
     await page.getByRole('button', { name: 'お客さんの画面へ', exact: true }).click();

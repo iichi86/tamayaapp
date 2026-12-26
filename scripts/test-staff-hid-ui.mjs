@@ -101,6 +101,22 @@ try {
     await send(page); await page.getByText('会員番号 HID000001', { exact: true }).waitFor();
     assert.equal((await state(page)).scans.length, 1); await page.close();
   });
+  await check('a direct staff entry waits for the initially covering sheet to dismiss before auto-starting the saved HID reader', async () => {
+    const page = await pageFor();
+    await page.goto(base + '/?direct&covered');
+    const close = page.getByRole('button', { name: '確認用設定を閉じる', exact: true });
+    await close.waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('[data-testid="hid-scanner-input"]')), false);
+    assert.equal((await page.evaluate(() => window.hidEnvironment.state())).camera, 0);
+    assert.deepEqual((await state(page)).scans, []);
+    await close.click();
+    assert.deepEqual((await state(page)).scans, []);
+    await page.getByTestId('fixture-hid-overlay').waitFor({ state: 'detached' }); await focused(page);
+    await page.getByRole('heading', { name: '外付けスキャナーで待機中', exact: true }).waitFor();
+    assert.equal((await page.evaluate(() => window.hidEnvironment.state())).camera, 0);
+    await send(page); await page.getByText('会員番号 HID000001', { exact: true }).waitFor();
+    assert.equal((await state(page)).scans.length, 1); await page.close();
+  });
   await check('in-flight reads are discarded and old member data disappears before the next request resolves', async () => {
     const page = await pageFor(); await send(page); await page.getByText('会員番号 HID000001', { exact: true }).waitFor(); await focused(page);
     await page.evaluate(() => window.staffHidFixture.hold()); await send(page, 'b');
@@ -140,6 +156,7 @@ try {
     await page.evaluate(() => window.staffHidFixture.cover(true));
     await page.getByRole('button', { name: '確認用設定を閉じる', exact: true }).waitFor();
     await send(page); assert.equal((await state(page)).scans.length, 0);
+    await page.getByRole('dialog').waitFor({ state: 'visible' });
     assert.equal(await page.getByRole('dialog').count(), 1, 'The scanner terminator must not activate a focused Close button');
     await page.getByRole('button', { name: '確認用設定を閉じる', exact: true }).click(); await focused(page);
     await page.keyboard.press('Enter'); assert.equal((await state(page)).scans.length, 0);
@@ -154,6 +171,7 @@ try {
     await close.waitFor(); await close.focus();
     const tail = await page.evaluate(prefix => window.staffHidFixture.raw.a.slice(prefix.length), prefix);
     await page.keyboard.type(tail); await page.keyboard.press('Enter');
+    await page.getByRole('dialog').waitFor({ state: 'visible' });
     assert.equal(await page.getByRole('dialog').count(), 1, 'A previously started packet must consume its Enter without activating Close');
     assert.deepEqual((await state(page)).scans, []); assert.deepEqual((await state(page)).redeems, []);
     await close.click(); await focused(page); await send(page, 'b');

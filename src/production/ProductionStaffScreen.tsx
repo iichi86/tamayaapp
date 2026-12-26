@@ -86,7 +86,7 @@ function birthdayExpiry(value: string | null): string {
 /** Customer data and all role decisions come from authenticated server responses. */
 export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDeleted, onBack, onBackToCustomer, onBusyChange, resetToRootKey = 0, onError, startWithScanner = false, scannerCovered = false, readerResumeKey = 0, commerceRequested = false, commerceRefreshKey = 0, requestedReservationId, onRequestedReservationHandled, requestedChatReservationId, onRequestedChatHandled }: Props) {
   const reservationEntry = Boolean(commerceRequested || requestedReservationId || requestedChatReservationId);
-  const scanOnEntry = startWithScanner && !reservationEntry && staff.active && store.reward.operationsEnabled && !scannerCovered;
+  const scanOnEntry = startWithScanner && !reservationEntry && staff.active && store.reward.operationsEnabled;
   const [workspace, setWorkspace] = useState<StaffWorkspace>(reservationEntry && api.commerce ? 'requests' : scanOnEntry ? 'members' : 'contents');
   const [stats, setStats] = useState<StoreStats | null>(null);
   const [query, setQuery] = useState('');
@@ -110,6 +110,9 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   const [noticeCapabilitiesChecked, setNoticeCapabilitiesChecked] = useState(!api.commerce);
   const [noticeCapabilitiesError, setNoticeCapabilitiesError] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  // Keep the receiver paused through the modal's closing animation.
+  const [confirmationPresented, setConfirmationPresented] = useState(false);
+  useLayoutEffect(() => { if (confirmation !== null) setConfirmationPresented(true); }, [confirmation]);
   const [birthdayPurchaseConfirmed, setBirthdayPurchaseConfirmed] = useState(false);
   const [signupPurchaseConfirmed, setSignupPurchaseConfirmed] = useState(false);
   const [newUid, setNewUid] = useState('');
@@ -126,7 +129,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   const [permissionLost, setPermissionLost] = useState(false);
   const canScan = staff.active && store.reward.operationsEnabled && !permissionLost && !scannerCovered
     && !requestedReservationId && !requestedChatReservationId;
-  const hidEnabled = canScan && hidMode && !hidPaused && workspace === 'members' && !confirmation && !editing && !readerPending;
+  const hidEnabled = canScan && hidMode && !hidPaused && workspace === 'members' && !confirmation && !confirmationPresented && !editing && !readerPending;
   const acceptingHid = useRef(false);
   useLayoutEffect(() => {
     acceptingHid.current = hidEnabled && !busy;
@@ -134,11 +137,12 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   }, [hidEnabled, busy]);
   useLayoutEffect(() => {
     if (!readerPending || !readerPreference.mode) return;
+    if (scannerCovered) return;
     setReaderPending(false);
     if (!canScan || workspace !== 'members') return;
     setHidMode(readerPreference.mode === 'hid');
     setScanner(readerPreference.mode === 'camera');
-  }, [readerPending, readerPreference.mode, canScan, workspace]);
+  }, [readerPending, readerPreference.mode, canScan, workspace, scannerCovered]);
   const scanning = canScan && scanner && workspace === 'members' && !busy;
   const acceptingScan = useRef(false);
   useLayoutEffect(() => {
@@ -840,7 +844,10 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
       )}
 
       <Modal visible={confirmation !== null} transparent animationType="fade" onRequestClose={returnToContents}
-        onDismiss={() => { if (hidMode) setHidResumeKey(key => key + 1); }}>
+        onDismiss={() => {
+          if (confirmation === null) setConfirmationPresented(false);
+          if (hidMode) setHidResumeKey(key => key + 1);
+        }}>
         <View style={s.overlay}>
           <SafeAreaView style={s.modal}>
             <View style={s.modalHeader}><BackButton onPress={returnToContents} disabled={busy} hint="店舗管理の最初の画面に戻ります" />

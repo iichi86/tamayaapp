@@ -232,6 +232,8 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const [tabRootKeys, setTabRootKeys] = useState<Partial<Record<Tab, number>>>({});
   const [staffRootKey, setStaffRootKey] = useState(0);
   const [staffReaderResumeKey, setStaffReaderResumeKey] = useState(0);
+  // A closing native modal still owns keyboard focus until onDismiss.
+  const [sheetPresented, setSheetPresented] = useState(false);
   const tabPositions = useRef(new Map<Tab, number>());
   const selectedTab = useRef<React.ComponentRef<typeof Pressable>>(null);
   const pendingSheetRoot = useRef<Tab | null>(null);
@@ -689,6 +691,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   // Keep one native modal mounted so iOS does not have to present a second modal over the first.
   const openedNotice = noticeView?.id ? notices.find(item => item.id === noticeView.id) ?? null : null;
   const activeSheet = message !== null ? 'message' : legal !== null ? 'legal' : deleting ? 'deletion' : coupon !== null ? 'coupon' : menu ? 'menu' : noticeView !== null ? 'notice' : null;
+  useLayoutEffect(() => { if (activeSheet !== null) setSheetPresented(true); }, [activeSheet]);
   const sheetTitle = activeSheet === 'message' ? 'ご案内' : activeSheet === 'legal' ? legalTitle : activeSheet === 'deletion' ? '退会・アカウント削除' : activeSheet === 'coupon' ? '店頭でご提示ください' : activeSheet === 'notice' ? (noticeView?.id ? 'お店からのお知らせ' : 'お知らせ一覧') : 'アカウントと設定';
   function closeSheet() {
     if (routeLocked()) return;
@@ -731,6 +734,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   // Web restores focus to the button that opened the sheet after its fade.
   // That can scroll a lower ticket back into view after the initial reset.
   function finishSheetReturn() {
+    if (activeSheet === null) setSheetPresented(false);
     if (staffVisible && !activeSheet) setStaffReaderResumeKey(value => value + 1);
     const target = pendingSheetRoot.current;
     pendingSheetRoot.current = null;
@@ -787,7 +791,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       {failure && <View testID="refresh-error" style={s.failure} accessibilityRole="alert"><Text style={s.warning}>{failure}</Text><Muted>画面を下に引いて更新できます。</Muted></View>}
       {store && !storeFresh && <View style={s.cacheStatus}><Muted>{storeUpdating ? '店舗情報を更新しています' : cachedStoreShown ? '前回取得した店舗情報を表示しています' : '保存済みの店舗情報を表示しています'}</Muted></View>}
       {staffVisible && account?.staff && store && <ProductionStaffScreen key={`${account.staff.uid}:${account.staff.role}`} api={api} store={store} staff={account.staff} onChanged={refresh} onBusyChange={staffMutation.onBusyChange} onNoticeDeleted={(id) => { removedNotices.current.ids.add(id); setNotices(current => current.filter(notice => notice.id !== id)); }} onBack={exitStaff} onBackToCustomer={exitStaff}
-        startWithScanner={staffMode === 'scanner'} scannerCovered={activeSheet !== null} readerResumeKey={staffReaderResumeKey}
+        startWithScanner={staffMode === 'scanner'} scannerCovered={activeSheet !== null || sheetPresented} readerResumeKey={staffReaderResumeKey}
         resetToRootKey={staffRootKey} commerceRequested={staffCommerceRequested} commerceRefreshKey={commerceRefreshKey} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedReservationHandled} />}
       <ScrollView testID="customer-scroll" ref={contentScroll} style={{ flex: 1, display: staffVisible ? 'none' : 'flex' }} accessibilityElementsHidden={staffVisible} importantForAccessibility={staffVisible ? 'no-hide-descendants' : 'auto'}
             onScroll={(event) => { if (!staffVisible) { mainScroll.onScroll(event); tabPositions.current.set(tab, Math.max(0, event.nativeEvent.contentOffset.y)); } }}
