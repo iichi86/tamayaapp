@@ -6,6 +6,7 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import QRCode from 'react-native-qrcode-svg';
+import Svg, { Path } from 'react-native-svg';
 import type {
   AccountSnapshot, MemberPresentation, ServerMember, ServerNotice, StoreInfo,
 } from '../../shared/contracts';
@@ -232,7 +233,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const [staffRootKey, setStaffRootKey] = useState(0);
   const tabPositions = useRef(new Map<Tab, number>());
   const [menuVisited, setMenuVisited] = useState(false);
-  const [staffMode, setStaffMode] = useState(false);
+  const [staffMode, setStaffMode] = useState<false | 'contents' | 'scanner'>(false);
   const [commerceRefreshKey, setCommerceRefreshKey] = useState(0);
   const [staffCommerceRequested, setStaffCommerceRequested] = useState(false);
   const [pendingPushOpenUid, setPendingPushOpenUid] = useState<string | null>(null);
@@ -286,6 +287,11 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
   const account = user?.emailVerified && user.uid === accountRecord?.uid ? accountRecord?.data ?? null : null;
   const member = account?.member ?? null;
   const staffVisible = !!(staffMode && account?.staff?.active && store && storeFresh);
+  // A camera request belongs only to the staff entry that initiated it. A role
+  // change or other later remount must not start another scan.
+  useLayoutEffect(() => {
+    if (staffVisible && staffMode === 'scanner') setStaffMode('contents');
+  }, [staffVisible, staffMode]);
   const staffScope = staffVisible && account?.staff ? `${account.staff.uid}:${account.staff.role}` : null;
   const staffMutation = useScopedMutation(staffScope);
   const customerMutation = useScopedMutation(!staffVisible && tab === 'メニューリスト' && user?.emailVerified ? `${user.uid}:customer-menu:${member ? 'member' : 'visitor'}` : null);
@@ -472,7 +478,7 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       if (!staffVisible) {
         tabPositions.current.set(currentTab.current, mainScroll.controller.capture());
       }
-      setStaffCommerceRequested(true); setStaffMode(true);
+      setStaffCommerceRequested(true); setStaffMode('contents');
     } else { setStaffMode(false); navigateTab('メニューリスト'); }
     setMenu(false); setNoticeView(null); setPendingPushOpenUid(null);
   }, [pendingPushOpenUid, user?.uid, accountStatus, account?.staff?.active, staffVisible, navigateTab, mainScroll.controller, routeMutationPending]);
@@ -732,10 +738,18 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       mainScroll.controller.restore(0);
     }
   }
+  function enterStaff(destination: 'contents' | 'scanner') {
+    if (routeLocked() || staffVisible || !account?.staff?.active || !storeFresh || !store) return;
+    Keyboard.dismiss(); celebration.dismiss();
+    tabPositions.current.set(tab, mainScroll.controller.capture());
+    setStaffCommerceRequested(false); setMenu(false);
+    setStaffMode(destination);
+  }
   function exitStaff() {
     if (routeLocked()) return;
     setStaffMode(false); setStaffCommerceRequested(false); onRequestedReservationHandled(); setMenu(false);
   }
+  const showScannerShortcut = !staffVisible && account?.staff?.active && storeFresh && store?.reward.operationsEnabled;
   backAction.current = activeSheet ? { onBack: returnToSectionRoot, disabled: navigationBusy, label: 'この欄の最初に戻る' }
     : headerBack ? { ...headerBack, onBack: returnToSectionRoot, disabled: navigationBusy } : null;
   return <ScreenNavigationProvider controller={navigation}><ScreenScrollProvider controller={mainScroll.controller}>
@@ -743,12 +757,23 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
     <StatusBar style="dark" /><View style={s.app}>
       <View testID="app-header" style={s.header}>
         {headerBack && <BackButton disabled={navigationBusy} hint="今いる欄の最初の画面を開きます" onPress={returnToSectionRoot} />}
-        <View style={{ flex: 1, gap: 1 }}><Text style={s.brand}>{store?.name ?? 'むさしの玉屋'}</Text><Text style={s.subtitle}>{staffVisible ? '店舗スタッフ' : '会員のひろば'}</Text></View>
+        <View style={{ flex: 1, gap: 1 }}><Text style={[s.brand, showScannerShortcut && width < 390 && s.compactBrand]}>{store?.name ?? 'むさしの玉屋'}</Text><Text style={s.subtitle}>{staffVisible ? '店舗スタッフ' : '会員のひろば'}</Text></View>
+        {showScannerShortcut && <Pressable accessibilityRole="button" accessibilityLabel="会員QRコードを読み取る"
+          accessibilityHint="店舗のカメラを開きます。会員証の読み取りでスタンプを付与します"
+          disabled={navigationBusy} accessibilityState={{ disabled: navigationBusy }} onPress={() => enterStaff('scanner')}
+          style={({ pressed }) => [s.scannerShortcut, (pressed || navigationBusy) && { opacity: .6 }]}>
+          {(width >= 370 || !headerBack) && <Svg width={20} height={20} viewBox="0 0 24 24" pointerEvents="none"
+            {...(Platform.OS === 'web' ? { 'aria-hidden': true, focusable: false } : { accessible: false })}>
+            <Path d="M3 8V4a1 1 0 0 1 1-1h4m8 0h4a1 1 0 0 1 1 1v4m0 8v4a1 1 0 0 1-1 1h-4m-8 0H4a1 1 0 0 1-1-1v-4M3 12h18" stroke={theme.white} strokeWidth={2} strokeLinecap="round" fill="none" />
+          </Svg>}
+          <Text style={s.scannerLabel}>QR読取</Text>
+        </Pressable>}
         <Pressable accessibilityRole="button" accessibilityLabel="アカウントと設定を開く" accessibilityState={{ disabled: navigationBusy }} disabled={navigationBusy} onPress={() => { if (routeLocked()) return; Keyboard.dismiss(); setMenu(true); setNickname(member?.nickname ?? ''); }} style={[s.menuButton, navigationBusy && { opacity: .4 }]}><Text style={s.link}>設定</Text></Pressable>
       </View>
       {failure && <View testID="refresh-error" style={s.failure} accessibilityRole="alert"><Text style={s.warning}>{failure}</Text><Muted>画面を下に引いて更新できます。</Muted></View>}
       {store && !storeFresh && <View style={s.cacheStatus}><Muted>{storeUpdating ? '店舗情報を更新しています' : cachedStoreShown ? '前回取得した店舗情報を表示しています' : '保存済みの店舗情報を表示しています'}</Muted></View>}
       {staffVisible && account?.staff && store && <ProductionStaffScreen key={`${account.staff.uid}:${account.staff.role}`} api={api} store={store} staff={account.staff} onChanged={refresh} onBusyChange={staffMutation.onBusyChange} onNoticeDeleted={(id) => { removedNotices.current.ids.add(id); setNotices(current => current.filter(notice => notice.id !== id)); }} onBack={exitStaff} onBackToCustomer={exitStaff}
+        startWithScanner={staffMode === 'scanner'} scannerCovered={activeSheet !== null}
         resetToRootKey={staffRootKey} commerceRequested={staffCommerceRequested} commerceRefreshKey={commerceRefreshKey} requestedReservationId={requestedReservationId} onRequestedReservationHandled={onRequestedReservationHandled} requestedChatReservationId={requestedChatReservationId} onRequestedChatHandled={onRequestedReservationHandled} />}
       <ScrollView testID="customer-scroll" ref={contentScroll} style={{ flex: 1, display: staffVisible ? 'none' : 'flex' }} accessibilityElementsHidden={staffVisible} importantForAccessibility={staffVisible ? 'no-hide-descendants' : 'auto'}
             onScroll={(event) => { if (!staffVisible) { mainScroll.onScroll(event); tabPositions.current.set(tab, Math.max(0, event.nativeEvent.contentOffset.y)); } }}
@@ -786,14 +811,18 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
       refreshing={refreshing} onRefresh={pullRefresh}
       pageKey={activeSheet === 'legal' ? `legal:${legal}` : activeSheet === 'coupon' ? `coupon:${coupon?.id}` : activeSheet === 'notice' ? `notice:${noticeView?.id ?? 'all'}` : activeSheet ?? 'closed'} scopeKey={user?.uid ?? 'public'}>
       {activeSheet === 'menu' && <>
+      {account?.staff?.active && (staffVisible
+        ? <Button label="お客さんの画面へ" disabled={navigationBusy} variant="secondary" onPress={exitStaff} />
+        : <View style={s.field}>
+          <Button label="店舗スタッフの画面へ" disabled={navigationBusy || !storeFresh} onPress={() => enterStaff('scanner')} />
+          {storeFresh && store?.reward.operationsEnabled && <Muted>カメラが開きます。対象のお会計を確認してから会員QRを読み取ってください。</Muted>}
+          <Button label="店舗管理の目次" disabled={navigationBusy || !storeFresh} variant="secondary" onPress={() => enterStaff('contents')} />
+          {!storeFresh && <Muted>店舗情報の確認後にスタッフ画面を開けます。</Muted>}
+        </View>)}
       <WebAppInstallCard />
       {user ? <>
         <Text style={styles.body}>{user.email}</Text><Muted>{user.emailVerified ? 'メール確認済み' : 'メール未確認'}</Muted><Text selectable style={styles.muted}>ログインID（スタッフ権限の登録用）{`\n`}{user.uid}</Text>
         {member && <><Field label="ニックネームの変更" value={nickname} onChange={setNickname} editable={!busy} maxLength={20} /><Button label="ニックネームを保存" disabled={busy || !nickname.trim()} loading={busy} onPress={() => { void run(async () => { await api.updateNickname(nickname.trim()); await refresh(); }, 'ニックネームを変更しました。'); }} /></>}
-        {account?.staff?.active && <><Button label={staffVisible ? 'お客さんの画面へ' : '店舗スタッフの画面へ'} disabled={busy || !storeFresh} variant="secondary" onPress={() => {
-          if (!staffVisible) tabPositions.current.set(tab, mainScroll.controller.capture());
-          setStaffMode(!staffVisible); setMenu(false);
-        }} />{!storeFresh && <Muted>店舗情報の確認後にスタッフ画面を開けます。</Muted>}</>}
         {user.emailVerified && (member || account?.staff?.active) && api.commerce && <PushNotificationSettings controller={notifications.controller} snapshot={notifications.snapshot} />}
         <Button label="ログアウトする" disabled={busy} variant="secondary" onPress={() => { void run(async () => { await notifications.controller.beforeSignOut(); await auth.signOut(); setMenu(false); }); }} />
         <Button label="退会・アカウント削除" disabled={busy} variant="ghost" onPress={() => { setDeletePassword(''); setDeleteConfirmation(''); setDeleting(true); }} />
@@ -848,6 +877,9 @@ function Main({ api, auth, publicStoreCache, initialStore, notificationScope }: 
 const s = StyleSheet.create({
   safe: { flex: 1, backgroundColor: theme.cream }, app: { flex: 1, width: '100%', maxWidth: 600, alignSelf: 'center' },
   header: { flexDirection: 'row', gap: 10, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderColor: theme.line, backgroundColor: theme.white, alignItems: 'center' },
+  compactBrand: { fontSize: 16, lineHeight: 23, letterSpacing: 0 },
+  scannerShortcut: { minHeight: 44, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12, borderRadius: 22, backgroundColor: theme.green },
+  scannerLabel: { fontFamily: theme.bodyFont, fontSize: 15, lineHeight: 22, fontWeight: '700', color: theme.white },
   brand: { fontSize: 20, lineHeight: 28, color: theme.ink, fontWeight: '700', fontFamily: theme.headingFont, letterSpacing: .5, flexShrink: 1 }, subtitle: { fontFamily: theme.bodyFont, fontSize: 11, lineHeight: 17, color: '#6D4C57', letterSpacing: .6 },
   menuButton: { minHeight: 48, minWidth: 48, padding: 9, alignItems: 'center', justifyContent: 'center' }, link: { fontFamily: theme.bodyFont, fontSize: 16, lineHeight: 25, fontWeight: '600', color: theme.green },
   content: { padding: 16, paddingBottom: 30, gap: 20 }, loading: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 18, padding: 24 },

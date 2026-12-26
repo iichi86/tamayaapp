@@ -48,7 +48,7 @@ async function loginStaff(browser: Browser) {
   await page.getByRole('button', { name: 'ログインする', exact: true }).click();
   await expect(page.getByText(`会員番号 ${member.number}`, { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'アカウントと設定を開く', exact: true }).click();
-  await page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true }).click();
+  await page.getByRole('button', { name: '店舗管理の目次', exact: true }).click();
   await page.getByRole('button', { name: 'メニューリスト', exact: true }).click();
   await page.getByTestId('staff-menu-product-grid').waitFor();
   return { page, context };

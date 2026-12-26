@@ -31,6 +31,10 @@ interface Props {
   onBackToCustomer?: () => void;
   /** Includes mutations in the embedded product/booking/chat tools. */
   onBusyChange?: (busy: boolean) => void;
+  /** Only a deliberate staff scanner entry can start a camera on mount. */
+  startWithScanner?: boolean;
+  /** A modal in the parent must stop scanning even if the screen stays mounted. */
+  scannerCovered?: boolean;
   /** A surrounding sheet's Back returns this whole section to its initial screen. */
   resetToRootKey?: number;
   onError?: (message: string) => void;
@@ -74,8 +78,10 @@ function birthdayExpiry(value: string | null): string {
 }
 
 /** Customer data and all role decisions come from authenticated server responses. */
-export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDeleted, onBack, onBackToCustomer, onBusyChange, resetToRootKey = 0, onError, commerceRequested = false, commerceRefreshKey = 0, requestedReservationId, onRequestedReservationHandled, requestedChatReservationId, onRequestedChatHandled }: Props) {
-  const [workspace, setWorkspace] = useState<StaffWorkspace>(commerceRequested && api.commerce ? 'requests' : 'contents');
+export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDeleted, onBack, onBackToCustomer, onBusyChange, resetToRootKey = 0, onError, startWithScanner = false, scannerCovered = false, commerceRequested = false, commerceRefreshKey = 0, requestedReservationId, onRequestedReservationHandled, requestedChatReservationId, onRequestedChatHandled }: Props) {
+  const reservationEntry = Boolean(commerceRequested || requestedReservationId || requestedChatReservationId);
+  const scanOnEntry = startWithScanner && !reservationEntry && staff.active && store.reward.operationsEnabled && !scannerCovered;
+  const [workspace, setWorkspace] = useState<StaffWorkspace>(reservationEntry && api.commerce ? 'requests' : scanOnEntry ? 'members' : 'contents');
   const [stats, setStats] = useState<StoreStats | null>(null);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<MemberSummary[]>([]);
@@ -84,7 +90,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   const [notices, setNotices] = useState<ServerNotice[]>([]);
   const removedNoticeIds = useRef(new Set<string>());
   const [accounts, setAccounts] = useState<StaffAccount[]>([]);
-  const [scanner, setScanner] = useState(false);
+  const [scanner, setScanner] = useState(scanOnEntry);
   const [editing, setEditing] = useState<{ id?: string; title: string; body: string; notify: boolean; expectedVersion?: number } | null>(null);
   const [noticePushEnabled, setNoticePushEnabled] = useState(false);
   const [noticeCapabilitiesChecked, setNoticeCapabilitiesChecked] = useState(!api.commerce);
@@ -104,6 +110,15 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
   const [localRefreshKey, setLocalRefreshKey] = useState(0);
   const childRefreshKey = commerceRefreshKey + localRefreshKey;
   const [permissionLost, setPermissionLost] = useState(false);
+  const canScan = staff.active && store.reward.operationsEnabled && !permissionLost && !scannerCovered
+    && !requestedReservationId && !requestedChatReservationId;
+  const scanning = canScan && scanner && workspace === 'members' && !busy;
+  const acceptingScan = useRef(false);
+  useLayoutEffect(() => {
+    acceptingScan.current = scanning;
+    if (scanner && !scanning) setScanner(false);
+    return () => { acceptingScan.current = false; };
+  }, [scanner, scanning]);
   const lock = useRef(false);
   const commerceLock = useRef(false);
   const calendarLock = useRef(false);
@@ -301,8 +316,30 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
     });
   }
 
-  async function resolve(raw: string) {
+  function openScanner() {
+    if (!canScan || busy || lock.current || commerceLock.current || calendarLock.current) return;
+    Keyboard.dismiss();
+    setMember(null); setQuery(''); setResults([]); setSearched(false);
+    setError(null); setMessage(null); setConfirmation(null);
+    setWorkspace('members'); setScanner(true);
+    staffScroll.controller.restore(0);
+  }
+
+  function closeScanner() {
+    acceptingScan.current = false;
     setScanner(false);
+    staffScroll.controller.restore(0);
+  }
+
+  async function resolve(raw: string) {
+    if (!acceptingScan.current || !alive.current) return;
+    closeScanner();
+    // Leave unrelated QR codes (e.g. payment links) on this device. The API
+    // still checks the card signature, store, membership and daily limit.
+    if (raw.length > 2048 || !/^tamaya-member:v[12]\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(raw)) {
+      setError('会員証以外のQRコードです。お客様の会員QRをもう一度読み取ってください。');
+      return;
+    }
     await run(async () => {
       setMember(null);
       setResults([]);
@@ -489,12 +526,20 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
       keyboardShouldPersistTaps="handled"
       automaticallyAdjustKeyboardInsets
     >
-      <View style={s.header}>
+      {workspace !== 'members' && <View style={s.header}>
         <Heading eyebrow={staff.role === 'owner' ? 'オーナー' : 'スタッフ'}>お店の管理</Heading>
+        {workspace === 'contents' && !permissionLost && <Button label="会員QRコードを読み取る" disabled={disabled || !canScan} onPress={openScanner} />}
         <Button label="お客さんの画面へ" variant="secondary" onPress={returnToCustomer} disabled={busy} />
-      </View>
-      {!commerceWorkspace && <Muted>{workspace === 'contents' ? '目次から、行いたい操作をすぐに開けます。' : `店舗の管理 ／ ${workspaceTitles[workspace]}`}</Muted>}
-      {workspace !== 'contents' && !commerceWorkspace && <Button label="目次へ戻る" variant="secondary" disabled={disabled} onPress={returnToContents} />}
+      </View>}
+      {workspace === 'members' && !permissionLost ? <View style={s.memberActions}>
+        <Button label="目次へ戻る" variant="secondary" style={s.memberAction} disabled={disabled} onPress={returnToContents} />
+        {scanning
+          ? <Button label="番号で検索" variant="ghost" style={s.memberAction} onPress={closeScanner} />
+          : <Button label="お客さんの画面へ" variant="ghost" style={s.memberAction} onPress={returnToCustomer} disabled={busy} />}
+      </View> : workspace !== 'contents' && !commerceWorkspace && !permissionLost && <>
+        <Muted>店舗の管理 ／ {workspaceTitles[workspace]}</Muted>
+        <Button label="目次へ戻る" variant="secondary" disabled={disabled} onPress={returnToContents} />
+      </>}
       {error && <View accessibilityRole="alert" style={s.errorBox}><Text style={styles.error}>{error}</Text></View>}
       {message && <View accessibilityRole="alert" style={s.messageBox}><Text style={styles.body}>{message}</Text></View>}
       {permissionLost ? (
@@ -519,7 +564,7 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
           {workspace === 'calendar' && (api.calendar ? <StaffBusinessCalendar api={api.calendar} accountKey={staff.uid} refreshKey={childRefreshKey}
             onBusyChange={onCalendarBusyChange} onPermissionLost={reportError} />
             : <Card><Heading>営業日カレンダー</Heading><Muted>営業日カレンダーは準備中です。</Muted></Card>)}
-          {(workspace === 'contents' || workspace === 'members') && <>
+          {workspace === 'contents' && <>
           <View style={s.metrics}>
             {[
               ['会員数', stats?.members], ['本日の付与', stats?.stampsToday], ['本日の特典利用', stats?.redemptionsToday],
@@ -539,43 +584,15 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
               <Muted>正式な特典内容・併用条件の設定が完了するまで、スタンプ付与と特典利用を停止しています。</Muted>
             </Card>
           )}
-          <Card>
-            <Heading>会員を確認する</Heading>
-            <Muted>{store.reward.minimumPurchaseYen.toLocaleString('ja-JP')}円以上のお会計を確認してから、お客様のQRを読み取ってください。読み取ると1スタンプを付与します。同じ会員は日本時間で1日1回までです。</Muted>
-            <Button label="会員QRコードを読み取る" onPress={() => {
-              setMember(null); setResults([]); setSearched(false); setConfirmation(null); setScanner(true);
-            }} disabled={disabled || !store.reward.operationsEnabled} />
-            {scanner && <Scanner onScan={(raw) => { void resolve(raw); }} onClose={() => setScanner(false)} />}
-            <Text style={styles.label}>会員番号 または ニックネーム</Text>
-            <TextInput
-              accessibilityLabel="会員番号またはニックネーム"
-              value={query}
-              onChangeText={setQuery}
-              editable={!disabled}
-              maxLength={80}
-              style={styles.input}
-              returnKeyType="search"
-              onSubmitEditing={() => { void search(); }}
-              placeholder="例：お客さんの会員番号"
-            />
-            <Button label="会員を検索する" variant="secondary" disabled={disabled || !query.trim()} onPress={() => { void search(); }} />
-            <Muted>会員番号は完全一致、ニックネームは入力した文字で検索します。検索結果だけでは付与されません。</Muted>
-            {searched && results.length === 0 && <Muted>該当する会員が見つかりません。入力内容をご確認ください。</Muted>}
-            {results.map((result) => (
-              <View key={result.id} style={s.section}>
-                <Text style={s.subheading}>{result.nickname}さん</Text>
-                <Muted>会員番号 {result.number}</Muted>
-                <Button label={`${result.nickname}さんの会員情報を開く`} variant="secondary" disabled={disabled} onPress={() => {
-                  void run(async () => {
-                    setMember(null);
-                    setConfirmation(null);
-                    const selected = await api.staffMember(result.id);
-                    if (alive.current) setMember(selected);
-                  });
-                }} />
-              </View>
-            ))}
-          </Card>
+          {scanning ? <>
+            <View style={s.scanNotice}>
+              <Text style={s.scanCondition}>税込{store.reward.minimumPurchaseYen.toLocaleString('ja-JP')}円以上のお会計を確認</Text>
+              <Muted>読み取ると1スタンプを付与します。1日1回までです。</Muted>
+            </View>
+            <Scanner autoStart onScan={(raw) => { void resolve(raw); }} onClose={closeScanner} />
+          </> : <>
+          <Button label={member ? '次の会員QRを読み取る' : '会員QRコードを読み取る'}
+            onPress={openScanner} disabled={disabled || !canScan} />
           {member && (
             <Card>
               <Tag>確認対象の会員</Tag>
@@ -631,6 +648,39 @@ export function ProductionStaffScreen({ api, store, staff, onChanged, onNoticeDe
               })}
             </Card>
           )}
+          <Card>
+            <Heading>会員を検索</Heading>
+            <Text style={styles.label}>会員番号 または ニックネーム</Text>
+            <TextInput
+              accessibilityLabel="会員番号またはニックネーム"
+              value={query}
+              onChangeText={setQuery}
+              editable={!disabled}
+              maxLength={80}
+              style={styles.input}
+              returnKeyType="search"
+              onSubmitEditing={() => { void search(); }}
+              placeholder="例：お客さんの会員番号"
+            />
+            <Button label="会員を検索する" variant="secondary" disabled={disabled || !query.trim()} onPress={() => { void search(); }} />
+            <Muted>会員番号は完全一致、ニックネームは入力した文字で検索します。検索結果だけでは付与されません。</Muted>
+            {searched && results.length === 0 && <Muted>該当する会員が見つかりません。入力内容をご確認ください。</Muted>}
+            {results.map((result) => (
+              <View key={result.id} style={s.section}>
+                <Text style={s.subheading}>{result.nickname}さん</Text>
+                <Muted>会員番号 {result.number}</Muted>
+                <Button label={`${result.nickname}さんの会員情報を開く`} variant="secondary" disabled={disabled} onPress={() => {
+                  void run(async () => {
+                    setMember(null);
+                    setConfirmation(null);
+                    const selected = await api.staffMember(result.id);
+                    if (alive.current) { setMember(selected); staffScroll.controller.restore(0); }
+                  });
+                }} />
+              </View>
+            ))}
+          </Card>
+          </>}
           </>}
           {workspace === 'notices' && <Card>
             <Heading>お知らせ</Heading>
@@ -833,6 +883,10 @@ const s = StyleSheet.create({
   standaloneHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderColor: theme.line },
   content: { padding: 20, gap: 20, paddingBottom: 48 },
   header: { gap: 16 },
+  memberActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  memberAction: { flex: 1, minWidth: 112, minHeight: 46, paddingVertical: 8, paddingHorizontal: 6 },
+  scanNotice: { borderRadius: 14, paddingVertical: 10, paddingHorizontal: 14, gap: 3, backgroundColor: theme.sakuraSoft },
+  scanCondition: { fontFamily: theme.bodyFont, fontSize: 17, lineHeight: 25, fontWeight: '700', color: theme.green },
   metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   metric: { flexGrow: 1, flexBasis: 90, minWidth: 80, padding: 12, borderRadius: 12, backgroundColor: theme.white, gap: 8 },
   metricValue: { fontFamily: theme.bodyFont, fontSize: 28, lineHeight: 38, fontWeight: '700', color: theme.green },

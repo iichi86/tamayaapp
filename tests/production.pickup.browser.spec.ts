@@ -75,7 +75,7 @@ async function customerPickup(page: Page, offer: PickupOffer) {
 }
 async function staffPickup(page: Page) {
   await page.getByRole('button', { name: 'アカウントと設定を開く', exact: true }).click();
-  await page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true }).click();
+  await page.getByRole('button', { name: '店舗管理の目次', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'お店の管理', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'お客様からの取り置き依頼', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'お客様からの取り置き依頼', exact: true })).toBeVisible();

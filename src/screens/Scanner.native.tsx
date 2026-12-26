@@ -1,75 +1,111 @@
-import React, { useRef, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
-import { CameraView, useCameraPermissions } from "expo-camera";
-import { Button, Card, Muted, theme } from "../ui";
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { AppState, StyleSheet, Text, View, type AppStateStatus } from 'react-native';
+import { Camera, CameraView, type PermissionResponse } from 'expo-camera';
+import { Button, Muted, theme } from '../ui';
+import { ScannerPreview } from './ScannerPreview';
 
 export function Scanner({
-  onScan,
-  onClose,
+  onScan, onClose, autoStart = false,
 }: {
   onScan: (raw: string) => void;
   onClose: () => void;
+  autoStart?: boolean;
 }) {
-  const [permission, requestPermission] = useCameraPermissions();
+  const [camera, setCamera] = useState<{ id: number; permission: PermissionResponse } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const captured = useRef(false);
-  if (error)
-    return (
-      <Card>
-        <Text style={s.title}>カメラを開けませんでした</Text>
-        <Muted>{error}</Muted>
-        <Button label="閉じる" onPress={onClose} variant="secondary" />
-      </Card>
-    );
-  if (!permission?.granted)
-    return (
-      <Card>
-        <Text style={s.title}>カメラの許可</Text>
-        <Muted>
-          会員QRコードの読み取りにだけ使用します。録画・撮影や写真の保存はしません。
-        </Muted>
-        <Button
-          label="カメラの使用を許可"
-          disabled={permission?.canAskAgain === false}
-          onPress={() => {
-            void requestPermission().catch(() => setError('iPhoneの設定でカメラの許可を確認してください。会員番号の検索でも確認できます。'));
-          }}
-        />
-        <Button label="閉じる" onPress={onClose} variant="secondary" />
-        {permission && !permission.canAskAgain && (
-          <Muted>
-            許可できない場合は、iPhoneの「設定」からこのアプリのカメラを許可してください。Expo Goで開いている場合はExpo Goを選びます。
-          </Muted>
-        )}
-      </Card>
-    );
+  const generation = useRef(0);
+  const finished = useRef(false);
+  const preview = useRef({ width: 0, height: 0 });
+  const asked = useRef(false);
+  const pending = useRef<Promise<PermissionResponse> | null>(null);
+
+  const checkCamera = useCallback(async (request = false) => {
+    if (finished.current) return;
+    const id = ++generation.current;
+    setCamera(null);
+    setError(null);
+    if (AppState.currentState !== 'active') return;
+    try {
+      // An iOS permission sheet may deactivate and reactivate the app before
+      // requestCameraPermissionsAsync resolves. Share that single request.
+      let permission = await (pending.current ?? Camera.getCameraPermissionsAsync());
+      if (generation.current !== id || AppState.currentState !== 'active') return;
+      const firstUse = autoStart && !asked.current && permission.status === 'undetermined';
+      if (!permission.granted && permission.canAskAgain && (firstUse || request)) {
+        asked.current = true;
+        pending.current = Camera.requestCameraPermissionsAsync().finally(() => { pending.current = null; });
+        permission = await pending.current;
+      }
+      if (generation.current === id && AppState.currentState === 'active') setCamera({ id, permission });
+    } catch {
+      if (generation.current === id) setError('カメラの許可を確認できません。会員番号の検索でも確認できます。');
+    }
+  }, [autoStart]);
+
+  useLayoutEffect(() => {
+    const listener = AppState.addEventListener('change', (state: AppStateStatus) => {
+      if (state === 'active') void checkCamera();
+      else { generation.current++; setCamera(null); }
+    });
+    void checkCamera();
+    return () => { generation.current++; listener.remove(); };
+  }, [checkCamera]);
+
+  const current = () => !finished.current && camera?.id === generation.current && AppState.currentState === 'active';
   return (
-    <View style={{ gap: 12 }}>
-      <Text style={s.title}>会員証のQRコードを枠内へ</Text>
-      <View style={s.camera}>
-        <CameraView
-          style={StyleSheet.absoluteFill}
-          facing="back"
-          mode="picture"
-          mute
-          onMountError={() => setError('カメラを使用できません。ほかのアプリを閉じてお試しください。会員番号の検索でも確認できます。')}
-          barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-          onBarcodeScanned={({ data }) => {
-            if (!captured.current) {
-              captured.current = true;
-              onScan(data);
-            }
-          }}
-        />
+    <View style={{ gap: 10 }}>
+      <View style={s.header}>
+        <Text accessibilityRole="header" style={s.title}>会員証のQRを枠内へ</Text>
+        <Button label="閉じる" accessibilityLabel="読み取りを閉じる" style={s.close} variant="secondary"
+          onPress={() => { finished.current = true; generation.current++; onClose(); }} />
       </View>
-      <Muted>
-        対象のお客様の会員証を読み取ってください。読み取り後の結果を画面でご確認ください。
-      </Muted>
-      <Button label="読み取りを閉じる" onPress={onClose} variant="secondary" />
+      {error ? <>
+        <Text accessibilityRole="alert" style={s.error}>{error}</Text>
+        <Button label="カメラを再開" onPress={() => { void checkCamera(); }} />
+      </> : !camera ? <Muted>カメラを準備しています。</Muted>
+        : !camera.permission.granted ? <>
+          <Muted>会員QRの読み取りにはカメラの許可が必要です。会員番号の検索でも確認できます。</Muted>
+          {camera.permission.canAskAgain
+            ? <Button label="カメラの使用を許可" onPress={() => { void checkCamera(true); }} />
+            : <Muted>端末の「設定」からこのアプリのカメラを許可してください。</Muted>}
+        </> : <>
+          <ScannerPreview>
+            <CameraView
+              key={camera.id}
+              style={StyleSheet.absoluteFill}
+              facing="back"
+              mode="picture"
+              mute
+              onLayout={({ nativeEvent }) => { preview.current = nativeEvent.layout; }}
+              onMountError={() => {
+                if (!current()) return;
+                generation.current++;
+                setError('カメラを使用できません。ほかのアプリを閉じてお試しください。会員番号の検索でも確認できます。');
+              }}
+              barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+              onBarcodeScanned={({ data, bounds }) => {
+                if (!current()) return;
+                // Expo may report a QR in the cropped-off part of the sensor.
+                // When provided, bounds are in camera preview coordinates.
+                if (bounds?.size.width > 0 && bounds.size.height > 0) {
+                  const x = bounds.origin.x + bounds.size.width / 2;
+                  const y = bounds.origin.y + bounds.size.height / 2;
+                  if (x < 0 || y < 0 || x >= preview.current.width || y >= preview.current.height) return;
+                }
+                finished.current = true;
+                onScan(data);
+              }}
+            />
+          </ScannerPreview>
+          <Muted>映像や音声は保存・送信しません。</Muted>
+        </>}
     </View>
   );
 }
+
 const s = StyleSheet.create({
-  title: { fontFamily: theme.bodyFont, fontSize: 20, fontWeight: "600" },
-  camera: { height: 290, borderRadius: 16, overflow: "hidden" },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  title: { flex: 1, fontFamily: theme.bodyFont, fontSize: 17, lineHeight: 24, fontWeight: '600', color: theme.ink },
+  close: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 8 },
+  error: { fontFamily: theme.bodyFont, fontSize: 15, lineHeight: 25, color: theme.danger },
 });

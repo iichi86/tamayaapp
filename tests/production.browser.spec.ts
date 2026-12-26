@@ -87,7 +87,7 @@ function isApiPath(url: string, path: string) {
   return url.split('?')[0] === `${apiBase}${path}`;
 }
 async function staffScreen(page: Page) {
-  await settings(page); await page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true }).click();
+  await settings(page); await page.getByRole('button', { name: '店舗管理の目次', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'お店の管理', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '会員証・スタンプ', exact: true }).click();
 }
@@ -655,6 +655,7 @@ test('stale public policy cannot enable registration or staff actions while curr
     owner.page.on('request', (request) => { if (isApiPath(request.url(), '/me/register') && request.method() === 'POST') registrationRequests++; });
     await owner.page.reload({ waitUntil: 'domcontentloaded' });
     await expect(owner.page.getByText('前回取得した店舗情報を表示しています', { exact: true })).toBeVisible();
+    await expect(owner.page.getByRole('button', { name: '会員QRコードを読み取る', exact: true })).toHaveCount(0);
     await owner.page.getByRole('tab', { name: '会員証', exact: true }).click();
     await owner.page.getByRole('textbox', { name: 'ニックネーム', exact: true }).fill('最新条件の確認待ち');
     await owner.page.getByRole('checkbox', { name: '利用規約とプライバシーポリシーに同意する', exact: true }).click();
@@ -662,6 +663,7 @@ test('stale public policy cannot enable registration or staff actions while curr
     expect(registrationRequests).toBe(0);
     await settings(owner.page);
     await expect(owner.page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true })).toBeDisabled();
+    await expect(owner.page.getByRole('button', { name: '店舗管理の目次', exact: true })).toBeDisabled();
     await expect(owner.page.getByText('店舗情報の確認後にスタッフ画面を開けます。', { exact: true })).toBeVisible();
   } finally { await owner.context.close(); }
 });

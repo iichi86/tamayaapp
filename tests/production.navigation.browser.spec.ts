@@ -81,7 +81,7 @@ async function openSettings(page: Page) {
 }
 async function staffContents(page: Page) {
   await openSettings(page);
-  await page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true }).click();
+  await page.getByRole('button', { name: '店舗管理の目次', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'お店の管理', exact: true })).toBeVisible();
 }

@@ -57,7 +57,7 @@ async function login(browser: Browser, email: string) {
 }
 async function staffContents(page: Page) {
   await page.getByRole('button', { name: 'アカウントと設定を開く', exact: true }).click();
-  await page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true }).click();
+  await page.getByRole('button', { name: '店舗管理の目次', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '今日のお渡し一覧', exact: true })).toBeVisible();
 }

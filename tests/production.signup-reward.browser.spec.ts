@@ -15,9 +15,9 @@ const authBase = 'http://127.0.0.1:9099';
 const dbUrl = 'postgresql://tamaya_local:local-validation-only@127.0.0.1:54330/tamaya_local';
 const run = randomUUID();
 const password = 'SignupTicketFixture-2026';
-const people = Object.fromEntries(['new', 'member', 'staff'].map(key => [key, {
+const people = Object.fromEntries(['new', 'member', 'scan', 'staff'].map(key => [key, {
   uid: `signup-${key}-${run}`, email: `signup-${key}-${run}@example.test`, nickname: `登録特典確認${key}`,
-}])) as Record<'new' | 'member' | 'staff', { uid: string; email: string; nickname: string }>;
+}])) as Record<'new' | 'member' | 'scan' | 'staff', { uid: string; email: string; nickname: string }>;
 const tokens: Partial<Record<keyof typeof people, string>> = {};
 const members: Partial<Record<keyof typeof people, ServerMember>> = {};
 
@@ -42,11 +42,44 @@ async function login(browser: Browser, key: keyof typeof people) {
 }
 async function openStaffMember(page: Page) {
   await page.getByRole('button', { name: 'アカウントと設定を開く', exact: true }).click();
-  await page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true }).click();
+  await page.getByRole('button', { name: '店舗管理の目次', exact: true }).click();
   await page.getByRole('button', { name: '会員証・スタンプ', exact: true }).click();
   await page.getByRole('textbox', { name: '会員番号またはニックネーム', exact: true }).fill(members.member!.number);
   await page.getByRole('button', { name: '会員を検索する', exact: true }).click();
   await page.getByRole('button', { name: `${people.member.nickname}さんの会員情報を開く`, exact: true }).click();
+}
+
+// Supply a real video stream containing the other browser's member card.
+// Everything after getUserMedia (video playback, QR decoding, API, DB) is real.
+async function cameraFor(page: Page, card: Buffer) {
+  return page.evaluateHandle(async src => {
+    const image = new Image();
+    image.src = src;
+    await image.decode();
+    const tracks: MediaStreamTrack[] = [];
+    let showCard = false;
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { configurable: true, value: async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      // The first copy is above the square preview on this portrait feed.
+      // The scanner must ignore it until the card is actually in view.
+      canvas.height = image.height * 3;
+      const context = canvas.getContext('2d')!;
+      const stream = canvas.captureStream(10);
+      const [track] = stream.getVideoTracks();
+      tracks.push(track);
+      showCard = false;
+      const timer = setInterval(() => {
+        if (track.readyState === 'ended') { clearInterval(timer); return; }
+        context.fillStyle = '#20312C';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, 0, 0);
+        if (showCard) context.drawImage(image, 0, image.height);
+      }, 100);
+      return stream;
+    } });
+    return { present: () => { showCard = true; }, state: () => tracks.map(track => track.readyState) };
+  }, 'data:image/png;base64,' + card.toString('base64'));
 }
 
 test.beforeAll(async () => {
@@ -109,6 +142,78 @@ test('registration issues one permanent 100-yen ticket alongside zero stamps, wi
     const legacy = await request('/me', tokens.new, {}, false); expect(legacy.status).toBe(200);
     expect((await legacy.json()).member.coupons.some((coupon: ServerCoupon) => coupon.source === 'signup')).toBe(false);
   } finally { await customer.context.close(); }
+});
+
+test('staff open the scanner in one tap, see the signup ticket and safely scan the next visit', async ({ browser }) => {
+  const customer = await login(browser, 'scan'), staff = await login(browser, 'staff');
+  const { page } = staff;
+  const scan = { name: '会員QRコードを読み取る', exact: true };
+  const settings = page.getByRole('button', { name: 'アカウントと設定を開く', exact: true });
+  const video = page.locator('video');
+  let scanCount = 0;
+  page.on('request', req => {
+    if (req.method() === 'POST' && req.url() === api + '/staff/scan-stamp') scanCount++;
+  });
+  try {
+    await customer.page.getByRole('tab', { name: 'ホーム', exact: true }).click();
+    const card = await customer.page.locator('svg[viewBox^="-8 -8 "]').screenshot({ animations: 'disabled' });
+    await expect(customer.page.getByRole('button', scan)).toHaveCount(0);
+    const ticket = signup(await me('scan'));
+    const camera = await cameraFor(page, card);
+    const streams = () => camera.evaluate(source => source.state());
+    await page.getByRole('tab', { name: 'ホーム', exact: true }).click();
+    const direct = page.getByTestId('app-header').getByRole('button', scan);
+    await expect(direct).toBeInViewport({ ratio: 1 });
+    expect(await streams()).toEqual([]);
+    const captures = resolve('test-results/production/captures');
+    await page.getByTestId('app-header').screenshot({ path: resolve(captures, 'staff-qr-shortcut.png') });
+    await direct.click();
+    await expect(video).toBeInViewport({ ratio: 1 });
+    await expect.poll(streams).toEqual(['live']);
+    await expect.poll(() => video.evaluate(element => (element as HTMLVideoElement).readyState)).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => video.evaluate(element => (element as HTMLVideoElement).currentTime)).toBeGreaterThan(.5);
+    expect(scanCount).toBe(0);
+    await page.screenshot({ path: resolve(captures, 'staff-qr-ready.png'), animations: 'disabled' });
+    await camera.evaluate(source => source.present());
+    await expect(page.getByText('1スタンプを付与しました。', { exact: true })).toBeVisible();
+    await expect(page.getByText(`会員番号 ${members.scan!.number}`, { exact: true })).toBeVisible();
+    await expect(page.getByText(`特典番号 ${ticket.id}`, { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '会員登録チケットの使用確認へ', exact: true })).toBeEnabled();
+    expect(await streams()).toEqual(['ended']);
+    expect(scanCount).toBe(1);
+    const next = page.getByRole('button', { name: '次の会員QRを読み取る', exact: true });
+    await expect(next).toBeInViewport({ ratio: 1 });
+    await next.click();
+    await expect(page.getByText(`特典番号 ${ticket.id}`, { exact: true })).toHaveCount(0);
+    await expect.poll(streams).toEqual(['ended', 'live']);
+    await camera.evaluate(source => source.present());
+    await expect(page.getByText(/本日は付与済みです。会員情報/)).toBeVisible();
+    expect(scanCount).toBe(2);
+    const customerState = await me('scan');
+    expect(customerState.stamps).toBe(1);
+    expect(signup(customerState)).toMatchObject({ id: ticket.id, status: 'available' });
+    await page.getByTestId('screen-back-button').click();
+    await expect(page.getByRole('heading', { name: '目次', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'お客さんの画面へ', exact: true }).click();
+    await settings.click();
+    await page.getByRole('button', { name: '店舗管理の目次', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: '目次', exact: true })).toBeVisible();
+    expect(await streams()).toEqual(['ended', 'ended']);
+    await expect(page.getByRole('button', scan)).toBeInViewport({ ratio: 1 });
+    await page.getByRole('button', { name: 'お客さんの画面へ', exact: true }).click();
+    await settings.click();
+    await page.getByRole('button', { name: '店舗スタッフの画面へ', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(video).toBeInViewport({ ratio: 1 });
+    await expect.poll(streams).toEqual(['ended', 'ended', 'live']);
+    await settings.click();
+    await expect.poll(streams).toEqual(['ended', 'ended', 'ended']);
+    await page.getByRole('dialog').getByRole('button', { name: '閉じる', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: '会員番号またはニックネーム', exact: true })).toBeVisible();
+    await expect(video).toHaveCount(0);
+    expect(scanCount).toBe(2);
+  } finally { await customer.context.close(); await staff.context.close(); }
 });
 
 test('only staff can confirm the 500-yen threshold and redeem once while customer status updates safely', async ({ browser }) => {
