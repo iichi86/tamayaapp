@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
 
 export const TARGET = Object.freeze({
-  version: '1.8.0', owner: 'oneight', slug: 'tamaya-members-demo',
+  version: '1.8.1', owner: 'oneight', slug: 'tamaya-members-demo',
   projectId: 'b84c88d0-b923-4a2a-b144-9fe5f0528f8d', packageName: 'jp.oneeight.tamaya.members',
   firebaseProject: 'tamayaapp', api: 'https://tamayaapp.onrender.com',
 });
@@ -125,7 +125,7 @@ function childEnvironment(inherited, publicValues, root, profile) {
 async function verifyStagedRelease(root) {
   const app = await jsonFile(join(root, 'app.json')), pkg = await jsonFile(join(root, 'package.json'));
   if (!sourceIdentity(app) || app.expo.version !== TARGET.version || app.expo.android?.package !== TARGET.packageName
-    || pkg.name !== TARGET.slug || pkg.version !== TARGET.version) throw fail('取得したAndroid更新ソースが玉屋アプリ1.8.0と一致しません。');
+    || pkg.name !== TARGET.slug || pkg.version !== TARGET.version) throw fail('取得したAndroid更新ソースが玉屋アプリ1.8.1と一致しません。');
   const eas = await jsonFile(join(root, 'eas.json'));
   const production = eas.build?.production, preview = eas.build?.preview;
   if (eas.cli?.appVersionSource !== 'remote' || production?.distribution !== 'store' || production?.environment !== 'production'

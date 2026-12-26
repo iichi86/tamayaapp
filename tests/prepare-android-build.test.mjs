@@ -92,7 +92,7 @@ test('check mode stages only public settings and does not modify cloud credentia
   await assert.rejects(readFile(f.journal()), { code: 'ENOENT' });
 });
 
-test('Android 1.8.0 cannot build without the signup ticket readiness confirmed by the shared backend verifier', async t => {
+test('Android 1.8.1 cannot build without the signup ticket readiness confirmed by the shared backend verifier', async t => {
   for (const signupRewardsReady of [undefined, false, 'true']) {
     const f = await fixture(t);
     f.args.ports.verifyBackend = async () => ({ responseMs: 100, signupRewardsReady,

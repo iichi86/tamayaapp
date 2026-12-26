@@ -207,7 +207,7 @@ try {
     const page = await pageFor('normal', '?staff');
     await page.waitForFunction(() => window.cameraMedia.state().frames > 0);
     const box = await page.locator('video').boundingBox();
-    assert(box && box.y >= 0 && box.y + box.height <= 640, 'camera should fit in a compact phone screen');
+    assert(box && box.y >= 0 && box.y + box.height <= 640, `camera should fit in a compact phone screen: ${JSON.stringify(box)}`);
     const captures = path.join(root, 'test-results/web-camera-ui'); await fs.mkdir(captures, { recursive: true });
     await page.screenshot({ path: path.join(captures, 'staff-320.png') });
     await page.getByRole('button', { name: '目次へ戻る', exact: true }).click();

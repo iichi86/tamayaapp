@@ -92,6 +92,7 @@ jobs:
       - run: node scripts/test-birthday-ui.mjs
       - run: node scripts/test-signup-reward-ui.mjs
       - run: node scripts/test-web-camera-ui.mjs
+      - run: node scripts/test-staff-hid-ui.mjs
       - run: node scripts/test-web-push-ui.mjs
       - run: node scripts/test-pickup-policy-ui.mjs
       - run: node scripts/test-reward-ticket-ui.mjs
@@ -117,6 +118,7 @@ jobs:
             test-results/birthday-ui
             test-results/signup-reward-ui
             test-results/web-camera-ui
+            test-results/staff-hid-ui
             test-results/web-push-ui
             test-results/web-app
             playwright-report-web
